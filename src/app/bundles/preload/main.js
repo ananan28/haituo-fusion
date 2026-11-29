@@ -133342,6 +133342,8 @@ function haituoCachedSignalTranslation(text) {
         }), xvn = 0, sG = []);
     }
     async function hvn() {
+        // A reload can miss the original show notification while the window remains visible.
+        if (await u.ipcRenderer.invoke(`haituo:is-window-visible`)) return;
         await wvn;
     }
     var gvn, _vn, vvn, aG, oG, yvn, bvn, xvn, sG, Svn, Cvn, wvn, Tvn, Evn = e.n(() => {

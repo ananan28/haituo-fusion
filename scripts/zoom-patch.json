@@ -148,5 +148,65 @@
     "old": "            HaituoZoomSessions.add(zoomSession);",
     "new": "            HaituoZoomSessions.add(zoomSession);\n            zoomSession.setUserAgent(HaituoZoomSecurity.browserUserAgent());",
     "count": 1
+  },
+  {
+    "path": "src/app/bundles/main.js",
+    "old": "            \"User-Agent\": n.Ot(re.version)",
+    "new": "            \"User-Agent\": n.Ot(re.signalProtocolVersion)",
+    "count": 1
+  },
+  {
+    "path": "src/app/bundles/main.js",
+    "old": "    Z.on(`show`, b), require(\"../js/haituo-window-activation.js\").replayOnRendererReady(Z,b), Z.webContents.on(`devtools-reload-page`, () => {",
+    "new": "    Z.on(`show`, b), Z.on(`restore`, b), require(\"../js/haituo-window-activation.js\").replayOnRendererReady(Z,b), Z.webContents.on(`devtools-reload-page`, () => {",
+    "count": 1
+  },
+  {
+    "path": "src/app/bundles/main.js",
+    "old": "    await r.clearStorageData(), await r.clearCache(), await r.closeAllConnections();\n}), p.ipcMain.handle(`database-ready`, async () => {",
+    "new": "    await r.clearStorageData(), await r.clearCache(), await r.closeAllConnections();\n}), p.ipcMain.handle(`haituo:is-window-visible`, event => {\n    const win = p.BrowserWindow.fromWebContents(event.sender);\n    return !!win && !win.isDestroyed() && win.isVisible() && !win.isMinimized();\n}), p.ipcMain.handle(`database-ready`, async () => {",
+    "count": 1
+  },
+  {
+    "path": "src/app/bundles/main.js",
+    "old": "        version: p.app.getVersion(),",
+    "new": "        version: re.signalProtocolVersion,",
+    "count": 1
+  },
+  {
+    "path": "src/app/bundles/main.js",
+    "old": "        if(r!==`clean-exit` && require('../js/haituo-wa-bootstrap.js').owns(t)){",
+    "new": "        if(require('../js/haituo-zoom-security.js').recoverGuest(t,n)){\n            return;\n        }\n        if(r!==`clean-exit` && require('../js/haituo-wa-bootstrap.js').owns(t)){",
+    "count": 1
+  },
+  {
+    "path": "src/app/bundles/main.js",
+    "old": "        await p.session.defaultSession.setProxy(n.data?.proxyUrl ? {\n            proxyRules: String(n.data.proxyUrl).slice(0, 256)\n        } : {\n            mode: `system`\n        });",
+    "new": "        const haituoProxySpec = n.data?.proxyUrl ? String(n.data.proxyUrl).slice(0, 256) : null;\n        const haituoProxyAlive = await (async spec => {\n            if (!spec) return false;\n            const m = /(?:^[a-z][a-z0-9+.-]*:\\/\\/)?([^/? :]+)(?::(\\d{1,5}))?/i.exec(spec);\n            if (!m) return false;\n            const haituoTcp = require('node:net');\n            return await new Promise(r => {\n                let settled = false;\n                const finish = v => {\n                    if (settled) return;\n                    settled = true;\n                    try { s.destroy(); } catch (e) {}\n                    r(v);\n                };\n                const s = haituoTcp.connect({host: m[1], port: Number(m[2]) || 80, timeout: 1500}, () => finish(true));\n                s.on('error', () => finish(false));\n                s.on('timeout', () => finish(false));\n            });\n        })(haituoProxySpec);\n        await p.session.defaultSession.setProxy(haituoProxySpec && haituoProxyAlive ? {\n            proxyRules: haituoProxySpec,\n            /* Every live record shows partition=\"\" , so fromPartition(r.partition ?? ``) IS\n               defaultSession and this bypass list covers the Zoom pane too, not only the\n               fallback window. Without it the chat/identity hosts leave through the proxy the\n               user typed for DeepL/Qwen, and Google grades a datacenter exit the same way it\n               grades the fake Chrome claim: \"此浏览器或应用可能不安全\". */\n            proxyBypassRules: `zoom.us;*.zoom.us;app.zoom.us;accounts.google.com;accounts.youtube.com;*.google.com;*.gstatic.com;*.googleapis.com;cdn.cookielaw.org;*.onetrust.com;www.googletagmanager.com`\n        } : {\n            mode: `system`\n        });",
+    "count": 1
+  },
+  {
+    "path": "src/app/bundles/main.js",
+    "old": "            if(/^https?:/i.test(url)&&Date.now()-Number(guest.haituoLastGestureAt||0)<8000)q_(url).catch(()=>{});",
+    "new": "            HaituoZoomSecurity.notePaneEvent(guest,`popup-denied`,url,{disposition:String(details.disposition||``)});",
+    "count": 1
+  },
+  {
+    "path": "src/app/bundles/main.js",
+    "old": "            t.preload=(0,s.join)($,`js`,`haituo-zoom-preload.js`);",
+    "new": "            t.preload=(0,s.join)($,`js`,`haituo-zoom-preload.js`);\n            /* fix190: an isolated-world preload cannot patch what the page sees. Measured on this kernel\n               (fix190/world, synthetic local page, serial arms): with contextIsolation on, the pane's own\n               Navigator.prototype patch stays private and the page still answers\n               brands=[Not?A_Brand/24, Chromium/152], deviceMemory=32 - exactly what the shipped diagnostic\n               recorded for https://zoom.us/signin. With isolation off and the sandbox still on, the page\n               answers brands=[Google Chrome/152, Chromium/152, Not)A;Brand/99], deviceMemory=8, while\n               typeof window.require / window.process / window.module / window.ipcRenderer all stay\n               undefined and this preload still resolves require('electron').ipcRenderer. Zoom gets a\n               coherent Chrome, not a Node handle. Only the Zoom guest: whatsapp/telegram keep !0 above. */\n            t.contextIsolation = !1;",
+    "count": 1
+  },
+  {
+    "path": "src/app/bundles/main.js",
+    "old": "p.ipcMain.removeHandler(`caisheng:reload-web-contents`)",
+    "new": "p.ipcMain.removeHandler(`haituo:zoom-chrome-login`), p.ipcMain.handle(`haituo:zoom-chrome-login`, async (e) => {\n        /* fix198: the pane's own button reaches the same handoff the block path uses. The channel is\n           app-internal and the delegate refuses any sender this app did not register as a Zoom pane, so\n           WhatsApp/telegram frames cannot raise a browser. Nothing is read from or returned about cookies\n           here - the pane gets a verdict and counters to show. */\n        const haituoZoomSecurity = require(`../js/haituo-zoom-security.js`);\n        return await haituoZoomSecurity.chromeLoginFromButton(e.sender);\n    }), p.ipcMain.removeHandler(`caisheng:reload-web-contents`)",
+    "count": 1
+  },
+  {
+    "path": "src/app/bundles/preload/main.js",
+    "old": "    async function hvn() {\n        await wvn;",
+    "new": "    async function hvn() {\n        // A reload can miss the original show notification while the window remains visible.\n        if (await u.ipcRenderer.invoke(`haituo:is-window-visible`)) return;\n        await wvn;",
+    "count": 1
   }
 ]

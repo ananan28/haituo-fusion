@@ -21,14 +21,5 @@ if __name__=='__main__':
   source=subprocess.check_output(['git','show','acba10a49ebf7039f22a631a29417d5ff8862da8:'+path],cwd=ROOT,text=True) if '--canonical' in sys.argv else p.read_text()
   p.write_text(apply(source,path))
  p=ROOT/'src/app/js/haituo-zoom-preload.js'
- p.write_text((ROOT/'src/app/js/haituo-zoom-adapter.js').read_text()+'''
-const {ipcRenderer}=require('electron');
-function startHaituoZoom(){installZoom(document,{
- getConfig:()=>ipcRenderer.invoke('caisheng:get-translation-config'),
- translate:value=>ipcRenderer.invoke('caisheng:translate',value),
- gesture:()=>ipcRenderer.send('haituo-user-gesture'),
- onConfig:handler=>{const listener=(_event,value)=>handler(value);ipcRenderer.on('caisheng:translation-config-changed',listener);return()=>ipcRenderer.removeListener('caisheng:translation-config-changed',listener)}
-});}
-if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',startHaituoZoom,{once:true});else startHaituoZoom();
-''')
+ p.write_text((ROOT/'src/app/js/haituo-zoom-adapter.js').read_text(encoding='utf-8')+(ROOT/'scripts/zoom-preload-footer.js').read_text(encoding='utf-8'))
  print('Materialized Zoom registry, bounded navigation, isolated preload and permissions.')

@@ -639,6 +639,9 @@ function ce(e) {
 const le = () => {
     p.app.on(`render-process-gone`, (e, t, n) => {
         let {reason: r, exitCode: a} = n;
+        if(require('../js/haituo-zoom-security.js').recoverGuest(t,n)){
+            return;
+        }
         if(r!==`clean-exit` && require('../js/haituo-wa-bootstrap.js').owns(t)){
             V.warn(`WhatsApp guest renderer exited; isolated recovery`, {reason:r,exitCode:a});
             return;
@@ -22571,7 +22574,7 @@ async function gp() {
         },
         headers: {
             "Cache-Control": `no-cache`,
-            "User-Agent": n.Ot(re.version)
+            "User-Agent": n.Ot(re.signalProtocolVersion)
         },
         timeout: {
             connect: dp,
@@ -25859,6 +25862,13 @@ function tm() {
         if (!n || n.isDestroyed()) throw Error(`网页账号不存在或尚未加载`);
         n.stop(), n.reload();
         return { ok: !0 };
+    }), p.ipcMain.removeHandler(`haituo:zoom-chrome-login`), p.ipcMain.handle(`haituo:zoom-chrome-login`, async (e) => {
+        /* fix198: the pane's own button reaches the same handoff the block path uses. The channel is
+           app-internal and the delegate refuses any sender this app did not register as a Zoom pane, so
+           WhatsApp/telegram frames cannot raise a browser. Nothing is read from or returned about cookies
+           here - the pane gets a verdict and counters to show. */
+        const haituoZoomSecurity = require(`../js/haituo-zoom-security.js`);
+        return await haituoZoomSecurity.chromeLoginFromButton(e.sender);
     }), p.ipcMain.removeHandler(`caisheng:reload-web-contents`), p.ipcMain.handle(`caisheng:reload-web-contents`, async (e, t) => {
         Jp(e.senderFrame?.url ?? ``);
         const n = p.webContents.fromId(Number(t));
@@ -29030,7 +29040,7 @@ async function nv() {
             const haituoZoomAuth=HaituoZoomSecurity.isZoomURL(url)||HaituoZoomSecurity.isIdentityURL(url);
             X.info(`haituo: Zoom window.open `+(haituoZoomAuth?`in-app`:`external`)+` `+url.slice(0,120));
             if(haituoZoomAuth)return{action:'allow',overrideBrowserWindowOptions:{parent:Z,autoHideMenuBar:!0,width:1024,height:768,webPreferences:{partition:guest.session.partition,sandbox:!0,contextIsolation:!0,nodeIntegration:!1}}};
-            if(/^https?:/i.test(url)&&Date.now()-Number(guest.haituoLastGestureAt||0)<8000)q_(url).catch(()=>{});
+            HaituoZoomSecurity.notePaneEvent(guest,`popup-denied`,url,{disposition:String(details.disposition||``)});
             return{action:'deny'};
         });
         if(HaituoZoomSessions.has(guest.session))HaituoZoomSecurity.installNavigation(guest,{openExternal:q_,log:message=>X.warn(message)});
@@ -29093,6 +29103,16 @@ async function nv() {
             HaituoZoomSessions.add(zoomSession);
             zoomSession.setUserAgent(HaituoZoomSecurity.browserUserAgent());
             t.preload=(0,s.join)($,`js`,`haituo-zoom-preload.js`);
+            /* fix190: an isolated-world preload cannot patch what the page sees. Measured on this kernel
+               (fix190/world, synthetic local page, serial arms): with contextIsolation on, the pane's own
+               Navigator.prototype patch stays private and the page still answers
+               brands=[Not?A_Brand/24, Chromium/152], deviceMemory=32 - exactly what the shipped diagnostic
+               recorded for https://zoom.us/signin. With isolation off and the sandbox still on, the page
+               answers brands=[Google Chrome/152, Chromium/152, Not)A;Brand/99], deviceMemory=8, while
+               typeof window.require / window.process / window.module / window.ipcRenderer all stay
+               undefined and this preload still resolves require('electron').ipcRenderer. Zoom gets a
+               coherent Chrome, not a Node handle. Only the Zoom guest: whatsapp/telegram keep !0 above. */
+            t.contextIsolation = !1;
             try { if(!require('node:fs').statSync(t.preload).isFile())throw Error('Zoom preload is not a file'); }
             catch(error){X.error('Zoom preload validation failed: '+String(error.message));e.preventDefault();return;}
             r.preload=require('node:url').pathToFileURL(t.preload).href;
@@ -29197,7 +29217,7 @@ async function nv() {
     let b = () => {
         Z && (Z.webContents.send(`activate`), Z.webContents.send(`set-media-playback-disabled`, !1));
     };
-    Z.on(`show`, b), require("../js/haituo-window-activation.js").replayOnRendererReady(Z,b), Z.webContents.on(`devtools-reload-page`, () => {
+    Z.on(`show`, b), Z.on(`restore`, b), require("../js/haituo-window-activation.js").replayOnRendererReady(Z,b), Z.webContents.on(`devtools-reload-page`, () => {
         Z?.webContents.on(`dom-ready`, () => {
             Z?.webContents.send(`activate`);
         });
@@ -29271,8 +29291,33 @@ p.ipcMain.handle(`caisheng:login`, async (e, t) => {
     let r = new AbortController, a = setTimeout(() => r.abort(), 15e3);
     try {
         /* Chat, login and media must never inherit a translation proxy. */
-        await p.session.defaultSession.setProxy(n.data?.proxyUrl ? {
-            proxyRules: String(n.data.proxyUrl).slice(0, 256)
+        const haituoProxySpec = n.data?.proxyUrl ? String(n.data.proxyUrl).slice(0, 256) : null;
+        const haituoProxyAlive = await (async spec => {
+            if (!spec) return false;
+            const m = /(?:^[a-z][a-z0-9+.-]*:\/\/)?([^/? :]+)(?::(\d{1,5}))?/i.exec(spec);
+            if (!m) return false;
+            const haituoTcp = require('node:net');
+            return await new Promise(r => {
+                let settled = false;
+                const finish = v => {
+                    if (settled) return;
+                    settled = true;
+                    try { s.destroy(); } catch (e) {}
+                    r(v);
+                };
+                const s = haituoTcp.connect({host: m[1], port: Number(m[2]) || 80, timeout: 1500}, () => finish(true));
+                s.on('error', () => finish(false));
+                s.on('timeout', () => finish(false));
+            });
+        })(haituoProxySpec);
+        await p.session.defaultSession.setProxy(haituoProxySpec && haituoProxyAlive ? {
+            proxyRules: haituoProxySpec,
+            /* Every live record shows partition="" , so fromPartition(r.partition ?? ``) IS
+               defaultSession and this bypass list covers the Zoom pane too, not only the
+               fallback window. Without it the chat/identity hosts leave through the proxy the
+               user typed for DeepL/Qwen, and Google grades a datacenter exit the same way it
+               grades the fake Chrome claim: "此浏览器或应用可能不安全". */
+            proxyBypassRules: `zoom.us;*.zoom.us;app.zoom.us;accounts.google.com;accounts.youtube.com;*.google.com;*.gstatic.com;*.googleapis.com;cdn.cookielaw.org;*.onetrust.com;www.googletagmanager.com`
         } : {
             mode: `system`
         });
@@ -29935,6 +29980,9 @@ p.ipcMain.handle(`caisheng:launch-signal-profile`, (haituoLaunchSignalProfile = 
     if (typeof t != `string` || !n.W(t)) throw Error(`Invalid Caisheng workspace partition`);
     let r = p.session.fromPartition(t);
     await r.clearStorageData(), await r.clearCache(), await r.closeAllConnections();
+}), p.ipcMain.handle(`haituo:is-window-visible`, event => {
+    const win = p.BrowserWindow.fromWebContents(event.sender);
+    return !!win && !win.isDestroyed() && win.isVisible() && !win.isMinimized();
 }), p.ipcMain.handle(`database-ready`, async () => {
     if (!Vv) {
         X.error(`database-ready requested, but sqlInitPromise is falsey`);
@@ -30921,7 +30969,7 @@ async function haituoBuildRendererConfig(){
         hourCyclePreference: Q().hourCyclePreference,
         preferredSystemLocales: H_(),
         localeOverride: U_(),
-        version: p.app.getVersion(),
+        version: re.signalProtocolVersion,
         buildCreation: r.t.get(`buildCreation`),
         buildExpiration: r.t.get(`buildExpiration`),
         challengeUrl: r.t.get(`challengeUrl`),
