@@ -1164,7 +1164,14 @@ async function callbackCase(name, query, expect) {
   const paneIn = {'User-Agent': kernelUA, 'SEC-CH-UA': '"Chromium";v="152", "Not?A_Brand";v="24"', 'sec-ch-ua-mobile': '?1',
     Accept: 'text/html', Cookie: 'zm=a', 'X-Haituo-Own': 'keep-me'};
   const paneOut = send({webContentsId: zoomPaneID, url: 'https://zoom.us/signin', initiator: 'https://zoom.us', requestHeaders: paneIn});
-  assert.strictEqual(paneOut['user-agent'], chromeUA, JSON.stringify(paneOut).slice(0, 200));
+  // The pane's wire claim is the Chrome identity for the OS the app really runs on, so the expectation
+  // is taken from that platform instead of a Windows literal - the same gate then holds on the ubuntu
+  // runner, on the macOS build and on this Windows box, and it still fails if the handler ever writes
+  // the kernel string or a stale OS token.
+  const wireChrome = sec.chromeWireHeaders('152.0.7977.65', process.platform);
+  assert.strictEqual(paneOut['user-agent'], wireChrome['user-agent'], JSON.stringify(paneOut).slice(0, 200));
+  assert.match(paneOut['user-agent'], /^Mozilla\/5\.0 \(.+\) AppleWebKit\/537\.36 \(KHTML, like Gecko\) Chrome\/152\.0\.0\.0 Safari\/537\.36$/, 'the claim stays a Chrome 152 identity for this OS: ' + paneOut['user-agent']);
+  assert.doesNotMatch(paneOut['user-agent'], /Electron|haituo/i, 'the kernel token never goes out');
   assert.strictEqual(Object.keys(paneOut).filter(k => /^user-agent$/i.test(k)).length, 1, 'a case variant must not survive next to the canonical name');
   assert.strictEqual(Object.keys(paneOut).filter(k => /^sec-ch-ua$/i.test(k)).length, 1, 'the stale hint is replaced, not appended: ' + Object.keys(paneOut).join(','));
   assert.strictEqual(Object.keys(paneOut).filter(k => /^sec-ch-ua-mobile$/i.test(k)).length, 1);
