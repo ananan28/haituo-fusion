@@ -1199,11 +1199,19 @@ async function callbackCase(name, query, expect) {
   assert.strictEqual(sec.parseRegistryChromePath('HKEY LOCAL_MACHINE\\...'), null, 'a key with no REG_SZ value must not invent a path');
   assert.strictEqual(sec.parseRegistryChromePath(''), null);
   const hrTried = [];
+  // findChrome builds its candidates with the path module of the OS it runs on, so the fixture and the
+  // expected hit go through that same join instead of a Windows-only literal. What is under test is the
+  // search order - registry, both program-files roots, then LOCALAPPDATA - which has to hold for the
+  // Windows build and stay assertable on the linux runner that packages it.
+  const hrPf = path.join('P:\\pf', 'Google', 'Chrome', 'Application', 'chrome.exe');
+  const hrX86 = path.join('P:\\x86', 'Google', 'Chrome', 'Application', 'chrome.exe');
+  const hrLa = path.join('L:\\la', 'Google', 'Chrome', 'Application', 'chrome.exe');
   const hrWin = sec.findChrome({platform: 'win32', env: {'PROGRAMFILES': 'P:\\pf', 'PROGRAMFILES(X86)': 'P:\\x86', LOCALAPPDATA: 'L:\\la'},
-    exists: p => { hrTried.push(p); return p === 'L:\\la\\Google\\Chrome\\Application\\chrome.exe'; }, queryRegistry: () => null});
-  assert.strictEqual(hrWin.exe, 'L:\\la\\Google\\Chrome\\Application\\chrome.exe');
+    exists: p => { hrTried.push(p); return p === hrLa; }, queryRegistry: () => null});
+  assert.strictEqual(hrWin.exe, hrLa);
   assert.strictEqual(hrWin.source, 'path');
   assert.strictEqual(hrTried.length, 3, 'both program files roots and localappdata are asked: ' + hrTried.join(','));
+  assert.deepStrictEqual(hrTried, [hrPf, hrX86, hrLa], 'PROGRAMFILES, then PROGRAMFILES(X86), then LOCALAPPDATA: ' + hrTried.join(','));
   let hrRegistryCalls = 0;
   const hrFromRegistry = sec.findChrome({platform: 'win32', env: {}, exists: p => p === 'R:\\chrome.exe',
     queryRegistry: () => { hrRegistryCalls++; return 'R:\\chrome.exe'; }});
