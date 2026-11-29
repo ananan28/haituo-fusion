@@ -5,8 +5,11 @@ e.protocol.registerSchemesAsPrivileged([{scheme:'attachment',privileges:{standar
 e.app.on('window-all-closed',()=>{}); // Keep the harness alive until the report is written.
 const guard=setTimeout(()=>{console.error('CAPTURE_UI_TIMEOUT');e.app.exit(1)},90000);
 (async()=>{await e.app.whenReady();fs.mkdirSync(out,{recursive:true});
+ // Read the expected pair from project.json instead of a literal, so a release bump cannot turn this
+ // gate into a false failure and a stale package.json still stops the build.
  const cfg=JSON.parse(fs.readFileSync(path.join(resources,'package.json'),'utf8'));
- if(cfg.version!=='1.7.1'||cfg.signalProtocolVersion!=='8.29.0-alpha.1')throw Error('Release and protocol versions not separated: '+JSON.stringify(cfg));
+ const want=JSON.parse(fs.readFileSync(path.join(__dirname,'..','project.json'),'utf8'));
+ if(!Object.values(want.versions).includes(cfg.version)||cfg.signalProtocolVersion!==want.signalProtocolVersion)throw Error('Release and protocol versions not separated: '+JSON.stringify(cfg)+' expected release '+JSON.stringify(want.versions)+' protocol '+want.signalProtocolVersion);
  report.checks.push({id:'PACKAGED-VERSION',ok:true,version:cfg.version,signalProtocolVersion:cfg.signalProtocolVersion});
  const {createController}=require(path.join(resources,'js/haituo-screenshot.js'));
  const controller=createController({electron:e,getConfig:()=>({}),requestJSON:async()=>{throw Error('UI test must not call an API')}});
