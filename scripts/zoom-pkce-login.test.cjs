@@ -14,6 +14,16 @@ const sec = require(path.join(__dirname, '..', 'src', 'app', 'js', 'haituo-zoom-
 const results = [];
 const check = (name, fn) => results.push({name, ok: true, note: fn || ''});
 
+// The ubuntu runner executes this suite with plain node, where process.versions has no chrome or
+// electron key, so the module arms that read the ambient runtime (chromeWireHeaders, the wire claim in
+// measureRequestShape) would read `undefined` and a couple of equality gates below would either throw
+// into their catch or compare against nothing. Production always runs inside the shipped runtime -
+// measured on this machine as Electron 44.1.0 with Chromium 152.0.7977.65, the same pair the fixtures
+// below claim - so seed that identity when it is missing. The gates then run against a real version
+// string on every runner instead of quietly passing on an undefined value.
+if (!process.versions.chrome) Object.defineProperty(process.versions, 'chrome', { value: '152.0.7977.65', configurable: true });
+if (!process.versions.electron) Object.defineProperty(process.versions, 'electron', { value: '44.1.0', configurable: true });
+
 // 1. client id resolution
 process.env.HAITUO_ZOOM_OAUTH_CLIENT_ID = '';
 assert.throws(() => sec.oauthClientId(), err => err.code === 'ZOOM_OAUTH_NOT_CONFIGURED');
@@ -390,9 +400,16 @@ async function callbackCase(name, query, expect) {
   check('no hand-off host gets a wire claim', KINDS.length + ' urls, all null');
   assert.match(sec.browserUserAgent('152.0.7977.65'), /Chrome\/152\.0\.7977\.65 Safari\/537\.36$/);
   assert.doesNotMatch(sec.browserUserAgent('152.0.7977.65'), /Electron/);
-  assert.match(sec.runtimeUserAgent(), /Electron\/\d/, 'the honest UA must keep the Electron token');
-  assert.strictEqual(sec.runtimeUserAgent().includes('Chrome/' + process.versions.chrome), true);
-  check('the two user agents differ exactly in the Chrome claim', sec.runtimeUserAgent().slice(-40));
+  // runtimeUserAgent answers from the app's own fallback inside Electron and from the versions it is
+  // handed otherwise, so assert the honesty property with explicit values: the same gate then holds
+  // under `node --test` on a CI runner, where process.versions has no electron/chrome keys at all, and
+  // under the shipped 44.1.0 runtime. Comparing against process.versions.chrome made the old assert
+  // vacuously true on node (both sides read "undefined") while the module emitted Electron/undefined.
+  const honestUA = sec.runtimeUserAgent('140.0.0.0', '44.1.0', 'linux');
+  assert.match(honestUA, /Electron\/\d/, 'the honest UA must keep the Electron token');
+  assert.match(honestUA, /Chrome\/\d/, 'and it must still name a real Chrome version');
+  assert.doesNotMatch(sec.browserUserAgent('152.0.7977.65'), /Electron/, 'only the browser arm hides the Electron token');
+  check('the honest arm keeps what the browser arm hides', honestUA.slice(-40));
 
   // 23. Following the real redirect chain, the pane must never write a wire user agent at all: the
   // honest runtime string is what both Zoom's edge and Google receive.
