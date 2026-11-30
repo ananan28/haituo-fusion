@@ -182,6 +182,18 @@ function parkHiddenPane(view, id, log) {
  * instead of being retried forever — flickering an account the user is reading is worse than a logged failure.
  */
 const PANE_REPAIR_DELAYS = [120, 400, 1200];
+/* One action per delay, cheapest first, and the name of each is written into the log so a later run can be read as an
+ * experiment rather than as a retry loop:
+ *   0 "flag"      — drop the visible flag and raise it again. The only thing the embedding side truly owns.
+ *   1 "resize"    — plus a 1px height nudge taken while the pane is hidden and restored before it comes back, because
+ *                   a size change is what forces Chromium to recompute a RenderWidgetHostView's visibility.
+ *   2 "re-attach" — plus removeChildView/addChildView, which tears the child window down and builds it again.
+ * Run 46502219856 is the reason this is a ladder: the flag toggle ran three full times, the pane kept saying hidden,
+ * and the screenshot the harness captured on failure shows the account painted normally. Repeating the one action we
+ * already knew had failed was not a repair plan; three escalating actions with their names logged is the measurement
+ * that says which of them, if any, makes Chromium agree.
+ */
+const PANE_REPAIR_RUNGS = [ "flag", "resize", "re-attach" ];
 
 function readPageVisibility(view, timeoutMs = 900) {
   const contents = view?.webContents;
@@ -200,44 +212,81 @@ function readPageVisibility(view, timeoutMs = 900) {
   });
 }
 
+/* One rung of the ladder, executed against a pane the page still calls hidden. Everything happens with the flag
+ * down and the flag is raised again at the end, so the user never sees a resize or a re-attach. The label that comes
+ * back says what was really applied — "resize(no rectangle)" and "re-attach(no seam)" are failures of the escalation,
+ * not of the flag toggle, and a log that could not tell them apart would send the next reader after the wrong layer.
+ */
+async function applyPaneRepair(view, rung, { sleep, reattach }) {
+  const label = PANE_REPAIR_RUNGS[Math.min(rung, PANE_REPAIR_RUNGS.length - 1)];
+  let box = null;
+  if (rung > 0) {
+    try { box = typeof view.getBounds === "function" ? view.getBounds() : null } catch { box = null }
+  }
+  view.setVisible(false);
+  await sleep(0);
+  // Two different reasons to stop raising it, and they are not the same sentence: the rail may have picked another
+  // account (the user moved on) or the pane may be gone (the account was stopped).
+  if (!view.__haituoVisible) return { bail: "no-longer-selected", label };
+  if (view.webContents?.isDestroyed?.()) return { bail: "gone", label };
+  let applied = label;
+  if (rung > 0) {
+    const rect = box && Number.isFinite(Number(box.width)) && Number.isFinite(Number(box.height))
+      ? { x: Math.round(Number(box.x)) || 0, y: Math.round(Number(box.y)) || 0, width: Math.max(1, Math.round(box.width)), height: Math.max(1, Math.round(box.height)) }
+      : null;
+    if (!rect) applied = `${label}(no rectangle)`;
+    else try {
+      view.setBounds({ ...rect, height: Math.max(1, rect.height - 1) });
+      await sleep(0);
+      view.setBounds(rect);
+    } catch (error) {
+      applied = `${label}(threw ${String(error?.message ?? error).slice(0, 60)})`;
+    }
+  }
+  if (rung > 1) {
+    if (typeof reattach !== "function") applied = `${label}(no seam)`;
+    else try {
+      applied = `${label}(${await reattach() === false ? "no content view" : "done"})`;
+    } catch (error) {
+      applied = `${label}(threw ${String(error?.message ?? error).slice(0, 60)})`;
+    }
+  }
+  view.setVisible(true);
+  return { bail: null, label: applied };
+}
+
 function repairPaneVisibility(view, id, log, options = {}) {
-  const { timers = { setTimeout }, read = readPageVisibility, delays = PANE_REPAIR_DELAYS, describe = null } = options;
+  const { timers = { setTimeout }, read = readPageVisibility, delays = PANE_REPAIR_DELAYS, describe = null, reattach = null } = options;
   if (view.__haituoRepair) return view.__haituoRepair;
   const sleep = ms => new Promise(resolve => timers.setTimeout(resolve, ms));
   const operation = (async () => {
     let attempts = 0;
     let last = "unknown";
-    for (const delay of delays) {
+    const trail = [];
+    for (const [ index, delay ] of delays.entries()) {
       await sleep(delay);
-      if (!view.__haituoVisible) return { attempts, last, outcome: "no-longer-selected" };
-      if (!view.webContents || view.webContents.isDestroyed?.()) return { attempts, last, outcome: "gone" };
+      if (!view.__haituoVisible) return { attempts, last, outcome: "no-longer-selected", trail };
+      if (!view.webContents || view.webContents.isDestroyed?.()) return { attempts, last, outcome: "gone", trail };
       last = await read(view);
       attempts += 1;
       if (last === "visible") {
-        attempts > 1 && log.info(`inprocess pane (${id}) became visible after ${attempts - 1} visibility re-assert(s)`);
-        return { attempts, last, outcome: "visible" };
+        attempts > 1 && log.info(`inprocess pane (${id}) became visible after ${attempts - 1} visibility repair(s): ${trail.join(" > ")}`);
+        return { attempts, last, outcome: "visible", trail };
       }
-      if (last !== "hidden") return { attempts, last, outcome: "unreadable" };
-      // Drop the flag and raise it again with a tick between: this is the only repair the embedding side owns, and
-      // views::View::SetVisible does nothing when the flag already says visible.
-      try {
-        view.setVisible(false);
-        await sleep(0);
-        // Two different reasons to stop raising it, and they are not the same sentence: the rail may have picked
-        // another account (the user moved on) or the pane may be gone (the account was stopped).
-        if (!view.__haituoVisible) return { attempts, last, outcome: "no-longer-selected" };
-        if (view.webContents.isDestroyed?.()) return { attempts, last, outcome: "gone" };
-        view.setVisible(true);
-      } catch (error) {
-        return { attempts, last, outcome: `repair threw ${error?.message ?? error}` };
-      }
+      if (last !== "hidden") return { attempts, last, outcome: "unreadable", trail };
+      // Each rung is one action, escalated per attempt; the first rung is the drop-and-raise this repair has always
+      // owned and the two that follow are the ones that give Chromium a reason to recompute the child window.
+      const step = await applyPaneRepair(view, index, { sleep, reattach });
+      trail.push(step.label);
+      view.__haituoRepairTrail = trail.slice();
+      if (step.bail) return { attempts, last, outcome: step.bail, trail };
     }
     let witness = null;
     try {
       witness = typeof describe === "function" ? describe() : null;
     } catch {}
-    log.warn(`inprocess pane (${id}) is declared visible but its own page still reads document.visibilityState="hidden" after ${attempts} read(s) and ${attempts} hide-and-show repair(s): ${JSON.stringify(witness || {}).slice(0, 600)}`);
-    return { attempts, last, outcome: "hidden" };
+    log.warn(`inprocess pane (${id}) is declared visible but its own page still reads document.visibilityState="hidden" after ${attempts} read(s) and ${trail.length} repair(s) [${trail.join(" > ")}]: ${JSON.stringify(witness || {}).slice(0, 600)}`);
+    return { attempts, last, outcome: "hidden", trail };
   })().catch(error => {
     log.warn(`inprocess pane (${id}) visibility repair stopped: ${error?.message ?? error}`);
     return { attempts: 0, last: "error", outcome: "error" };
@@ -1212,7 +1261,23 @@ function installMain(ctx) {
         }
         // Ask the page whether it was believed: this is the only place the product learns that a pane it shows is
         // not the pane Chromium paints. Bounded, one loop per pane, and it never touches a pane that is hidden.
-        visible && (reassert || !wasVisible) && repairPaneVisibility(view, id, log, { describe: paneWitness });
+        visible && (reassert || !wasVisible) && repairPaneVisibility(view, id, log, {
+          describe: paneWitness,
+          /* The last rung: a child window that Chromium insists is occluded can be made from scratch instead, and
+           * Views rebuilds the widget when the view comes back into the hierarchy. Detaching while the flag is
+           * already down keeps the swap off screen; the ladder raises the flag again afterwards. Returns false when
+           * this build gives no content view to detach from, which the repair writes into its log rather than
+           * pretending the rung ran.
+           */
+          reattach: () => {
+            const root = mainWindow();
+            const contentView = root && !root.isDestroyed() ? root.contentView : null;
+            if (!contentView || typeof contentView.removeChildView !== "function" || typeof contentView.addChildView !== "function") return false;
+            contentView.removeChildView(view);
+            contentView.addChildView(view);
+            return true;
+          },
+        });
       }
     },
   };
@@ -1731,7 +1796,7 @@ function installMain(ctx) {
       let url = "";
       try { url = String(view.webContents?.getURL?.() || "") } catch { url = "(unreadable)" }
       rects.push({ shown: widget === "shown", bounds });
-      panes.push({ id, declared: !!view.__haituoVisible, widget, bounds, page: url.includes("background.html") ? "background" : url.slice(0, 60) || "(none)" });
+      panes.push({ id, declared: !!view.__haituoVisible, widget, bounds, page: url.includes("background.html") ? "background" : url.slice(0, 60) || "(none)", repair: (view.__haituoRepairTrail || []).join(" > ") || null });
     }
     /* `overlap` is what a pane that every flag calls visible and its own page calls hidden still needs answered:
      * how many OTHER panes Electron still reports shown on a rectangle that intersects this one. It measures the
@@ -1852,6 +1917,14 @@ function installMain(ctx) {
     win.__haituoAttachWebview = true;
     win.webContents.on("will-attach-webview", attachWebview);
     win.webContents.on("did-attach-webview", trackWebviewGuest);
+    // Which window, said out loud: run 46502219856 failed step 13 with the same sentence as the run before, and
+    // nothing in the artifact could tell "no window existed" from "the listener went on a window the fixture does
+    // not scan" from "this module never got a BrowserWindow to scan at all".
+    let described = "?";
+    try {
+      described = `${win.webContents.id}:${String(win.webContents.getURL() || "(no url yet)").slice(0, 60)}`;
+    } catch {}
+    log.info(`will-attach-webview handler attached to window ${described}`);
     return true;
   }
   /* 1.6.9 attached this handler once, to the window it had made itself. On the injected build the window belongs to
@@ -1862,7 +1935,21 @@ function installMain(ctx) {
    * stamp, i.e. an unhardened panel. So watch for windows instead of guessing when one exists, and cover the window
    * that was already there when this module loaded.
    */
-  const waWindows = () => [ mainWindow(), ...(electron.BrowserWindow?.getAllWindows?.() || []) ];
+  const waWindows = () => {
+    const list = [ mainWindow() ];
+    if (typeof electron.BrowserWindow?.getAllWindows !== "function") {
+      // Not a cosmetic note: without this seam the sweep below can only ever see mainWindow(), and a build whose
+      // window comes from the publisher's bundle would then be unhardened with nothing on screen to say why.
+      notes.push("will-attach-webview: electron.BrowserWindow.getAllWindows is unavailable on this electron view");
+      return list;
+    }
+    try {
+      for (const win of electron.BrowserWindow.getAllWindows()) list.push(win);
+    } catch (error) {
+      notes.push(`will-attach-webview: getAllWindows threw ${error?.message ?? error}`);
+    }
+    return list;
+  };
   const attachEveryWindow = source => {
     let attached = 0;
     for (const win of waWindows()) {
@@ -2125,8 +2212,10 @@ module.exports = {
   // against its own document.visibilityState instead of against this process's belief.
   parkHiddenPane,
   repairPaneVisibility,
+  applyPaneRepair,
   readPageVisibility,
   PANE_REPAIR_DELAYS,
+  PANE_REPAIR_RUNGS,
   createConfigVersion,
   // The bridge-ready handshake, both halves, driven from a suite instead of re-implemented: the child's announce
   // (installChildSide reading its own backend) and the single-emit probe it uses (askSync must never emit a

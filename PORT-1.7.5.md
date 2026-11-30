@@ -610,6 +610,70 @@ decision can only be read from the report JSON. Closing it means either launchin
 the env set, or `open --stdout/--stderr` plus an argv switch for the log — both change a step that is currently green,
 so neither was attempted in this cycle.
 
+## Run 46502219856: the parking fix worked and the pane was still called hidden
+
+Step 12 (five Windows accounts) failed again, but this time the evidence answers the question the previous run only
+asked. From `win/audit-results/multi-signal-report.json` / the failure line:
+
+```
+inprocess pane (signal-ci-multi-2) is declared visible but its own page still reads
+document.visibilityState="hidden" after 3 read(s) and 3 hide-and-show repair(s):
+{"selected":"signal-ci-multi-2","panes":[{"id":"signal-ci-multi-1","declared":false,"widget":"hidden",
+"bounds":{"x":-784,"y":0,"width":784,"height":419},"overlap":0}, … ,{"id":"signal-ci-multi-2",
+"declared":true,"widget":"shown","bounds":{"x":0,"y":126,"width":784,"height":419},"overlap":0}],
+"attachedViews":"unsupported"}
+```
+
+Three facts, all new in this run:
+
+1. The four background panes really were parked (`x:-784`, `widget:"hidden"`) and the selected pane had `overlap:0`
+   — nothing of this app's own rectangles is on top of it. Sibling occlusion is out as the whole explanation.
+2. `childPages:{"rows":6,"background":6}` — six page targets, all on `background.html`, so the pane is live and loaded.
+3. `win/audit-results/multi-signal-ci-multi-2-initial-FAILED.png`, the screenshot the harness now captures on the
+   failure path, shows the account's QR-linking screen **fully painted**. The user would see the account; only
+   Chromium's own visibility bookkeeping for the embedded child window says hidden.
+
+So the repair was widened from one action into a named ladder in `repairPaneVisibility` / `applyPaneRepair`:
+`flag` (drop and raise `setVisible`), `resize` (the same with a 1px height nudge taken while hidden and restored
+before the raise), `re-attach` (`contentView.removeChildView` + `addChildView`, i.e. rebuild the child window). One
+rung per attempt, each rung's outcome written to `view.__haituoRepairTrail`, quoted in the pane row of
+`paneWitness()` as `repair` and in the giving-up line as `[flag > resize > re-attach(done)]`. A rung that could not
+run is named as what it was — `resize(no rectangle)`, `re-attach(no seam)`, `re-attach(no content view)` — so the
+next run reads as an experiment with a readout rather than as a retry loop. `scripts/pane-visibility.test.cjs` pins
+the ladder, the exact bounds round trip (`…height:418` then `…height:419`, never left one pixel short), that the
+re-attach happens only on the third rung and only with the flag down, and that a pane the page finally admits to logs
+*which* rung did it.
+
+## Step 13 was undiagnosable, and that is now fixed too
+
+`mac/audit-results/wa-guest-startup.log` for this run is 17 lines: config dump, `userData:`, two Chromium warnings,
+and the fatal. It contains none of the layer's own `will-attach-webview handler installed on N window(s)` lines —
+because `scripts/wa-guest-native-check.cjs` launches the app **without** `HAITUO_BOOT_LOG=1`, and
+`js/haituo-boot.js:25` gates every `note()` on exactly that variable. Step 12 has had the flag since it was written;
+step 13 never did, so for three runs the same one-sentence fatal was read three different ways with no way to choose
+between them. The harness now sets it.
+
+The fatal itself now carries what it saw:
+
+```
+Production webview attach handler unavailable: no live window carries attachWebview or
+haituoAttachWebviewHandler as a will-attach-webview listener. What was on screen after 45s:
+{"count":2,"rows":[{"id":1,"url":"…/background.html","listeners":["someOtherDoor","(anonymous)"],"marked":true}, …]}
+```
+
+Window count, and per window its id, page, the **names** of the `will-attach-webview` listeners it really holds, and
+whether the layer had marked it as hardened. That separates the three candidate faults — no window existed at all, the
+door went on a window the scan does not reach, or the window carries a listener under a name `HANDLER_NAMES` rejects —
+without a second build. `scripts/wa-guest-boot.test.cjs` proves the sentence is produced by the real 45s loop
+(stepping `Date.now`, not shortening the wait) and that it names a foreign listener, an arrow, the page and the mark,
+so the diagnostic cannot rot into an empty `what was on screen: {}`.
+
+Two lines were added on the attaching side for the same reason: `attachWebviewListeners` logs
+`will-attach-webview handler attached to window <contentsId>:<url>` for the window it just armed, and `waWindows()`
+writes `will-attach-webview: electron.BrowserWindow.getAllWindows is unavailable on this electron view` into the boot
+notes when the injected electron view does not expose that seam. Without them a run could only ever show the count,
+not which side of the seam the window was missing on.
+
 ## Non-negotiables
 
 1. Never edit `src/app/bundles/**`, `background.html`, `stylesheets/manifest.css`, or `src/app/package.json`'s

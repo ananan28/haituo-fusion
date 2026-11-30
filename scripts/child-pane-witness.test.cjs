@@ -116,6 +116,19 @@ test('the witness only reads, is registered as a route, and carries no page cont
  const out=run({views,selectedAccount:{id:'a',...GEOMETRY},root:ROOT});
  const keys=new Set();(function walk(value){if(value&&typeof value==='object'){for(const key of Object.keys(value)){keys.add(key);walk(value[key])}}})(out);
  for(const leak of ['innerText','text','html','token','password','key','message','cookie'])assert.equal(keys.has(leak),false,`the witness must not carry ${leak}: it is collected into CI evidence`);
- assert.deepEqual(Object.keys(out.panes[0]),['id','declared','widget','bounds','page','overlap'],'the row is a fixed shape so a harness can read it by index');
+ assert.deepEqual(Object.keys(out.panes[0]),['id','declared','widget','bounds','page','repair','overlap'],'the row is a fixed shape so a harness can read it by index');
+ assert.equal(out.panes[0].repair,null,'a pane no repair loop has touched says so instead of inventing a history');
  assert.deepEqual(out.panes[0].page,'background','a pane on background.html is the product case; anything else is said in full');
+});
+test('the witness repeats the repair ladder it ran, so a CI failure names the last action tried',()=>{
+ // The whole point of the ladder in repairPaneVisibility is a readout: which action was applied last before the page
+ // still answered hidden. It lives on the view, so the witness has to carry it out or the run is back to theorising.
+ const views=new Map([
+  ['a',view('a',{declared:true,visible:true,bounds:{x:0,y:0,width:10,height:10}})],
+  ['b',view('b',{declared:true,visible:true,bounds:{x:0,y:0,width:10,height:10}})],
+ ]);
+ views.get('b').__haituoRepairTrail=['flag','resize','re-attach(done)'];
+ const out=run({views,selectedAccount:{id:'b',...GEOMETRY},root:ROOT});
+ assert.equal(out.panes[0].repair,null,'a pane that was never repaired is not given a history: '+out.panes[0].repair);
+ assert.equal(out.panes[1].repair,'flag > resize > re-attach(done)','the trail is joined in order so one field tells the whole history: '+out.panes[1].repair);
 });

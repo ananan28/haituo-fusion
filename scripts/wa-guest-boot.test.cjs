@@ -339,6 +339,49 @@ test('with no live listener on any window the fixture waits instead of accepting
   }
 });
 
+test('a window that carries some other listener is named in the failure, not smoothed over',async()=>{
+  const dir=makeUserData();
+  const {electron,ipcMain}=makeElectron(dir);
+  const quietBoot=quiet();
+  let booted=null;
+  const realNow=Date.now;
+  try{
+    enableFixture(dir);
+    /* Two live windows whose only will-attach-webview listeners are the wrong ones: one named function this release
+     * does not register and one anonymous arrow. They are marked as already carrying the door, which is exactly the
+     * state run 46502219856 could not distinguish — a window the layer believes it hardened, holding something else.
+     * They are made before boot loads so the layer's own window hook never sees them.
+     */
+    const first=new electron.BrowserWindow({webPreferences:{}});
+    const second=new electron.BrowserWindow({webPreferences:{}});
+    first.webContents._url='file:///Users/runner/app.asar/background.html';   // short enough to survive the witness's own slice
+    first.__haituoAttachWebview=true;
+    second.__haituoAttachWebview=true;
+    first.webContents.on('will-attach-webview',function someOtherDoor(){});
+    first.webContents.on('will-attach-webview',()=>'anonymous arrow');
+    booted=loadBootWith(electron);
+    await settle();
+    startTheCore(dir,ipcMain);
+    // The gate waits 45 s before it is allowed to give up, so the clock is stepped rather than the wait being cut
+    // short in the product: the sentence must be produced by the real loop reaching its own end.
+    let step=0;
+    Date.now=()=>realNow.call(Date)+((step+=5000));
+    let failure=null;
+    try{ await booted.captured[0].waitForAppReady() }catch(error){ failure=error }finally{ Date.now=realNow }
+    const message=String(failure&&failure.message||failure);
+    assert.match(message,/Production webview attach handler unavailable/u,'the old verdict must still be said: '+message.slice(0,160));
+    assert.match(message,/will-attach-webview/u,'and it must be told which door is missing: '+message.slice(0,200));
+    assert.match(message,/count":2/u,'it must say how many windows it actually scanned: '+message.slice(0,400));
+    assert.match(message,/someOtherDoor/u,'and name the listener it found instead of the production one: '+message.slice(0,400));
+    assert.match(message,/anonymous/u,'an arrow is reported as such, not as a blank: '+message.slice(0,400));
+    assert.match(message,/"marked":true/u,'and a window the layer believes it hardened says so: '+message.slice(0,400));
+    assert.match(message,/background\.html/u,'with the page that was on it, so the pane can be identified: '+message.slice(0,400));
+  }finally{
+    Date.now=realNow;
+    booted&&booted.restore();quietBoot.restore();disableFixture();fs.rmSync(dir,{recursive:true,force:true});
+  }
+});
+
 test('a build with no WhatsApp domain reports the missing door and exits non-zero instead of passing',async()=>{
   const dir=makeUserData();
   const report=path.join(dir,'wa-guest-startup.json');

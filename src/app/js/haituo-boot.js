@@ -785,6 +785,34 @@ if (process.env.HAITUO_WA_GUEST_TEST === "1" && profile === "signal-main") {
       preloadPath: attach.preloadPath,
       reportPath: fixtureReport,
       waitForAppReady: async () => {
+        const began = Date.now();
+        // Run 46494328177 and 46502219856 both ended step 13 on the sentence below and nothing else, which left
+        // three different faults indistinguishable: no window at all, a window whose listener went on the wrong
+        // seam, or a window carrying the listener under a name the scan does not accept. Each live window is
+        // therefore written out with the names it actually holds. Ids and URLs only: no credentials, no paths.
+        const windowWitness = () => {
+          const rows = [];
+          let wins = [];
+          try {
+            wins = electron.BrowserWindow.getAllWindows() || [];
+          } catch (error) {
+            return { windows: "unreadable", error: String(error?.message ?? error).slice(0, 120) };
+          }
+          for (const win of wins.slice(0, 6)) {
+            const row = { id: null, url: "(unreadable)", listeners: "(unreadable)" };
+            try {
+              row.id = win.id ?? win.webContents?.id ?? null;
+              row.url = String(win.webContents?.getURL?.() || "(no url yet)").slice(0, 70);
+              row.listeners = (win.webContents?.listeners?.("will-attach-webview") || [])
+                .map(fn => fn?.name || "(anonymous)");
+              row.marked = Boolean(win.__haituoAttachWebview);
+            } catch (error) {
+              row.error = String(error?.message ?? error).slice(0, 90);
+            }
+            rows.push(row);
+          }
+          return { count: wins.length, rows };
+        };
         const end = Date.now() + 45000;
         let state = attach.backendState();
         let handler = productionHandler();
@@ -800,7 +828,9 @@ if (process.env.HAITUO_WA_GUEST_TEST === "1" && profile === "signal-main") {
         }
         if (!handler) {
           throw Error("Production webview attach handler unavailable: no live window carries "
-            + HANDLER_NAMES.join(" or ") + " as a will-attach-webview listener");
+            + HANDLER_NAMES.join(" or ") + " as a will-attach-webview listener. "
+            + "What was on screen after " + Math.round((Date.now() - began) / 1000) + "s: "
+            + JSON.stringify(windowWitness()).slice(0, 900));
         }
         return handler;
       },

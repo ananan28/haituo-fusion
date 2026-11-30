@@ -11,12 +11,19 @@ Why the code exists (measured, not guessed): run 46477572027, Windows, step 12. 
   embedding side is to drop the flag and set it again, which is what these tests pin — including the two ways that
   fix could have been worse than the bug (toggling every frame, and stealing the caret out of the account rail).
 
+Run 46502219856 then measured that the toggle alone is not enough on Windows: every background pane was parked off the
+  visible slot (overlap 0 everywhere), the toggle ran its three times, and the page still answered "hidden" while the
+  screenshot the harness captured on failure showed the account fully painted. So the repair is now a ladder — flag
+  toggle, then a 1px resize taken while hidden, then removeChildView/addChildView — and each rung writes its own name
+  into the log and onto view.__haituoRepairTrail. That makes the next run an experiment with a readout instead of a
+  retry loop: the sentence says which action the pane last needed, or that none of the three was enough.
+
 Everything here drives the real install(): no re-implementation of syncVisibility, no slicing its body out. The
 views and the window are stubs because Electron's WebContentsView cannot exist outside Electron, and each stub only
 answers what the module actually asks (setVisible/setBounds/getBounds and isDestroyed/send/getURL/focus/isFocused).
 */
 const {test}=require('node:test'),assert=require('node:assert/strict'),{EventEmitter}=require('node:events');
-const {install,parkHiddenPane,repairPaneVisibility,readPageVisibility,PANE_REPAIR_DELAYS}=require('../src/app/js/haituo-child-routes.js');
+const {install,parkHiddenPane,repairPaneVisibility,applyPaneRepair,readPageVisibility,PANE_REPAIR_DELAYS,PANE_REPAIR_RUNGS}=require('../src/app/js/haituo-child-routes.js');
 const IMMEDIATE=()=>new Promise(resolve=>setImmediate(resolve));
 
 function fakeView(id){
@@ -189,10 +196,10 @@ test('a pane behind the one on screen is never asked whether it can see itself',
   x.select('signal-b');
   assert.ok(b.__haituoRepair,'and the newly selected account gets its own');
   const result=await firstRepair;
-  assert.deepEqual(result,{attempts:0,last:'unknown',outcome:'no-longer-selected'},'the loop stops at its next tick without reading: '+JSON.stringify(result));
+  assert.deepEqual(result,{attempts:0,last:'unknown',outcome:'no-longer-selected',trail:[]},'the loop stops at its next tick without reading: '+JSON.stringify(result));
   assert.equal(a.webContents.readCalls,0,'the repair loop belongs to the account on screen, not to the five behind it: '+a.webContents.readCalls);
   assert.equal(a.__haituoRepair,undefined,'a finished loop releases the pane, so the next switch can start one');
-  assert.deepEqual(await b.__haituoRepair,{attempts:1,last:'visible',outcome:'visible'},'the shown account is asked exactly once');
+  assert.deepEqual(await b.__haituoRepair,{attempts:1,last:'visible',outcome:'visible',trail:[]},'the shown account is asked exactly once');
   assert.equal(b.webContents.readCalls,1);
 });
 
@@ -205,14 +212,14 @@ test('showing a pane arms exactly one repair loop, and a second sync joins it',a
   x.bridge.syncVisibility('signal-a','create');
   assert.equal(a.__haituoRepair,repair,'a re-assert while a repair is running does not start a second loop');
   const result=await repair;
-  assert.deepEqual(result,{attempts:1,last:'visible',outcome:'visible'},'the healthy path costs one read: '+JSON.stringify(result));
+  assert.deepEqual(result,{attempts:1,last:'visible',outcome:'visible',trail:[]},'the healthy path costs one read: '+JSON.stringify(result));
   assert.equal(a.__haituoRepair,undefined,'and the loop releases the pane when it is done, so the next switch can start one');
   assert.equal(a.webContents.readCalls,1);
   assert.deepEqual(a.setVisibleCalls.slice(1),[false,true],'the only toggle is the one the re-assert asked for: '+JSON.stringify(a.setVisibleCalls));
   assert.equal(first.ok,true);
 });
 
-test('a page stuck hidden is re-asserted a bounded number of times and then written down',async()=>{
+test('a page stuck hidden is escalated rung by rung and then written down',async()=>{
   const lines=[];const log={info:m=>lines.push(['info',String(m)]),warn:m=>lines.push(['warn',String(m)]),error:()=>{}};
   const view=fakeView('signal-a');view.__haituoVisible=true;view.webContents.visibility='hidden';
   const queue=[];const timers={setTimeout:(fn,ms)=>{queue.push({fn,ms});return{}},clearTimeout(){}};
@@ -221,14 +228,72 @@ test('a page stuck hidden is re-asserted a bounded number of times and then writ
   assert.equal(promise,view.__haituoRepair,'the loop is reachable while it runs');
   for(let guard=0;queue.length&&guard<50;guard+=1){const timer=queue.shift();timer.fn();await IMMEDIATE()}
   const result=await promise;
-  assert.deepEqual(result,{attempts:3,last:'hidden',outcome:'hidden'},'three reads, then it stops: '+JSON.stringify(result));
+  assert.deepEqual(result,{attempts:3,last:'hidden',outcome:'hidden',trail:['flag','resize','re-attach(no seam)']},'one read and one escalation per rung, then it stops: '+JSON.stringify(result));
   assert.deepEqual(view.setVisibleCalls,[false,true,false,true,false,true],'each failed read costs exactly one drop-and-raise: '+JSON.stringify(view.setVisibleCalls));
+  /* The resize must be a round trip. A pane left one pixel short would be reported by the packaged harness as a
+   * rectangle that does not match the rail, i.e. the repair would create the very failure it is trying to prove. */
+  assert.deepEqual(view.setBoundsCalls,[{x:0,y:0,width:100,height:99},{x:0,y:0,width:100,height:100},{x:0,y:0,width:100,height:99},{x:0,y:0,width:100,height:100}],'the nudge is always undone before the flag goes back up: '+JSON.stringify(view.setBoundsCalls));
   assert.equal(queue.length,0,'and no timer is left to fire after the account has moved on');
   assert.equal(described.length,1,'the giving-up line carries the main process witness');
   const warn=lines.find(([level])=>level==='warn');
   assert.ok(warn,/signal-a/u.test(warn[1])&&/document\.visibilityState="hidden"/u.test(warn[1]),'it names the pane and the fact: '+JSON.stringify(lines));
   assert.match(warn[1],/paneCount/u,'and it quotes the witness so the next reader does not have to guess who was on top: '+warn[1]);
+  assert.match(warn[1],/\[flag > resize > re-attach\(no seam\)\]/u,'and it names which actions were really tried, in order: '+warn[1]);
   assert.equal(view.__haituoRepair,undefined,'a finished loop does not block the next switch');
+});
+
+test('the pane that gets seen again says which rung did it',async()=>{
+  const lines=[];const log={info:m=>lines.push(['info',String(m)]),warn:m=>lines.push(['warn',String(m)]),error:()=>{}};
+  const view=fakeView('signal-a');view.__haituoVisible=true;view.webContents.visibility='hidden';
+  const queue=[];const timers={setTimeout:(fn,ms)=>{queue.push({fn,ms});return{}},clearTimeout(){}};
+  const reattached=[];
+  /* The page answers hidden twice, then agrees it is shown — which is what a successful escalation looks like. The
+   * third read is the one that ends the loop, so exactly two rungs have run: the flag toggle and the resize. */
+  let reads=0;
+  const promise=repairPaneVisibility(view,'signal-a',log,{timers,read:()=>{reads+=1;return Promise.resolve(reads<3?'hidden':'visible')},delays:[10,20,30],reattach:()=>{reattached.push(view.getBounds());return true}});
+  for(let guard=0;queue.length&&guard<50;guard+=1){const timer=queue.shift();timer.fn();await IMMEDIATE()}
+  const result=await promise;
+  assert.deepEqual(result.trail,['flag','resize'],'the ladder stops with the rung that worked: '+JSON.stringify(result));
+  assert.deepEqual(reattached,[],'and a pane Chromium has admitted to is never torn down and rebuilt for nothing: '+JSON.stringify(reattached));
+  assert.equal(result.outcome,'visible');
+  const info=lines.find(([level,message])=>level==='info'&&/became visible after/u.test(message));
+  assert.ok(info&&/2 visibility repair\(s\): flag > resize/u.test(info[1]),'the log says how many and which: '+JSON.stringify(lines));
+  assert.deepEqual(view.__haituoRepairTrail,['flag','resize'],'and the pane carries its own trail for the witness to quote');
+});
+
+test('a re-attach only happens on the last rung, with the flag already down',async()=>{
+  const log={info:()=>{},warn:()=>{},error:()=>{}};
+  const view=fakeView('signal-a');view.__haituoVisible=true;
+  const order=[];
+  view.setVisible=value=>{view.setVisibleCalls.push(value);view.visible=value;order.push(`visible:${value}`)};
+  const sleep=async()=>{order.push('tick')};
+  const reattach=()=>{order.push('reattach');return true};
+  const out=await applyPaneRepair(view,2,{sleep,reattach});
+  assert.deepEqual(order,['visible:false','tick','tick','reattach','visible:true'],'the swap happens while nothing is painted, then the flag goes back up: '+JSON.stringify(order));
+  assert.deepEqual(out,{bail:null,label:'re-attach(done)'},'and the log names the rung that ran: '+JSON.stringify(out));
+  const missing=await applyPaneRepair(view,2,{sleep:async()=>{},reattach:null});
+  assert.equal(missing.label,'re-attach(no seam)','a seam this build does not have is written down, not skipped in silence');
+  const refusing=await applyPaneRepair(view,2,{sleep:async()=>{},reattach:()=>false});
+  assert.equal(refusing.label,'re-attach(no content view)','and so is a window with no content view to detach from');
+  const throwing=await applyPaneRepair(view,2,{sleep:async()=>{},reattach:()=>{throw Error('detached but never re-added')}});
+  assert.equal(throwing.label,'re-attach(threw detached but never re-added)','and a throw is quoted, not swallowed: '+throwing.label);
+  assert.deepEqual(throwing.bail,null,'the flag still goes back up even when the re-attach failed halfway');
+});
+
+test('an escalation that cannot read or move the rectangle says so instead of claiming it ran',async()=>{
+  const sleep=async()=>{};
+  const view=fakeView('signal-a');view.__haituoVisible=true;view.contentGone=true;   // getBounds throws, as on a torn-down pane
+  const out=await applyPaneRepair(view,1,{sleep,reattach:null});
+  assert.deepEqual(out,{bail:null,label:'resize(no rectangle)'},'the flag toggle still happened and the resize is admitted as missing: '+JSON.stringify(out));
+  assert.deepEqual(view.setVisibleCalls,[false,true],'the pane is still raised again, or the account would be left hidden by a failed repair');
+  const noGetter=fakeView('signal-b');noGetter.__haituoVisible=true;delete noGetter.getBounds;
+  assert.equal((await applyPaneRepair(noGetter,1,{sleep,reattach:null})).label,'resize(no rectangle)','a view that never had the seam is the same honest sentence');
+  const first=fakeView('signal-d');first.__haituoVisible=true;
+  assert.equal((await applyPaneRepair(first,0,{sleep,reattach:null})).label,'flag','the first rung moves nothing at all: '+JSON.stringify(first.setBoundsCalls));
+  assert.deepEqual(first.setBoundsCalls,[],'and a rung that has no business resizing never touches the rail rectangle');
+  const moved=fakeView('signal-c');moved.__haituoVisible=true;moved.rect={x:0,y:126,width:784,height:419};
+  await applyPaneRepair(moved,1,{sleep,reattach:null});
+  assert.deepEqual(moved.setBoundsCalls,[{x:0,y:126,width:784,height:418},{x:0,y:126,width:784,height:419}],'and a pane that can be nudged ends exactly where the rail put it: '+JSON.stringify(moved.setBoundsCalls));
 });
 
 test('a pane that stops being selected mid-repair is left alone, not raised',async()=>{
@@ -257,7 +322,7 @@ test('a page that never answers is reported as unreadable instead of hanging the
   assert.equal(value,'unreadable','the read is bounded, so a hung pane cannot park the main process');
   const lines=[];
   const result=await repairPaneVisibility(view,'signal-a',{info:()=>{},warn:m=>lines.push(String(m)),error:()=>{}},{timers:{setTimeout:fn=>fn()},read:()=>Promise.resolve('unreadable'),delays:[1,1,1]});
-  assert.deepEqual(result,{attempts:1,last:'unreadable',outcome:'unreadable'},'one unanswered read ends the loop: '+JSON.stringify(result));
+  assert.deepEqual(result,{attempts:1,last:'unreadable',outcome:'unreadable',trail:[]},'one unanswered read ends the loop: '+JSON.stringify(result));
   assert.deepEqual(view.setVisibleCalls,[],'toggling a page that is not answering would only hide it again');
 });
 
