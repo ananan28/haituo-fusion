@@ -219,27 +219,41 @@ test('the delivered Windows file name carries the release the app reports',()=>{
  * no files key gets an exclusion for the whole folder appended to the main matcher (fileMatcher.js:126-137),
  * and the folder is meant to arrive instead from a dependency tree built by running
  * `npm list -a --include prod --include optional --omit dev --json` in the app directory
- * (npmNodeModulesCollector.js:11-15, appFileCopier.js:146-160). Four of Signal's ten dependencies are published
+ * (npmNodeModulesCollector.js:13-15, appFileCopier.js:146-147). Four of Signal's ten dependencies are published
  * as `workspace:*`, a protocol that only resolves inside Signal's monorepo, so npm hands back no edge for them
- * and the collector ships only what it resolved. The same lines carry the documented way out (issue #1741): a
- * user pattern whose own text mentions the folder makes the default exclusion splice before it, so the staged
- * tree is walked directly.
+ * and the collector ships only what it resolved.
  *
- * This is pinned here rather than left to the next installer because the failure is invisible from every other
- * gate in the pipeline: the build succeeds, the exe is signed-clean, its FileVersion is right, and the app
- * crashes on the user's machine.
+ * The documented way out — issue #1741, splice a node_modules exclusion before a user pattern that mentions the
+ * folder — was tried first, and run 46368561311 measured it: the archive still held 936 paths and no node_modules
+ * package at all. A string pattern cannot work, because the walk of the app folder is pruned at the folder
+ * itself: createFilter answers false for the entry named exactly node_modules (util/filter.js:43) and walk does
+ * not descend into a directory its filter rejects (builder-util/src/fs.ts:114). Everything that reaches the
+ * archive has to pass that gate, so no spelling of a pattern ever sees the packages inside it.
+ *
+ * What does work is the object form of a files entry, which becomes its own FileMatcher starting inside the
+ * folder (fileMatcher.js:245-246) and is re-based under app.asar/node_modules by getDestinationPath
+ * (appFileCopier.js:24-31). This is pinned here rather than left to the next installer because every other gate
+ * in the pipeline is blind to it: the build succeeds, the exe is signed-clean, its FileVersion is right, and the
+ * app crashes on the user's machine.
  */
-test('the Windows document keeps node_modules instead of asking npm to resolve a workspace',()=>{
+test('the Windows document keeps node_modules with a mapping, not with a pattern',()=>{
   const cfg=builderConfig();
   const files=cfg.files;
   assert.ok(Array.isArray(files)&&files.length,'build.py emits no files section, so electron-builder drops node_modules');
   assert.equal(files[0],'**/*','the app folder itself still ships in full');
-  const carrier=files.filter(p=>!p.startsWith('!')&&(p.includes('/node_modules')||p.includes('node_modules/')));
-  assert.ok(carrier.length,'no files pattern mentions node_modules, so fileMatcher.js:126-137 excludes the folder outright');
+  const mapping=files.find(entry=>entry&&typeof entry==='object');
+  assert.ok(mapping,'a files list of string patterns alone cannot carry node_modules: filter.js:43 prunes the folder before any pattern is read');
+  assert.equal(mapping.from,'node_modules','the walk has to start inside the folder, not at the app root');
+  assert.equal(mapping.to,'node_modules','and land back on node_modules inside the archive, or require() will not find it');
+  assert.ok(Array.isArray(mapping.filter)&&mapping.filter.includes('**/*'),'state the filter instead of relying on the builder default: the whole staged tree ships');
+  const strings=files.filter(entry=>typeof entry==='string');
+  assert.ok(!strings.some(entry=>!entry.startsWith('!')&&entry.includes('node_modules')),
+    'an inclusive node_modules pattern is the shape that measured 0 packages on run 46368561311; the mapping is the door');
+  const source=fs.readFileSync(path.join(root,'scripts/build.py'),'utf8');
+  assert.ok(source.includes('filter.js:43')&&source.includes('fs.ts:114'),
+    'the next reader has to be told why the pattern form fails, or they will write it again');
   const metadata=JSON.parse(fs.readFileSync(path.join(root,'src/app/package.json'),'utf8'));
-  for(const name of Object.keys(metadata.dependencies||{})){
-    assert.ok(carrier.some(p=>p.includes('node_modules/')),'the declared module '+name+' has no pattern that can carry it');
-  }
+  assert.ok(Object.keys(metadata.dependencies||{}).length>=10,'a mapping of the whole folder is only believable while the app still declares its dependencies');
 });
 
 test('the packaging gate reads an asar header instead of grepping for a string',()=>{
@@ -248,6 +262,7 @@ test('the packaging gate reads an asar header instead of grepping for a string',
     ['def asar_paths(','an installer is only proved by its directory header; a bytes search would match the require() text and go green on an empty archive'],
     ['check_windows_asar_contents(app)','the packed archive is checked before anything is uploaded'],
     ['check_staged_modules(app)','and the staged folder is checked before the packaging minutes are spent'],
+    ['check_asar_contents(bundle','macOS is held to the same header: it reaches node_modules by @electron/packager copying the folder, so a platform difference has to be measured, not assumed'],
   ]){
     assert.ok(source.includes(needle),why+' — build.py no longer contains '+needle);
   }

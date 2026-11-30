@@ -28,14 +28,56 @@ const snapshot=`(()=>{const visible=e=>!!e&&e.getClientRects().length>0&&getComp
  */
 function macExecutable(){const dir=path.join(app,'Contents/MacOS');try{const[name]=fs.readdirSync(dir).filter(n=>!n.startsWith('.'));if(name)return path.join(dir,name)}catch{}return null}
 async function waitForPage(ms){let last;const until=Date.now()+ms;while(Date.now()<until){try{const list=await(await fetch('http://127.0.0.1:19342/json/list')).json();const target=list.find(x=>x.type==='page'&&x.url.includes('background.html'));if(target)return{target};last=Error('no background.html page: '+list.map(x=>x.type+' '+String(x.url).slice(0,60)).join(', ').slice(0,200))}catch(e){last=e}await pause(250)}return{last}}
-function diagnose(logFile){const evidence={launch:report.launch,logTail:''};try{evidence.logTail=fs.readFileSync(logFile,'utf8').split('\n').slice(-40).join('\n').slice(0,4000)}catch(e){evidence.logTail='unreadable: '+e.message}
- try{const ps=mac?cp.execSync('ps -axo pid=,command=',{encoding:'utf8'}):cp.execSync('tasklist /fo csv /nh',{encoding:'utf8'});evidence.processes=ps.split('\n').filter(line=>line.includes(app)||line.includes('--user-data-dir='+profile)).map(line=>line.trim().slice(0,220)).slice(0,10)}catch(e){evidence.processes='probe failed: '+e.message}
- try{const socks=mac?cp.execSync('lsof -nP -iTCP -sTCP:LISTEN',{encoding:'utf8'}):cp.execSync('netstat -ano -p tcp',{encoding:'utf8'});evidence.listener19342=socks.split('\n').filter(line=>line.includes('19342')).map(line=>line.trim().slice(0,200)).slice(0,6)}catch(e){evidence.listener19342='probe failed: '+e.message}
+function sh(file,args,timeoutMs){try{const r=cp.spawnSync(file,args,{encoding:'utf8',timeout:timeoutMs||15000,maxBuffer:8*1024*1024});const text=[r.stdout,r.stderr].filter(Boolean).join('\n');return r.error?('spawn failed: '+r.error.message):(('exit '+String(r.status)+'\n')+text)}catch(e){return 'probe failed: '+e.message}}
+function head(text,limit){const flat=String(text).replace(/\s+\n/g,'\n').trim();return flat.length>limit?flat.slice(0,limit)+'…':flat}
+function mainThreadSample(pid){const raw=sh('sample',[String(pid),'1','-mayDie'],30000);const lines=raw.split('\n');const at=lines.findIndex(line=>line.startsWith('Trace back'));const body=(at<0?lines:lines.slice(at)).join('\n');const frames=body.split('\n').filter(line=>/^\s+\d+\s+\S/.test(line)||line.startsWith('    Thread')).slice(0,26).join('\n');return head(frames||body,1800)}
+/* A launch that fails with an empty log and no child processes has three possible causes, and the report has to
+ * tell them apart: the bundle is refused by the system (signature, Info.plist, TCC), the bundle starts and hangs
+ * inside its own code, or the bundle is fine and only the DevTools listener is missing. Run 46368561311 could not
+ * answer any of the three, because the two probes it had were the ones that do not work on a runner: `lsof`
+ * exited non-zero and the log tail was taken from Signal's own Application Support directory instead of the
+ * --user-data-dir that was passed. So: a socket connect for the port (no external binary), `ps` state plus
+ * `sample` stacks for whatever is alive, the bundle's own signing and helper inventory, the crash-report
+ * directory, and one decisive control — the same packaged app.asar handed to the raw Electron runtime that
+ * scripts/run-capture-ui.py already proved starts in this job. Bundle or content, that is the question.
+ */
+function probePort(port){return new Promise(resolve=>{const net=require('node:net');const sock=net.connect({host:'127.0.0.1',port});const done=value=>{sock.destroy();resolve(value)};sock.setTimeout(1500);sock.once('connect',()=>done('listening'));sock.once('timeout',()=>done('no answer within 1500ms'));sock.once('error',e=>done('connect refused: '+e.code))})}
+async function macDeepDive(logFile){const evidence={};const rows=(cp.execFileSync('ps',['-axo','pid=,stat=,etime=,command='],{encoding:'utf8',timeout:15000})).split('\n');
+ const mine=rows.filter(line=>line.includes('--user-data-dir='+profile));evidence.processes=mine.map(line=>head(line,460)).slice(0,8);
+ const pids=mine.map(line=>Number(line.trim().split(/\s+/)[0])).filter(Boolean);
+ evidence.sampleByPid={};for(const pid of pids.slice(0,3))evidence.sampleByPid[pid]=mainThreadSample(pid);
+ try{const dir=path.join(app,'Contents');evidence.bundle={executable:macExecutable(),frameworks:(()=>{try{return fs.readdirSync(path.join(dir,'Frameworks')).slice(0,12)}catch(e){return 'unreadable: '+e.message}})(),helpers:(()=>{const out=[];for(const name of fs.readdirSync(path.join(dir,'Frameworks')))if(name.endsWith('.app'))for(const inner of (function(){try{return fs.readdirSync(path.join(dir,'Frameworks',name,'Contents','MacOS'))}catch{return[]}})())out.push(name+'/'+inner);return out.slice(0,10)})(),unpacked:(()=>{try{return fs.readdirSync(path.join(dir,'Resources/app.asar.unpacked')).slice(0,8)}catch(e){return 'absent: '+e.message}})(),asarBytes:(()=>{try{return fs.statSync(path.join(dir,'Resources/app.asar')).size}catch(e){return 'unreadable'}})()}}catch(e){evidence.bundle='inventory failed: '+e.message}
+ evidence.codesign=head(sh('codesign',['-dvvv',app],15000),700);
+ evidence.gatekeeper=head(sh('spctl',['-a','-vv','-t','exec',app],15000),300);
+ evidence.verify=head(sh('codesign',['--verify','--verbose=2',app],20000),600);
+ try{const dir=path.join(os.homedir(),'Library/Logs/DiagnosticReports');const names=fs.readdirSync(dir).filter(name=>/海拓|Electron|helper/i.test(name)).slice(-4);evidence.crashReports=names.map(name=>{const file=path.join(dir,name);const body=fs.readFileSync(file,'utf8');return{name,ageSeconds:Math.round((Date.now()-fs.statSync(file).mtimeMs)/1000),termination:head((body.match(/Exception Type[\s\S]{0,260}/)||[''])[0],300)}})}catch(e){evidence.crashReports='unreadable: '+e.message}
+ evidence.systemLog=head(sh('/usr/bin/log',['show','--style','compact','--last','3m','--predicate','process == "海拓" || eventMessage CONTAINS "海拓"'],45000).split('\n').slice(-14).join('\n'),1400);
+ const firstPid=mine.length?Number(mine[0].trim().split(/\s+/)[0]):0;
+ const ask='tell application "System Events" to get name of every window of (every process whose unix id is '+firstPid;
+ evidence.dialog=firstPid?head(sh('osascript',['-e',ask],12000),220):'no live process';
+ evidence.rawRuntime=await rawRuntimeProbe();
+ evidence.logBytes=(()=>{try{return fs.statSync(logFile).size}catch(e){return 'unreadable'}})();
+ return evidence}
+async function rawRuntimeProbe(){const runtime=path.resolve('.build/capture-qa-runtime/Electron.app/Contents/MacOS/Electron');const archive=path.join(app,'Contents/Resources/app.asar');
+ if(!fs.existsSync(runtime)||!fs.existsSync(archive))return 'control unavailable: '+(fs.existsSync(runtime)?'asar':'runtime')+' missing';
+ const probeProfile=path.join(os.tmpdir(),'haituo-raw-probe-'+process.pid);fs.mkdirSync(probeProfile,{recursive:true});
+ const logFile=path.join(out,'raw-runtime-probe.log');const fd=fs.openSync(logFile,'w');
+ const proc=cp.spawn(runtime,[archive,'--user-data-dir='+probeProfile,'--remote-debugging-address=127.0.0.1','--remote-debugging-port=19343'],{stdio:['ignore',fd,fd]});
+ let target=null;const until=Date.now()+12000;
+ while(Date.now()<until){try{const list=await(await fetch('http://127.0.0.1:19343/json/list')).json();target=list.find(x=>x.type==='page')||null;if(target)break}catch{}await pause(300)}
+ const listener=await probePort(19343);
+ try{process.kill(proc.pid,'SIGKILL')}catch{}
+ fs.closeSync(fd);let tail='';try{tail=head(fs.readFileSync(logFile,'utf8').split('\n').slice(-12).join('\n'),900)}catch{}
+ return {pid:proc.pid,page:target?String(target.url).slice(0,120):null,listener,exitCode:proc.exitCode,logTail:tail}}
+async function diagnose(logFile){const evidence={launch:report.launch,logTail:''};try{evidence.logTail=fs.readFileSync(logFile,'utf8').split('\n').slice(-60).join('\n').slice(0,6000)}catch(e){evidence.logTail='unreadable: '+e.message}
+ try{const ps=mac?cp.execSync('ps -axo pid=,command=',{encoding:'utf8'}):cp.execSync('tasklist /fo csv /nh',{encoding:'utf8'});evidence.processes=ps.split('\n').filter(line=>line.includes(app)||line.includes('--user-data-dir='+profile)).map(line=>line.trim().slice(0,460)).slice(0,10)}catch(e){evidence.processes='probe failed: '+e.message}
+ evidence.listener19342=mac?await probePort(19342):(()=>{try{const socks=cp.execSync('netstat -ano -p tcp',{encoding:'utf8'});return socks.split('\n').filter(line=>line.includes('19342')).map(line=>line.trim().slice(0,200)).slice(0,6)}catch(e){return 'probe failed: '+e.message}})();
  try{collectStartupLogs();evidence.startup=(report.startupLogs||[]).map(item=>({name:item.name,tail:String(item.tail).replace(/\s+/g,' ').slice(0,600)})).slice(0,4)}catch(e){evidence.startup='unreadable: '+e.message}
+ if(mac){try{evidence.deep=await macDeepDive(logFile)}catch(e){evidence.deep='deep dive failed: '+e.message}}
  return JSON.stringify(evidence)}
 async function start(){const logFile=path.join(out,'inprocess-'+report.checks.length+'.log');log=fs.openSync(logFile,'w');const args=['--user-data-dir='+profile,'--remote-debugging-address=127.0.0.1','--remote-debugging-port=19342'];report.launch=[];const attempts=mac?[{mode:'direct-exec',binary:macExecutable()},{mode:'launchservices-open',binary:'/usr/bin/open'}].filter(item=>item.binary):[{mode:'direct-exec',binary:app}];let last;
  for(const attempt of attempts){const started=Date.now();const argv=attempt.mode==='launchservices-open'?['-n','-a',app,'--args',...args]:args;proc=cp.spawn(attempt.binary,argv,{stdio:['ignore',log,log]});const item={mode:attempt.mode,binary:attempt.binary,pid:proc.pid,page:false};proc.on('exit',(code,signal)=>{item.exitCode=code;item.signal=signal;item.livedMs=Date.now()-started;if(attempt.mode==='launchservices-open')item.note='exit code is /usr/bin/open\'s: it returns once launchd accepts the bundle, so 0 here says nothing about the app'});report.launch.push(item);const wait=await waitForPage(attempt.mode==='launchservices-open'?15000:25000);last=wait.last;if(wait.target){item.page=true;item.pageMs=Date.now()-started;client=await attach(wait.target);await client.call('Runtime.enable');await client.call('Log.enable');break}item.fetchError=String(wait&&wait.last||'no page target').slice(0,200)}
- if(!client){let detail;try{detail=diagnose(logFile)}catch(e){detail='diagnostics failed: '+e.message}throw Error('Application page unavailable: '+last+' | '+detail)}
+ if(!client){let detail;try{detail=await diagnose(logFile)}catch(e){detail='diagnostics failed: '+e.message}throw Error('Application page unavailable: '+last+' | '+detail)}
  let state;const deadline=Date.now()+30000;while(Date.now()<deadline){state=await evaluate(snapshot);if(state.shell&&state.installed&&!state.loading)break;await pause(500)}return state}
 
 function fileEvidence(stage){const item={stage,profile,files:[]};const roots=[profile,path.join(os.homedir(),'Library/Application Support/Haituo'),path.join(process.env.APPDATA||os.tmpdir(),'Haituo')];for(const base of roots){for(const name of ['Local State','config.json','translation-settings.json']){const file=path.join(base,name);if(fs.existsSync(file)){const bytes=fs.readFileSync(file);let data;try{data=JSON.parse(bytes)}catch{}item.files.push({file,size:bytes.length,hash:require('node:crypto').createHash('sha256').update(bytes).digest('hex'),encrypted:data?.haituoEncrypted===1,cryptoKeyHash:data?.os_crypt?.encrypted_key?require('node:crypto').createHash('sha256').update(data.os_crypt.encrypted_key).digest('hex'):undefined})}}}report.files??=[];report.files.push(item)}

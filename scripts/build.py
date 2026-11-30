@@ -280,10 +280,9 @@ def asar_paths(archive):
     raise SystemExit(f'Cannot parse the asar directory header of {archive}')
 
 
-def check_windows_asar_contents(app=None):
+def check_asar_contents(archive, app, label):
     """Refuse an installer that cannot start: the archive must carry every module the app declares."""
-    app = app or ROOT/'macos/staging/app'
-    paths = asar_paths(windows_unpacked_asar())
+    paths = asar_paths(archive)
     metadata = json.loads((app/'package.json').read_text(encoding='utf-8'))
     declared = sorted(set(metadata.get('dependencies') or {}) | set(metadata.get('optionalDependencies') or {}))
     missing = [name for name in declared if f'node_modules/{name}' not in paths]
@@ -295,16 +294,21 @@ def check_windows_asar_contents(app=None):
         archived.add(parts[1] + '/' + parts[2] if parts[1].startswith('@') and len(parts) > 2 else parts[1])
     no_binary = [f'node_modules/{name}' for name in REQUIRED_NATIVE_MODULES
                  if not any(p.startswith(f'node_modules/{name}/') and p.endswith('.node') for p in paths)]
-    print(f'app.asar holds {len(paths)} paths and {len(archived)} node_modules packages '
+    print(f'{label} app.asar holds {len(paths)} paths and {len(archived)} node_modules packages '
           f'({len(declared)} declared by the app)', flush=True)
     if missing or no_binary:
-        lines = ['The Windows app.asar is not runnable, so it is not a candidate for delivery:']
+        lines = [f'The {label} app.asar is not runnable, so it is not a candidate for delivery:']
         if missing:
             lines.append(f'  declared modules missing from the archive: {", ".join(missing)}')
             lines.append(f'  packages the archive does hold: {", ".join(sorted(archived))}')
         if no_binary:
             lines.append(f'  modules with no .node binary in the archive: {", ".join(no_binary)}')
         raise SystemExit('\n'.join(lines))
+
+
+def check_windows_asar_contents(app=None):
+    app = app or ROOT/'macos/staging/app'
+    check_asar_contents(windows_unpacked_asar(), app, 'Windows')
 
 def ensure_electron_dist():
     # Download the Electron runtime ourselves with verification instead of
@@ -358,14 +362,28 @@ def windows_builder_config(app, dist):
     `require('@signalapp/sqlcipher')`, threw MODULE_NOT_FOUND at step 9. Without a `files` key electron-builder
     adds `!**/node_modules/**` (fileMatcher.js:126-137) and instead copies dependency folders from a tree it
     computes by shelling out `npm list -a --include prod --include optional --omit dev --json`
-    (npmNodeModulesCollector.js:11-15, appFileCopier.js:146). That collector walks npm's own resolved edges, and
-    four of Signal's ten dependencies are published as `workspace:*` — a monorepo protocol that means "whatever
-    the Signal workspace held". Outside that workspace npm cannot produce an edge for them, so nothing on that
-    side of the tree is collected, and the exclusion drops the rest. The escape hatch is documented in the same
-    lines the comment above links (issue #1741): a user pattern whose text contains `node_modules/` makes the
-    default exclusion splice *before* it, so the staged folder — which prepare() filled from the registry
-    tarballs, not from a workspace — is walked directly. appFileCopier.js:146-160 then still runs and merely
-    re-writes the same destinations, and asarUtil.js:64 keeps `copiedFiles` in a Set, so nothing duplicates.
+    (npmNodeModulesCollector.js:13-15, appFileCopier.js:146-147). That collector walks npm's own resolved edges,
+    and four of Signal's ten dependencies are published as `workspace:*` — a monorepo protocol that means
+    "whatever the Signal workspace held". Outside that workspace npm cannot produce an edge for them, so nothing
+    on that side of the tree is collected, and the exclusion drops the rest.
+
+    The escape hatch that comment used to describe — adding a `files` *pattern* mentioning node_modules, which
+    makes electron-builder splice its exclusion before it (issue #1741) — does not work, and run 46368561311 is
+    what proved it: with `files: ['**/*', <a node_modules pattern>]` the archive still came out at 936 paths and
+    zero node_modules packages. The reason is one level below the patterns. `computeFileSets` (appFileCopier.js:
+    104-113) walks the app folder with `walk(from, filter)`, and that filter returns false for the entry literally
+    named node_modules (util/filter.js:43) because createFilter hard-codes it; `walk` then drops any directory the
+    filter rejects without entering it (builder-util/src/fs.ts:114). The root folder is therefore pruned before
+    any inclusive pattern can be considered, so no spelling inside `files: [...]` as a string can reach it.
+
+    The door that does work is the object form of a `files` entry. Each `{from,to,filter}` item becomes its own
+    FileMatcher whose `from` is resolved against the app dir (fileMatcher.js:245-246), so the walk starts *inside*
+    node_modules and the relative paths begin at the package names — the hard-coded rejection never fires.
+    `getDestinationPath` (appFileCopier.js:24-31) then re-bases those paths under `app.asar/node_modules`, and
+    asarUtil re-relativises them against the archive root (asar/asarUtil.js:119), which is where Signal's require
+    looks. `getNodeModuleFileMatcher` takes only negated string patterns and skips mappings whose `from` is not
+    the app root (fileMatcher.js:196-208), so this entry cannot smuggle an exclusion into the npm-collected set
+    either; the default matcher keeps its `!**/node_modules/**` and the two routes never duplicate.
     """
     release = CFG['versions']['windows']
     return {
@@ -376,8 +394,8 @@ def windows_builder_config(app, dist):
         'protocols':[{'name':'Haituo Signal verification','schemes':['sgnl','signalcaptcha']}],
         'directories':{'app':str(app),'output':'windows/out','buildResources':str(ROOT/'windows/installer')},
         'electronVersion':CFG['tools']['electron'],'electronDist':str(dist),'npmRebuild':False,
-        # See the docstring: the second entry is what keeps node_modules in the archive.
-        'files':['**/*','node_modules/**/*'],
+        # See the docstring: the mapping is what keeps node_modules in the archive. A string pattern cannot.
+        'files':['**/*',{'from':'node_modules','to':'node_modules','filter':['**/*']}],
         'asar':True,'asarUnpack':['**/*.node','**/*.dll','native/*.exe','native/*.ps1'],
         'win':{'target':[{'target':'nsis','arch':['x64']}],
                'icon':str(app/'build/icons/win/icon.ico'),'signAndEditExecutable':False},
@@ -425,6 +443,11 @@ def macos(app, tools):
     capture_dest = bundle/'Contents/Resources/app.asar.unpacked/native/haituo-screen-capture'
     shutil.copy2(app/'native/haituo-screen-capture',capture_dest)
     capture_dest.chmod(0o755)
+    # Same gate as Windows, for the same reason: an archive without @signalapp/sqlcipher opens, shows a window,
+    # and cannot read a single conversation. macOS reaches node_modules by a different route — @electron/packager
+    # copies the whole staged folder instead of consulting electron-builder's npm-list collector — so this is the
+    # place that proves the route still holds rather than assuming it from the platform difference.
+    check_asar_contents(bundle/'Contents/Resources/app.asar',app,'macOS')
     p = bundle/'Contents/Info.plist'
     info = plistlib.loads(p.read_bytes());info['LSUIElement']=False;info.pop('LSBackgroundOnly',None)
     # Finder's "版本" and app.getVersion()-adjacent metadata carry the Haituo release number; the packaged
