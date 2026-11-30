@@ -13,6 +13,19 @@
     drawer titled 输入框与回译 (old-preload.js:911324) — a floating fixed-position card anchored to the input box,
     which the panel-owned DOM does not have yet; scripts/PARITY.md carries it as its own work item.
 
+The row gate below is the one from the message component itself, measured in these bytes at old-preload.js:960340:
+
+    const group=conversation?.get('type')==='group'||!!host?.querySelector('.module-message__author');
+    const outgoing=model?.get('type')==='outgoing'||!!host?.matches('.module-message--outgoing')
+      ||!!host?.querySelector('.module-message__container--outgoing');
+    return outgoing ? config.backTranslationEnabled!==false&&(!group||config.groupBackTranslationEnabled!==false)
+      : group ? config.groupBackTranslationEnabled!==false : config.autoTranslateIncoming!==false;
+
+and the three switch names are the ones 1.6.9 printed next to its own checkboxes (old-main.js:1095805):
+autoTranslateIncoming = 接收回译, backTranslationEnabled = 发送回译, groupBackTranslationEnabled = 群组回译. So
+群组回译 hid the whole line under a group bubble rather than only its second request, and 发送回译 ruled the
+bubbles the user had sent himself — which is what tests 4, 7, 11 and 12 pin.
+
 Harness style follows scripts/injection-layer.test.cjs: boot/renderer are loaded with Module._load stubbed and
 electron/contents replaced by Proxies. The page string then runs in a vm against a hand-written fake DOM, so the
 assertions below drive the generated renderer source itself, exactly as executeJavaScript will run it.
@@ -48,6 +61,16 @@ const groupBubble=(id,text)=>'<div class="module-message" data-message-id="'+id+
 // A direct message carries neither marker; .module-message__container--targeted is a mention, not a group.
 const targetedBubble=(id,text)=>'<div class="module-message" data-message-id="'+id+'">'
   +'<div class="module-message__container module-message__container--incoming module-message__container--targeted">'
+  +'<div class="module-message__text">'+text+'</div></div></div>';
+// 1.6.9 marked a sent bubble two ways and both are literals of the bytes we ship: the modifier class on the
+// .module-message element (bundle offset 2071109) and the outgoing container inside it (2068104). The layer
+// reads both, so either shape is enough — and the first fixture below proves the element-level one is.
+const outgoingBubble=(id,text)=>'<div class="module-message module-message--outgoing" data-message-id="'+id+'">'
+  +'<div class="module-message__container module-message__container--outgoing">'
+  +'<div class="module-message__text">'+text+'</div></div></div>';
+// The second shape, for a core that puts the modifier only on the container.
+const outgoingContainerBubble=(id,text)=>'<div class="module-message" data-message-id="'+id+'">'
+  +'<div class="module-message__container module-message__container--outgoing">'
   +'<div class="module-message__text">'+text+'</div></div></div>';
 // The quote block is the trap the old TEXT_SELECTOR walked into: .module-message-body__text is not emitted by
 // this core at all, so a body-only selector list cannot mistake a quote for the message.
@@ -267,19 +290,27 @@ test('backTranslationEnabled false issues no second request and leaves the trans
   assert.equal(api.node('m3').textContent,'你好','and the translation stays visible, un-prefixed');
 });
 
-/* ====================================== 4: 群组回译 off gates only the group bubble, both messages shown */
-test('groupBackTranslationEnabled false stops the group back request but not the private one',async t=>{
+/* ====================================== 4: 群组回译 off hides the group bubble's whole line */
+test('groupBackTranslationEnabled false takes the group line down instead of only the second request',async t=>{
   const api=mountPage(t,groupBubble('g1','Hello group')+bubble('p1','Hello private'),{config:{groupBackTranslationEnabled:false}});
-  // Three answers for three requests: the group bubble is asked, the private bubble is asked, and only the
-  // private one is asked a second time. Leaving the queue short would feed the 回译 request {ok:false} and the
-  // failure would look like a missing 回译 pass instead of a missing fixture answer.
-  api.state.results=[{ok:true,text:'群聊译文'},{ok:true,text:'私聊译文'},{ok:true,text:'私聊回译'}];
+  // Two answers for the two requests the private bubble really makes; the group one must not need a third,
+  // because 1.6.9 asked nothing at all for it (allowed() returned false, so run() was never reached).
+  api.state.results=[{ok:true,text:'私聊译文'},{ok:true,text:'私聊回译'}];
   await api.settle();
-  assert.deepEqual(api.forwards().map(call=>call.payload.group),[true,false],'the restored probe tells the two bubbles apart');
-  assert.equal(api.backs().length,1,'only the private message gets its 回译 pass');
+  assert.deepEqual(api.forwards().map(call=>call.payload.text),['Hello private'],'群组回译 is the whole gate for a group bubble: no request leaves the page');
+  assert.equal(api.node('g1'),undefined,'so the group bubble shows no line at all');
+  assert.ok(!api.host().includes('群聊译文'),'and nothing scripted for it can be on screen');
+  assert.equal(api.backs().length,1,'the private message still gets its 回译 pass');
   assert.equal(api.backs()[0].payload.group,false,'and it is the non-group one');
-  assert.equal(api.node('g1').textContent,'群聊译文','the group bubble keeps its translation with no 回译 line');
   assert.equal(api.node('p1').textContent,'回译：私聊回译','while the private one shows its 回译 in the same node the translation used');
+  // The other arm of the same switch, so the assertion above cannot be satisfied by a probe that simply
+  // never reports a group message: with 群组回译 on the very same fixture asks once, flagged as a group.
+  const on=mountPage(t,groupBubble('g0','Hello group'));
+  on.state.results=[{ok:true,text:'群聊译文'},{ok:true,text:'群聊回译'}];
+  await on.settle();
+  assert.equal(on.forwards().length,1,'with the switch on the group bubble is asked once');
+  assert.equal(on.forwards()[0].payload.group,true,'and the restored probe tells the route it is a group message');
+  assert.equal(on.node('g0').textContent,'回译：群聊回译','with both switches open a group row keeps its 回译 line');
 });
 
 /* ================================================== 5: a failed back request says 回译暂时不可用 */
@@ -314,17 +345,27 @@ test('a back-translation that arrives after the switches moved is not rendered',
   assert.ok(!api.host().includes('晚到的回译'),'the late result is dropped, not parked somewhere plausible');
 });
 
-/* ======================================= 7: a row that gains its author line re-decides its group flag */
-test('a bubble that only now renders its author line is re-read as a group message',async t=>{
+/* ======================= 7: a row that gains its author line re-decides and loses the line it had */
+test('a bubble that only now renders its author line is re-read as a group message and goes quiet',async t=>{
   const api=mountPage(t,targetedBubble('late','Hello'),{config:{groupBackTranslationEnabled:false}});
-  api.state.results=[{ok:true,text:'译文'}];
+  api.state.results=[{ok:true,text:'译文'},{ok:true,text:'回译内容'}];
   await api.settle();
-  assert.equal(api.backs().length,1,'as a private bubble the back pass was allowed');
-  api.render(groupBubble('late','Hello'));
+  assert.equal(api.forwards().length,1,'as a private bubble it was asked once');
+  assert.equal(api.backs().length,1,'and as a private bubble the back pass was allowed');
+  assert.equal(api.node('late').textContent,'回译：回译内容','with its line on screen');
+  // Now the same element grows the marker 8.36.0 renders once the author resolves. The switches did not move,
+  // so no policy epoch fired: only a row that re-runs the probes can notice, which is what remembered.isGroup
+  // is for. 1.6.9 recomputed allowed() every render and set style.display from it, so the line went away.
+  const block=api.document.querySelector('.module-message');
+  const avatar=api.document.createElement('div');
+  avatar.className='module-message__author-avatar-container';
+  block.appendChild(avatar);
+  api.sandbox.window.Haituo.scan();
   await api.settle();
-  assert.equal(api.forwards().length,2,'the row re-decided once it showed its author line instead of reusing the private verdict');
-  assert.equal(api.forwards()[1].payload.group,true,'and it now reports itself as a group message');
-  assert.equal(api.backs().length,1,'so 群组回译 off stops the second request on the very next pass');
+  assert.equal(api.forwards().length,1,'the re-decision asks nothing: 群组回译 off gates a group row before the provider');
+  assert.equal(api.backs().length,1,'and no second request is issued for it either');
+  assert.equal(api.node('late'),undefined,'the line the private verdict mounted is taken back down');
+  assert.ok(!api.host().includes('回译内容'),'nothing of the old verdict stays on screen');
 });
 
 /* ============================================ 8: a quote body is never mistaken for the message body */
@@ -415,6 +456,42 @@ test('translateBody lets the request targetLanguage override the configured one 
   }
 });
 
+/* =========================== 11: a sent bubble answers to 发送回译 and is asked exactly once */
+test('an outgoing bubble is gated by backTranslationEnabled, asked once and mounted plainly',async t=>{
+  const off=mountPage(t,outgoingBubble('s1','我在会上'),{config:{backTranslationEnabled:false}});
+  off.state.translate=()=>({ok:true,text:'不应调用'});
+  await off.settle();
+  assert.equal(off.asks('translate').length,0,'1.6.9 hid a sent bubble with 发送回译 off, so nothing reaches the route');
+  assert.equal(off.nodes().length,0,'and no line is mounted for it');
+  // Same row, switch back on. The flip bumps the policy epoch, which is the honest way to re-run the scan:
+  // forget() clears the per-row verdicts, exactly as a 1.6.9 settings save fired
+  // haituo-translation-policy-change and remounted Ive.
+  off.state.config=Object.assign({},off.state.config,{backTranslationEnabled:true});
+  off.push(off.state.config);
+  off.state.results=[{ok:true,text:'I am in a meeting'}];
+  await off.settle();
+  assert.equal(off.forwards().length,1,'with 发送回译 on the sent bubble gets exactly one request');
+  assert.equal(off.backs().length,0,'and never the chained second pass: Ive asked once (old-preload.js:962410)');
+  assert.equal(off.node('s1').textContent,'I am in a meeting','mounted plainly, without the 回译： prefix a received row uses');
+  assert.equal(off.epoch(),1,'the flip did move the epoch, so the verdict above was made under the new switches');
+  // The other shape 1.6.9 probed — the modifier only on the container — has to behave identically.
+  const both=mountPage(t,outgoingContainerBubble('s2','Hello there'),{config:{backTranslationEnabled:false}});
+  both.state.translate=()=>({ok:true,text:'不应调用'});
+  await both.settle();
+  assert.equal(both.asks('translate').length,0,'the container class alone is enough to recognise a sent bubble');
+});
+
+/* ==================== 12: 接收回译 hides received bubbles only, never the sent one */
+test('autoTranslateIncoming off leaves received bubbles silent and keeps the sent row on its own switch',async t=>{
+  const api=mountPage(t,bubble('r3','Hello')+outgoingBubble('s3','我在会上'),{config:{autoTranslateIncoming:false}});
+  api.state.results=[{ok:true,text:'会议中'}];
+  await api.settle();
+  assert.deepEqual(api.forwards().map(call=>call.payload.text),['我在会上'],'接收回译 names the received bubbles only; the sent row answers to 发送回译');
+  assert.equal(api.node('r3'),undefined,'and a received bubble with its switch off shows nothing');
+  assert.equal(api.node('s3').textContent,'会议中','while the sent bubble still shows its line');
+  assert.equal(api.backs().length,0,'a sent bubble is never chained a second request, whatever the switches say');
+});
+
 /* ========================================= preflight: the offsets every selector claim above rests on */
 test('preflight: the 8.36.0 bytes carry the new markers and none of the old ones',()=>{
   const files=[];
@@ -441,7 +518,10 @@ test('preflight: the 8.36.0 bytes carry the new markers and none of the old ones
   assert.equal(fs.statSync(bundlePath).size,6920533,'the frozen bundle gate still holds these bytes');
   // And the layer must actually probe what the bytes emit, while keeping the old names as harmless fallbacks.
   for(const marker of ['.module-message__author-avatar-container','.module-message__author','.module-message__authorDisplayName',
-    '.module-message__modules__author-name','.module-message__container--group','policy.allows("back"','回译：','回译暂时不可用','targetLanguage: "zh-CN"']){
+    '.module-message__modules__author-name','.module-message__container--group','policy.allows("back"','回译：','回译暂时不可用','targetLanguage: "zh-CN"',
+    // The direction half of 1.6.9's allowed(): both shapes have to stay probed, and a refused row has to take
+    // its own line down rather than wait for a switch to move.
+    '.module-message--outgoing','.module-message__container--outgoing','isOutgoingMessage','unmount(block)','isOutgoing']){
     assert.ok(rendererSource.includes(marker),'haituo-renderer.js lost '+marker);
   }
   assert.ok(!rendererSource.includes('回译：${'),'the prefix is written once, never rebuilt per render');

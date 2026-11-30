@@ -39,7 +39,7 @@ tests what it always tested.
 | `context-menu.dom.cjs` | 1 test, 4 assertions | 4 behavioural tests, 12 assertions + 1 static preflight test, 5 assertions (module load: 1) | the original four survive verbatim in meaning: popup targets the owner window, the action label exists, one action ran, the menu is gone |
 | `signal-attachments.dom.cjs` | 11 tests, 24 assertions | 11 behavioural tests, 31 assertions + 1 static preflight test, 13 assertions (module load: 1) | each original test keeps its count or gains one; nothing was merged away |
 
-## Behaviour gaps these suites exposed — three of four are now closed
+## Behaviour gaps these suites exposed — all four are now closed
 
 These were measured against the frozen 8.36.0 bytes (`scripts/back-translation.test.cjs` preflight pins every
 offset listed below, so a publisher rename fails a test instead of silently breaking a probe).
@@ -51,14 +51,37 @@ offset listed below, so a publisher rename fails a test instead of silently brea
    2055364, `.module-message__author` at 2037563) and keeps the old three as WhatsApp/child fallbacks. The memo in
    `remembered` also carries `isGroup` now, otherwise a row that only later shows its author line reused its old
    decision and slipped past the switch.
-2. **Still open: outgoing bubbles are treated as incoming.** `translate()` only ever calls
-   `policy.allows("incoming", isGroup)`; the 1.6.9 splice separated them with `.module-message--outgoing` (present
-   in our bytes at 2071109) or `type==='outgoing'`. What *is* fixed: `backTranslationEnabled` and
-   `groupBackTranslationEnabled` are now consulted in the page through `policy.allows("back", isGroup)` — the second
-   clause of the original complaint — so 发送回译 off really stops the 回译 line.
+2. **Closed: outgoing bubbles were treated as incoming.** `translate()` used to call
+   `policy.allows("incoming", isGroup)` for every row, so 发送回译 ruled nothing and a sent bubble was translated by
+   the receiving switch. `isOutgoingMessage()` now probes both shapes 1.6.9 probed at old-preload.js:960350
+   (`.module-message--outgoing` on the row itself, byte 2071109, and `.module-message__container--outgoing` inside
+   it, 2068104), `policy.allows` carries the third branch, and the `remembered` memo carries `isOutgoing` beside
+   `isGroup`. A refused row is taken down on the spot, because 1.6.9 recomputed `allowed()` per render and set
+   `style.display` from it while a policy epoch only covers a switch actually moving. Two residuals, both from the
+   injected world seeing DOM only: a *sent* bubble in a group carries no author marker, so `groupBackTranslationEnabled`
+   can only ever hide received group rows here (1.6.9 asked `conversation.get('type')`); and the row gate now needs
+   the class names, so a future rename fails the preflight instead of silently translating sent messages again.
 3. **Closed: dead selector.** `.module-message-body__text` is no longer part of the primary comma-separated list; it
    is `TEXT_SELECTORS[1]`, a separate last-resort lookup tried only after the live list finds nothing, and the
    preflight asserts the literal stays absent from the shipped bundles.
 4. **Closed: stale comment.** The panel block no longer claims the string "is appended here"; it states the real
    seam — `haituo-boot.js` concatenates `panelSource(ctx)` onto the same `executeJavaScript` payload — which is also
    the only path that writes it.
+
+## Shape deviations the row gate made visible (kept, on purpose)
+
+`old-main.js:1095805` prints 1.6.9's own checkboxes, which fixes what each switch was named:
+`autoTranslateIncoming` = 接收回译, `backTranslationEnabled` = 发送回译, `groupBackTranslationEnabled` = 群组回译.
+Reading the row code (`old-preload.js:960340`) against those names leaves two places where 1.7.5 keeps a different
+shape rather than different behaviour, and both are asserted rather than hidden:
+
+* A **received** row is a pair of requests here: the forward answer is mounted, then a second request over that
+  answer replaces it with `回译：<text>`. 1.6.9's `Ive` made one request per row (`run()` at :962410 calls
+  `records.translate` once) and rendered it plainly; its `回译：` string came from the composer status card
+  (`window.__haituoShowSignalTranslation?.(\`回译：${back}\`)`, :9341600), whose node is still open in
+  `port204/parity-169-audit.md`. The prefix and its `回译暂时不可用` failure line are kept because 接收回译 is the
+  label the user reads; that card is what would replace them, not this.
+* A **sent** row is one plain request, mounted without a prefix (`policy.allows("outgoing", isGroup)`), because
+  chaining a second pass over words the user typed himself would put a request on the provider that 1.6.9 never
+  made. `scripts/signal-attachments.dom.cjs` test 11 and `scripts/back-translation.test.cjs` tests 11-12 pin it.
+

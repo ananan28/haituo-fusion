@@ -34,7 +34,8 @@ function source(profile) {
      *   - a policy key that detects a switch change,
      *   - an epoch that invalidates everything decided under the previous key (request in flight, result
      *     arriving late, and text already on screen),
-     *   - a per-message allow() that gates asking, rendering and re-rendering.
+     *   - a per-message allow() that gates asking, rendering and re-rendering, read from the same two probes
+     *     1.6.9 used: whether the bubble is a group one and whether it was sent rather than received.
      * A translation is never paired by guessed line counts and never borrowed from a neighbouring message:
      * each node is anchored to the exact .module-message element it came from.
      */
@@ -84,6 +85,20 @@ function source(profile) {
           return cfg.backTranslationEnabled !== false
             && (!isGroup || cfg.groupBackTranslationEnabled !== false);
         }
+        // 1.6.9 answered a row from three switches and two probes, in this order (old-preload.js:960340):
+        //   outgoing ? backTranslationEnabled !== false && (!group || groupBackTranslationEnabled !== false)
+        //            : group ? groupBackTranslationEnabled !== false : autoTranslateIncoming !== false;
+        // The switch names read backwards at first, so here is 1.6.9's own settings HTML (old-main.js:1095805):
+        // autoTranslateIncoming is 接收回译, backTranslationEnabled is 发送回译, groupBackTranslationEnabled is
+        // 群组回译. Turning 群组回译 off therefore hid the line under every group bubble, incoming or sent —
+        // not merely the second request. The previous port collapsed all three rows onto autoTranslateIncoming,
+        // which is scripts/PARITY.md gap 2.
+        if (direction === "outgoing") {
+          return policy.allows("back", isGroup);
+        }
+        if (direction === "incoming") {
+          return isGroup ? cfg.groupBackTranslationEnabled !== false : cfg.autoTranslateIncoming !== false;
+        }
         return cfg.autoTranslateIncoming !== false;
       },
       isStale(epoch) {
@@ -111,6 +126,21 @@ function source(profile) {
         || !!block.querySelector(".module-message__author")
         || !!block.querySelector(".module-message__authorDisplayName, .module-message__modules__author-name")
         || !!block.closest(".module-message__container--group");
+    }
+
+    // The other half of 1.6.9's allowed(): which side of the conversation the bubble is on. It probed
+    // host.matches('.module-message--outgoing') plus host.querySelector('.module-message__container--outgoing')
+    // (old-preload.js:960350), and both class names are literals of the bytes we ship — measured at 2071109 and
+    // 2068104 by scripts/back-translation.test.cjs — so the same probe transfers here. `block` is already the
+    // .module-message element, which is why the modifier class is read off its own class list.
+    function isOutgoingMessage(block) {
+      return !!(block.classList && block.classList.contains("module-message--outgoing"))
+        || !!block.querySelector(".module-message__container--outgoing");
+    }
+
+    function unmount(block) {
+      const existing = block.nextElementSibling;
+      if (existing && existing.classList && existing.classList.contains("haituo-signal-translation")) existing.remove();
     }
 
     function mount(block, text, ownGeneration) {
@@ -162,16 +192,37 @@ function source(profile) {
       const text = (textNode.textContent || "").trim();
       if (!text) return;
       const isGroup = isGroupMessage(block);
+      const isOutgoing = isOutgoingMessage(block);
       const ownGeneration = generation;
       const epoch = policy.epoch;
       const known = remembered.get(block);
-      // A row whose text, group status or policy epoch all match was already decided this pass. Without isGroup
-      // here, a bubble that only now shows its author line would reuse the old record and never ask again — which
-      // is how a group message slips past groupBackTranslationEnabled.
+      // A row whose text, direction, group status or policy epoch all match was already decided this pass.
+      // Without isGroup here, a bubble that only now shows its author line would reuse the old record and never
+      // ask again — which is how a group message slips past groupBackTranslationEnabled.
       if (known && known.generation === ownGeneration && known.text === text && known.epoch === epoch
-        && known.isGroup === isGroup) return;
-      remembered.set(block, { generation: ownGeneration, text, epoch, isGroup });
-      if (!policy.allows("incoming", isGroup)) return;
+        && known.isGroup === isGroup && known.isOutgoing === isOutgoing) return;
+      remembered.set(block, { generation: ownGeneration, text, epoch, isGroup, isOutgoing });
+      if (!policy.allows(isOutgoing ? "outgoing" : "incoming", isGroup)) {
+        // 1.6.9 re-read allowed() on every render and set style.display from it, so a bubble whose group marker
+        // only now appeared lost its line on the spot. policy.epoch only moves when a switch moves, so the
+        // late-marker case has to take the node back down here or the row keeps a line the switches forbid.
+        unmount(block);
+        return;
+      }
+      // A sent bubble is 1.6.9's 发送回译 surface: one request over its own text, mounted plainly (Ive's effect
+      // calls run() once and run() calls records.translate once). Chaining the second request here would put a
+      // provider call on words the user typed himself, which is a request 1.6.9 never made for a row.
+      if (isOutgoing) {
+        haituo.call("translate", { text, source: "signal", group: isGroup, policyEpoch: epoch }).then(result => {
+          if (policy.isStale(epoch) || ownGeneration !== generation) return;
+          const now = remembered.get(block);
+          if (!now || now.text !== text || !document.contains(block)) return;
+          if (!policy.allows("outgoing", isGroup)) return;
+          if (!result || !result.ok || !result.text) return;
+          mount(block, result.text, ownGeneration);
+        }).catch(() => {});
+        return;
+      }
       haituo.call("translate", { text, source: "signal", group: isGroup, policyEpoch: epoch }).then(result => {
         // Three separate ways to be stale: the switches moved, the list virtualised this message away, or the
         // text under this node changed while the request was out.
