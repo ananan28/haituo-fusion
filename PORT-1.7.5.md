@@ -475,6 +475,54 @@ pre-existing pane as "new". `scripts/cdp-read.test.cjs` pins the helper's contra
 `scripts/` for a `/json/list` fetch that lacks `AbortSignal.timeout`, and
 `scripts/native-check-refresh-probe.test.cjs` drives the real block with a fake endpoint that goes silent mid-check.
 
+## Closing an account takes nine seconds, and a log has to say who wrote it
+
+The bounded reads fixed the silence: run 46488161005 (Windows) reported `CHILD-PROFILE-REFRESH ok 1998ms`, a check
+that had cost 229000ms and then nothing at all. `CHILD-PROFILE-STOP` then failed with a real sentence, and it was
+worth more than its verdict: `never answered within 40s; backend processes seen while waiting:
+[1,1,1,1,1,1,0,0,0,0,0] | reads that timed out: [{"at":12583,"error":"CDP timeout Runtime.evaluate"} …]` — the
+backend really did exit, the shell process stayed alive, and the page simply stopped answering.
+
+Reading the artifact's four log tails against that window turned up two product defects, both real, neither of which
+the gate was describing:
+
+- **A watchdog that throws.** `js/haituo-child-routes.js` armed a 25s "this pane never booted" timer whose body read
+  `view.webContents.isDestroyed?.()` — the method optional-chained, the receiver not. `view.webContents` is
+  undefined once Electron has released the pane, so the timer fired at 18:53:15.175 as
+  `Unhandled Error: TypeError: Cannot read properties of undefined (reading 'isDestroyed')`, level 50, in the middle
+  of the stop window. It is now `warnOnEmptyView(view, id, log, timers)`, exported so
+  `scripts/inprocess-view-lifecycle.test.cjs` runs the real body against a released pane (no warning, no throw) and
+  against a live empty one (the warning still fires at 25s).
+- **A grace period shorter than the shutdown it waits for.** `stopEmbeddedProfile` gave the backend 6s, because that
+  is what 1.6.9 measured. On the frozen 8.36.0 core an embedded account takes about nine: the child answers
+  `haituo-bridge-stop` with its own `app.quit()`, and the core then waits out
+  `maybeRequestCloseConfirmation` ("Response never received; continuing with close") before the window closes and
+  the process goes — stop request ~18:53:11, `quit event` 18:53:19.977. Inside 6s the parent therefore called the
+  stop a failure, `taskkill /T /F`'d a process that was already in
+  `[background] shutdown: closing the database`, and answered `false` for a profile that had exited on its own. The
+  window is 20s now, still bounded, still terminated past it, and the elapsed time is logged on both paths so a
+  slower shutdown shows up as a number instead of becoming a kill. A hard stop mid-SQLCipher-close is not a style
+  problem: it is his account's journal.
+
+What the harness adds is the answer to the question this run could not settle. After the **first** dropped read it
+takes a second, independent measurement: the HTTP target list (`answered, N targets and M background.html pages` or
+`silent: <kind> after Nms`), whether this page is still listed, a **fresh** DevTools session reading the same
+`dataset.haituoStop` attribute, and the live process counts. A fresh session that answers means the old socket or
+target was the problem; one that times out while processes are healthy means the page really is stuck. The probe is
+skipped when less than 14s of the window is left, so the diagnostic cannot be the reason the gate misses the marker.
+
+Log files now carry their owner: `{name, role, file, size, head, tail}`, `role` being the embedded account's own
+`SignalProfiles` folder, the CI `--user-data-dir`, or the default app-data folder. That is not decoration — the
+8.36 shell and its backend are the same binary writing the same file names, and this run had a complete
+`before-quit … quit event` sequence in one of two identically named `main.log` tails with no way to say whose.
+`haituo-boot` prints `BrowserWindow wrapped, profile=<id>` in the first lines, so the head names the author outright.
+
+**No gate moved.** `CHILD-PROFILE-STOP` still requires the route to answer exactly `done|true`, and
+`STOPPED-PROFILE-HAS-NO-BACKEND-PROCESS` still requires zero backend processes. Still unproven, in this order: why
+the shell page stopped answering DevTools while its process lived (the new probe says which layer), steps 11–12 (five
+simultaneous accounts, the pane-visibility proof) which never ran because this step failed first, and macOS, whose
+job in this run was `cancelled` with zero steps — it queued for fifteen minutes and never got a runner.
+
 ## Non-negotiables
 
 1. Never edit `src/app/bundles/**`, `background.html`, `stylesheets/manifest.css`, or `src/app/package.json`'s

@@ -121,6 +121,24 @@ function terminateChild(child) {
   return terminated;
 }
 
+/* A pane that never announced its own SQL/database is worth saying so about 25s later, but the sentence must not
+ * be able to throw: `view.webContents` is undefined once Electron has torn the pane down, which is the ordinary
+ * state of a view 25s after a refresh that was followed by a stop. The old body optional-chained the method
+ * (`isDestroyed?.()`) and not the receiver, and run 46488161005 (Windows) paid for it — the core's global_errors
+ * handler wrote `Unhandled Error: TypeError: Cannot read properties of undefined (reading 'isDestroyed') at
+ * Timeout._onTimeout (…js/haituo-child-routes.js:1400:32)` at level 50, 18:53:15.175, inside the very window the
+ * CHILD-PROFILE-STOP gate is trying to read. A watchdog that throws is worse than one that never fires.
+ */
+function warnOnEmptyView(view, id, log, timers = { setTimeout }) {
+  const handle = timers.setTimeout(() => {
+    const contents = view?.webContents;
+    if (!contents || contents.isDestroyed?.() || contents.getURL?.()) return;
+    log.warn(`inprocess view (${id}) is still empty after 25s: ${id} never announced its own SQL/database, so nothing told this page to load`);
+  }, 25000);
+  handle?.unref?.();
+  return handle;
+}
+
 /* ------------------------------------------------------- 31402 haituoApplyNativeSignalAppearance */
 const nativeCssKeys = new WeakMap();
 async function applyNativeAppearance(win, cfg, log) {
@@ -1152,19 +1170,37 @@ function installMain(ctx) {
   }
 
   /* ------------------------------------------------------------ 25463 haituoStopEmbeddedProfile */
+  /* 1.6.9 gave the backend 6s to close its own database before the parent terminated it. Run 46488161005
+   * (Windows) measured what an embedded account on the frozen 8.36.0 core actually needs: the child receives
+   * `haituo-bridge-stop`, calls its own `app.quit()`, and the core then waits out its
+   * `maybeRequestCloseConfirmation` round-trip ("Response never received; continuing with close") before the
+   * window closes and the process goes — 18:53:11 push to 18:53:19.98 `quit event`, ≈9s. Inside that 6s window the
+   * parent therefore declared a shutdown failed while the child was already in
+   * `[background] shutdown: closing the database`, answered `false` for a profile that had in fact exited on its
+   * own, and ran `taskkill /T /F` against a process mid-SQLCipher-close. Both halves of that are wrong: the gate
+   * reports a graceful stop as a broken one, and a user closing an account can leave a hot journal on his own
+   * sqlcipher file. The window now covers the measured path with room to spare and logs how long the child took,
+   * so a backend that needs longer than this is visible in the log rather than silently becoming a kill.
+   */
+  const GRACEFUL_STOP_MS = 20000;
   function stopEmbeddedProfile(id, child) {
     if (stopPromises.has(id)) return stopPromises.get(id);
     if (!child || child.exitCode !== null || child.killed || !child.connected) return Promise.resolve(true);
     const operation = new Promise(resolve => {
+      const began = Date.now();
       let timer;
-      const finish = () => { clearTimeout(timer); resolve(true) };
+      const finish = () => {
+        clearTimeout(timer);
+        log.info(`embedded Signal backend exited (${id}) ${Date.now() - began}ms after its stop request`);
+        resolve(true);
+      };
       child.once("exit", finish);
       timer = setTimeout(() => {
-        log.warn(`Embedded Signal graceful shutdown timed out (${id}); terminating backend`);
+        log.warn(`Embedded Signal graceful shutdown timed out (${id}) after ${Date.now() - began}ms; terminating backend`);
         child.removeListener("exit", finish);
         terminateChild(child);
         resolve(false);
-      }, 6000);
+      }, GRACEFUL_STOP_MS);
       sendToChild(child, { type: `haituo-bridge-stop` }, log);
     });
     stopPromises.set(id, operation);
@@ -1396,10 +1432,8 @@ function installMain(ctx) {
         }
         measuredPartition || log.warn(`inprocess view (${id}) is not on the partition it was built for (${partitionName}): its session owns ${sessionStorage || "no storage path"}, so that account is reading the shell's storage`);
         log.info(`inprocess view created (${id}): shell=${Z ? "yes" : "no"}, attached=${Z?.contentView ? "yes" : "no"}, preload=${preload ? path.basename(preload) : "MISSING"}, partition=${measuredPartition || "(none)"}${measuredPartition ? ` proved by ${partitionProof}` : ""}, asked-for=${partitionName}, storage=${sessionStorage || "(none)"}, data=${storage || "MISSING"}`);
-        setTimeout(() => {
-          if (view.webContents.isDestroyed?.() || view.webContents.getURL?.()) return;
-          log.warn(`inprocess view (${id}) is still empty after 25s: ${id} never announced its own SQL/database, so nothing told this page to load`);
-        }, 25000).unref?.();
+        // The "this pane never booted" watchdog; see warnOnEmptyView for why it cannot be allowed to throw.
+        warnOnEmptyView(view, id, log);
       } catch (error) {
         log.warn(`inprocess child view failed: ${error?.message ?? error}`);
       }
@@ -1774,7 +1808,7 @@ function installMain(ctx) {
       crashCounts,
       settingsForwarding,
     }),
-    state: { children, views, readyAccounts, captchaPending, configs, syncData, bridge, waBootstrap, attachHandler, settingsForwarding, configVersion },
+    state: { children, views, readyAccounts, captchaPending, configs, syncData, bridge, waBootstrap, attachHandler, settingsForwarding, configVersion, stopEmbeddedProfile, gracefulStopMs: GRACEFUL_STOP_MS },
   };
 }
 
@@ -1893,6 +1927,10 @@ module.exports = {
   backendState,
   sendToChild,
   terminateChild,
+  // The empty-pane watchdog, exported because the bug it carried was exactly this: a timer body that throws when
+  // Electron has already released the view's webContents. scripts/inprocess-view-lifecycle.test.cjs runs the real
+  // body against a destroyed pane and against a live one.
+  warnOnEmptyView,
   createConfigVersion,
   // The bridge-ready handshake, both halves, driven from a suite instead of re-implemented: the child's announce
   // (installChildSide reading its own backend) and the single-emit probe it uses (askSync must never emit a

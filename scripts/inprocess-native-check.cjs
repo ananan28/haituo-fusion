@@ -224,7 +224,7 @@ async function diagnose(logFile){const evidence={launch:report.launch,logTail:''
  else{evidence.devtools19342=await probePort(19342);try{evidence.controls=await windowsControls()}catch(e){evidence.controls='controls failed: '+e.message}}
  return JSON.stringify(evidence)}
 async function start(){const logFile=path.join(out,'inprocess-'+report.checks.length+'.log');report.logFile=logFile;log=fs.openSync(logFile,'w');const args=['--user-data-dir='+profile,'--remote-debugging-address=127.0.0.1','--remote-debugging-port=19342','--enable-logging=stderr'];report.launch=[];const attempts=mac?[{mode:'direct-exec',binary:macExecutable()},{mode:'launchservices-open',binary:'/usr/bin/open'}].filter(item=>item.binary):[{mode:'direct-exec',binary:app}];let last;
- for(const attempt of attempts){const started=Date.now();const argv=attempt.mode==='launchservices-open'?['-n','-a',app,'--args',...args]:args;proc=cp.spawn(attempt.binary,argv,{stdio:['ignore',log,log],env:{...process.env,HAITUO_BOOT_LOG:'1'}});const item={mode:attempt.mode,binary:attempt.binary,pid:proc.pid,page:false};proc.on('exit',(code,signal)=>{item.exitCode=code;item.signal=signal;item.livedMs=Date.now()-started;if(attempt.mode==='launchservices-open')item.note='exit code is /usr/bin/open\'s: it returns once launchd accepts the bundle, so 0 here says nothing about the app'});report.launch.push(item);const wait=await waitForPage(attempt.mode==='launchservices-open'?15000:25000);last=wait.last;if(wait.target){item.page=true;item.pageMs=Date.now()-started;client=await attach(wait.target);await client.call('Runtime.enable');await client.call('Log.enable');break}item.fetchError=String(wait&&wait.last||'no page target').slice(0,200)}
+ for(const attempt of attempts){const started=Date.now();const argv=attempt.mode==='launchservices-open'?['-n','-a',app,'--args',...args]:args;proc=cp.spawn(attempt.binary,argv,{stdio:['ignore',log,log],env:{...process.env,HAITUO_BOOT_LOG:'1'}});const item={mode:attempt.mode,binary:attempt.binary,pid:proc.pid,page:false};proc.on('exit',(code,signal)=>{item.exitCode=code;item.signal=signal;item.livedMs=Date.now()-started;if(attempt.mode==='launchservices-open')item.note='exit code is /usr/bin/open\'s: it returns once launchd accepts the bundle, so 0 here says nothing about the app'});report.launch.push(item);const wait=await waitForPage(attempt.mode==='launchservices-open'?15000:25000);last=wait.last;if(wait.target){item.page=true;item.pageMs=Date.now()-started;client=await attach(wait.target);client.wsUrl=wait.target.webSocketDebuggerUrl;await client.call('Runtime.enable');await client.call('Log.enable');break}item.fetchError=String(wait&&wait.last||'no page target').slice(0,200)}
  if(!client){let detail;try{detail=await diagnose(logFile)}catch(e){detail='diagnostics failed: '+e.message}throw Error('Application page unavailable: '+last+' | '+detail)}
  let state;const deadline=Date.now()+30000;while(Date.now()<deadline){state=await evaluate(snapshot);if(state.shell&&state.installed&&!state.loading)break;await pause(500)}return state}
 
@@ -255,9 +255,16 @@ function collectStartupLogs(){
  const partitionRoot=path.join(partitionsDir,'haituo-signal-signal-ci-inprocess');
  report.childDatabases=childRoots.map(root=>({root,exists:fs.existsSync(path.join(root,'sql/db.sqlite'))})).concat([{root:partitionRoot,exists:fs.existsSync(partitionRoot),role:"embedded pane session (shell process)"}]);
  report.partitions={dir:partitionsDir,entries:partitionEntries,isolated:partitionEntries.filter(name=>name.includes('haituo-signal'))};
- const roots=[...childRoots.map(root=>path.join(root,'logs')),path.join(profile,'logs'),path.join(os.homedir(),'Library/Application Support/Haituo/logs'),path.join(process.env.APPDATA||os.tmpdir(),'Haituo/logs')];
+ const logTargets=[...childRoots.map(root=>({dir:path.join(root,'logs'),role:'embedded account process (its own SignalProfiles folder)'})),{dir:path.join(profile,'logs'),role:'CI --user-data-dir'},{dir:path.join(os.homedir(),'Library/Application Support/Haituo/logs'),role:'Haituo app-data logs (macOS default userData)'},{dir:path.join(process.env.APPDATA||os.tmpdir(),'Haituo/logs'),role:'Haituo app-data logs (Windows default userData)'}];
  report.startupLogs=[];
- for(const root of roots)if(fs.existsSync(root))for(const name of fs.readdirSync(root))if(/\.(?:log|json)$/.test(name))try{const body=fs.readFileSync(path.join(root,name),'utf8').replace(/Bearer\s+[A-Za-z0-9_.-]+/g,'Bearer [redacted]');fs.writeFileSync(path.join(out,'startup-'+report.startupLogs.length+'.log'),body);report.startupLogs.push({name,tail:body.split('\n').slice(-45).join('\n')})}catch{}
+ /* Which process wrote a file is the whole question when a run says "the app quit": the shell and the embedded
+  * backend are the same binary, log into folders with the same file names (app.log, main.log), and one of them is
+  * supposed to exit here while the other is not. A `name` alone cannot tell them apart — run 46488161005's
+  * CHILD-PROFILE-STOP had a full `before-quit … quit event` sequence in one of two identically named main.log
+  * tails and no way to say whose it was. The folder, the size and the first lines are kept: haituo-boot prints
+  * `BrowserWindow wrapped, profile=<id>` near the top of every process, which names the author outright.
+  */
+ for(const item of logTargets)if(fs.existsSync(item.dir))for(const name of fs.readdirSync(item.dir))if(/\.(?:log|json)$/.test(name))try{const file=path.join(item.dir,name);const body=fs.readFileSync(file,'utf8').replace(/Bearer\s+[A-Za-z0-9_.-]+/g,'Bearer [redacted]');fs.writeFileSync(path.join(out,'startup-'+report.startupLogs.length+'.log'),body);report.startupLogs.push({name,role:item.role,file,size:body.length,head:body.split('\n').slice(0,8).join('\n'),tail:body.split('\n').slice(-45).join('\n')})}catch{}
 }
 async function stop(){if(client){try{await client.call('Browser.close')}catch{}try{client.ws.close()}catch{}client=null}await pause(700);if(!mac&&proc?.pid){cp.spawnSync('taskkill',['/PID',String(proc.pid),'/T','/F'],{timeout:10000,stdio:'ignore'})}if(mac){const lines=cp.execFileSync('ps',['-axo','pid=,command='],{encoding:'utf8'}).split('\n');for(const line of lines)if(line.includes('--user-data-dir='+profile)){const pid=Number(line.trim().split(/\s+/)[0]);try{process.kill(pid,'SIGTERM')}catch{}}}if(log!==undefined){fs.closeSync(log);log=undefined}}
 function windowsProcessInventory(){
@@ -618,6 +625,44 @@ async function check(id,work){const began=Date.now();report.running={id,startedA
     */
    await apiEvaluate(`(()=>{const el=document.documentElement;el.dataset.haituoStop='pending';const at=Date.now();window.Haituo.call('stop-signal-profile',{id:'signal-ci-inprocess'}).then(v=>{el.dataset.haituoStop='done|'+String(v)+'|'+(Date.now()-at)+'ms'},e=>{el.dataset.haituoStop='error|'+String(e&&e.message||e).slice(0,140)+'|'+(Date.now()-at)+'ms'});return true})()`);
    const deadline=Date.now()+40000;let marker=null;const backendsWhileWaiting=[];const unreadable=[];
+   /* One un answered read has three possible authors, and run 46488161005 could not tell them apart: the browser
+    * process stopped serving DevTools, the shell's renderer stopped running tasks, or this websocket was pointed at
+    * a target that had already gone. Those three need different fixes — the first is the product's main thread, the
+    * second its renderer, the third this harness — so the first dropped read is answered with a second, independent
+    * measurement: list the targets from the HTTP endpoint, and if this page is still listed, connect a fresh
+    * DevTools session to it and read the same dataset attribute. A fresh connection that answers means this socket
+    * or target is the problem; one that times out with a live process list means the page really is stuck.
+    */
+   let probe=null;
+   const probePage=async()=>{
+    if(probe)return;
+    /* The probe itself must not be the reason the gate misses the marker: a fresh connect plus one read can cost
+     * twelve seconds of the forty, so it only runs while that much window is still ahead of it.
+     */
+    if(Date.now()+14000>deadline){probe={skipped:'less than 14s of the polling window was left'};return}
+    const item={at:Date.now()-(deadline-40000)};
+    const read=await cdpList(19342,2500);
+    if(!read.ok)item.endpoint='silent: '+read.error+' after '+read.ms+'ms';
+    else{
+     const pages=pageTargets(read.rows);
+     item.endpoint='answered, '+read.rows.length+' targets and '+pages.length+' background.html pages';
+     const same=pages.find(x=>x.webSocketDebuggerUrl===client.wsUrl);
+     item.stillListed=Boolean(same);
+     if(same){
+      let fresh='not attempted';
+      try{
+       const second=await attach(same);
+       const answer=await second.call('Runtime.evaluate',{expression:`document.documentElement.dataset.haituoStop||'(empty)'`,returnByValue:true});
+       fresh=String(answer?.result?.value);
+       try{second.ws.close()}catch{}
+      }catch(error){fresh='fresh session could not read it either: '+String(error&&error.message||error).slice(0,70)}
+      item.freshRead=fresh;
+     }
+    }
+    const rows=processInventory();
+    item.processes={main:rows.filter(x=>x.kind==='main').length,renderers:rows.filter(x=>x.kind==='renderer').length,backends:rows.filter(x=>x.kind==='signal-backend').length};
+    probe=item;
+   };
    while(Date.now()<deadline){
     /* A failed read is not the verdict. Run 46482457764 (Windows) lost this check at 13617ms with a bare
      * `CDP timeout Runtime.evaluate`: one 7s read through the shell's contents timed out — the same main thread that
@@ -626,12 +671,12 @@ async function check(id,work){const began=Date.now();report.running={id,startedA
      * the marker still has to say done|true, and now the count of dropped reads is printed too.
      */
     try{marker=await evaluate(`(()=>{const v=document.documentElement.dataset.haituoStop||'';return v&&v!=='pending'?v:null})()`)}
-    catch(error){unreadable.push({at:Date.now()-(deadline-40000),error:String(error&&error.message||error).slice(0,60)})}
+    catch(error){unreadable.push({at:Date.now()-(deadline-40000),error:String(error&&error.message||error).slice(0,60)});await probePage()}
     if(marker)break;
     backendsWhileWaiting.push(processInventory().filter(x=>x.kind==='signal-backend').length);
     await pause(500);
    }
-   if(!marker)throw Error('stop-signal-profile never answered within 40s; backend processes seen while waiting: '+JSON.stringify(backendsWhileWaiting.slice(-12))+' | reads that timed out: '+JSON.stringify(unreadable.slice(-10)).slice(0,900));
+   if(!marker)throw Error('stop-signal-profile never answered within 40s; backend processes seen while waiting: '+JSON.stringify(backendsWhileWaiting.slice(-12))+' | reads that timed out: '+JSON.stringify(unreadable.slice(-10)).slice(0,900)+' | after the first dropped read: '+JSON.stringify(probe).slice(0,600));
    const [state,value,elapsed]=String(marker).split('|');
    if(state==='error')throw Error('stop-signal-profile rejected: '+value+' (after '+elapsed+')');
    if(state!=='done'||value!=='true')throw Error('Child backend did not shut down gracefully: '+String(marker).slice(0,200));
@@ -660,4 +705,4 @@ async function check(id,work){const began=Date.now();report.running={id,startedA
   if(!current)throw Error('the page never answered again, so the seeded translation settings could not be read back');
   await bridgeCall('caisheng.set-translation-config',{...previousTranslationSettings,__v:current.__v});
  }catch(error){const line='SETTINGS-RESTORE: '+String(error.message||error);report.fatal=report.fatal?report.fatal+'\n'+line:line}
- collectStartupLogs();await stop();report.ok=!report.fatal&&report.checks.every(x=>x.ok);const pageErrors=(report.errors||[]).map(entry=>scrub(describeError(entry)));const counts=new Map();for(const line of pageErrors)counts.set(line,(counts.get(line)||0)+1);report.pageErrorSummary=[...counts].map(([line,count])=>count+'× '+line).sort((a,b)=>b.localeCompare(a)).slice(0,12);fs.writeFileSync(path.join(out,'inprocess-native.json'),JSON.stringify(report,null,2));console.log('INPROCESS_NATIVE_SUMMARY',JSON.stringify({ok:report.ok,checks:report.checks,fatal:report.fatal,bootNotes:report.bootNotes,pageErrors:pageErrors.length,pageErrorSummary:report.pageErrorSummary,childDatabases:report.childDatabases,partitions:report.partitions}));process.exitCode=report.ok?0:1}})();
+ collectStartupLogs();await stop();report.ok=!report.fatal&&report.checks.every(x=>x.ok);const pageErrors=(report.errors||[]).map(entry=>scrub(describeError(entry)));const counts=new Map();for(const line of pageErrors)counts.set(line,(counts.get(line)||0)+1);report.pageErrorSummary=[...counts].map(([line,count])=>count+'× '+line).sort((a,b)=>b.localeCompare(a)).slice(0,12);fs.writeFileSync(path.join(out,'inprocess-native.json'),JSON.stringify(report,null,2));console.log('INPROCESS_NATIVE_SUMMARY',JSON.stringify({ok:report.ok,checks:report.checks,fatal:report.fatal,bootNotes:report.bootNotes,pageErrors:pageErrors.length,pageErrorSummary:report.pageErrorSummary,childDatabases:report.childDatabases,partitions:report.partitions,startupLogs:report.startupLogs.map(x=>x.role+' / '+x.name+' / '+x.size+'B')}));process.exitCode=report.ok?0:1}})();
