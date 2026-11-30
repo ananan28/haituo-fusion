@@ -8,6 +8,10 @@
 // scripts/signal-upstream.json and .gitattributes enforces by refusing per-platform line endings. And 1.7.5 is
 // 1.6.9 plus a protocol upgrade and nothing else, so the other desktop line is absent from these sources —
 // established by scanning the files we author, not by promising it.
+//
+// Run 46362886323 added a third: the release number has to reach the *file name* through a key electron-builder
+// actually has. Its configuration schema has no version at the root, and its ${version} macro is the packaged
+// package.json's version, which is deliberately Signal's. See the builder-document tests at the end of this file.
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path'),cp=require('node:child_process');
 const root=path.resolve(__dirname,'..');
 const project=JSON.parse(fs.readFileSync(path.join(root,'project.json'),'utf8'));
@@ -154,3 +158,57 @@ test('the checkout cannot rewrite the core, and the parser gap the build admits 
   assert.equal(bundle.toString('latin1').split('await using ').length-1,3,
     'Signal 8.36.0 saves attachments with "await using": three sites, which is why node 22 --check cannot be the gate');
 });
+
+/* ============================================================ the Windows builder document has to be one that builds
+ * Run 46362886323 got the Windows installer refused before electron-builder packed a byte of it:
+ *   ValidationError: configuration has an unknown property 'version'
+ * The key was invented in commit 6489028 and never exercised until that run, because everything up to
+ * electron-builder had been green. So the shape of the document scripts/build.py hands the builder is now a
+ * measured claim, and the lists below are app-builder-lib 26.0.12's package/scheme.json (additionalProperties is
+ * false, which is what turns an invented key into a build failure). They were read out of the published tarball,
+ * not from documentation, and the version is pinned in project.json's tools so a bump that changes the schema has
+ * to be looked at on purpose.
+ *
+ * The second half matters more than the schema: the delivered file name is a release promise. ${version} in an
+ * electron-builder template is appInfo.version, and appInfo.version is the staged package.json's version — which
+ * is Signal's 8.36.0, because the registration UA reads it and non-negotiable 1 says that file is not ours to
+ * rewrite. A name built from ${version} would therefore ship Haituo-8.36.0-… and the app's own badge would say
+ * 海拓 1.7.5. So the release is written into the name as a literal, and only the arch/ext macros stay macros.
+ */
+const ROOT_KEYS=['$schema','afterAllArtifactBuild','afterExtract','afterPack','afterSign','apk','appId','appImage','appx','appxManifestCreated','artifactBuildCompleted','artifactBuildStarted','artifactName','asar','asarUnpack','beforeBuild','beforePack','buildDependenciesFromSource','buildNumber','buildVersion','compression','copyright','cscKeyPassword','cscLink','deb','defaultArch','detectUpdateChannel','directories','disableDefaultIgnoredFiles','disableSanityCheckAsar','dmg','downloadAlternateFFmpeg','electronBranding','electronCompile','electronDist','electronDownload','electronFuses','electronLanguages','electronUpdaterCompatibility','electronVersion','executableName','extends','extraFiles','extraMetadata','extraResources','fileAssociations','files','flatpak','forceCodeSigning','framework','freebsd','generateUpdatesFilesForAllChannels','icon','includePdb','launchUiVersion','linux','mac','mas','masDev','msi','msiProjectCreated','msiWrapped','nativeRebuilder','nodeGypRebuild','nodeVersion','npmArgs','npmRebuild','nsis','nsisWeb','onNodeModuleFile','p5p','pacman','pkg','portable','productName','protocols','publish','releaseInfo','removePackageKeywords','removePackageScripts','rpm','snap','squirrelWindows','target','win'];
+const WIN_KEYS=['appId','artifactName','asar','asarUnpack','azureSignOptions','compression','cscKeyPassword','cscLink','defaultArch','detectUpdateChannel','disableDefaultIgnoredFiles','electronLanguages','electronUpdaterCompatibility','executableName','extraFiles','extraResources','fileAssociations','files','forceCodeSigning','generateUpdatesFilesForAllChannels','icon','legalTrademarks','protocols','publish','releaseInfo','requestedExecutionLevel','signAndEditExecutable','signExts','signtoolOptions','target','verifyUpdateCodeSignature'];
+const NSIS_KEYS=['allowElevation','allowToChangeInstallationDirectory','artifactName','buildUniversalInstaller','createDesktopShortcut','createStartMenuShortcut','customNsisBinary','deleteAppDataOnUninstall','differentialPackage','displayLanguageSelector','guid','include','installerHeader','installerHeaderIcon','installerIcon','installerLanguages','installerSidebar','language','license','menuCategory','multiLanguageInstaller','oneClick','packElevateHelper','perMachine','preCompressedFileExtensions','publish','removeDefaultUninstallWelcomePage','runAfterFinish','script','selectPerMachineByDefault','shortcutName','unicode','uninstallDisplayName','uninstallerIcon','uninstallerSidebar','useZip','warningsAsErrors'];
+const DIR_KEYS=['app','buildResources','output'];
+const release=project.versions.windows;
+
+function builderConfig(){
+  const run=cp.spawnSync(python,['scripts/build.py','--windows-config-json','.build'],{cwd:root,encoding:'utf8',timeout:120000});
+  assert.equal(run.status,0,'scripts/build.py --windows-config-json said: '+(run.stderr||run.stdout).slice(-600));
+  return JSON.parse(run.stdout.slice(run.stdout.indexOf('{')));
+}
+
+test('the Windows builder document is one electron-builder 26 accepts',()=>{
+  const cfg=builderConfig();
+  for(const [path,keys] of [['',ROOT_KEYS],['win',WIN_KEYS],['nsis',NSIS_KEYS],['directories',DIR_KEYS]]){
+    const section=path?cfg[path]:cfg;
+    assert.ok(section,'build.py emits no '+path+' section');
+    for(const key of Object.keys(section)){
+      const name=path?key:('root "'+key+'"');
+      assert.ok(keys.includes(key),'electron-builder 26.0.12 rejects '+name+' under '+
+        (path||'configuration root')+'; it has additionalProperties:false, so an unknown key is a failed build, not a warning');
+    }
+  }
+  assert.ok(!('version' in cfg),'there is no root version key to set: the number the builder calls appInfo.version comes from the staged package.json');
+  assert.equal(cfg.buildVersion,release,'the release reaches the installer as buildVersion (NsisTarget.js:376 FileVersion, winPackager.js:131)');
+  assert.equal(cfg.electronVersion,project.tools.electron,'and the runtime is the pinned one, not whatever electron-builder would fetch');
+});
+
+test('the delivered Windows file name carries the release the app reports',()=>{
+  const cfg=builderConfig();
+  const name=cfg.nsis.artifactName;
+  assert.ok(name.includes('Haituo-'+release+'-Windows-'),'Haituo-'+release+'-Windows-x64-Setup.exe is the promise to Downloads, the name is: '+name);
+  assert.ok(!name.includes('${version}'),'${version} is appInfo.version = '+project.signalProtocolVersion+': the installer would be named for the protocol core while the badge says '+release);
+  assert.match(name,/\$\{arch\}/u,'the architecture is still the builder\'s to fill in');
+  assert.match(name,/\$\{ext\}$/u,'and so is the extension');
+});
+

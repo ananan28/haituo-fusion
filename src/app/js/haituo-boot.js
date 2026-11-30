@@ -66,6 +66,34 @@ try {
   note("scheme declaration skipped: " + error.message);
 }
 
+/* ------------------------------------------------------------------------- single instance
+ * Official 8.36.0 makes the app single-instance unconditionally. Measured in src/app/bundles/main.js at code
+ * unit 621038:
+ *   Z.info(`making app single instance`), f.app.requestSingleInstanceLock() ? (…handlers…) : (Z.info(
+ *   `quitting; we are the second instance`), f.app.exit())
+ * One instance per install is right for Signal and wrong for Haituo: a child account window is a second
+ * Electron process that shares this install's user data, so on the publisher's bytes it reaches app.exit()
+ * before it ever draws — the multi-account feature dies silently with a process that vanishes.
+ * 1.6.9 handled it inside the splice (old bundles/main.js, code unit 1050489):
+ *   const haituoSingleInstanceReady = $u !== `signal-main` || p.app.requestSingleInstanceLock();
+ * i.e. only the main profile ever claims the lock. Restating it as a wrapper here keeps that capability without
+ * touching bundles/** (non-negotiable 1): a child is told it owns the app and never claims anything, so the real
+ * main instance keeps second-instance and deep-link handling — which a child must not take over anyway.
+ */
+const nativeRequestSingleInstanceLock = electron.app.requestSingleInstanceLock;
+electron.app.requestSingleInstanceLock = function () {
+  if (profile !== "signal-main") {
+    note("child profile " + profile + " does not claim the single-instance lock");
+    return true;
+  }
+  return nativeRequestSingleInstanceLock.apply(electron.app, arguments);
+};
+if (electron.app.requestSingleInstanceLock === nativeRequestSingleInstanceLock) {
+  // An unwritable property would make the wrapper above a no-op, and every child account window would then
+  // exit the moment Signal's bundle asked for the lock. Say it loudly instead of letting the feature vanish.
+  console.warn("[haituo-boot] could not wrap app.requestSingleInstanceLock; child profiles will self-terminate");
+}
+
 const windows = [];
 let mainWindow = null;
 

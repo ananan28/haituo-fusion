@@ -241,24 +241,45 @@ def ensure_electron_dist():
     print(f'Electron runtime verified: {target} ({len(data)} bytes)', flush=True)
     return dist
 
-def windows(app, tools):
-    run([sys.executable,'scripts/prepare-helper.py'])
-    run(['powershell.exe','-NoProfile','-ExecutionPolicy','Bypass','-File','scripts/test-uninstall.ps1'])
-    builder = {
+def windows_builder_config(app, dist):
+    """The electron-builder document for the Windows installer, returned as one value so a test can read it.
+
+    Run 46362886323 died on this dictionary: `configuration has an unknown property 'version'`. electron-builder
+    validates its config against a schema whose root has no version key at all (app-builder-lib 26.0.12
+    package/scheme.json, 85 root properties, additionalProperties=false), so a version we invent there is not
+    ignored — it stops the build. The release number still reaches the installer, through a different door:
+    appInfo.buildVersion is a config key, and NsisTarget.js:376 writes `FileVersion "${appInfo.buildVersion}"`
+    while winPackager.js:131 falls back to it for the executable's version.
+
+    What does NOT change is appInfo.version, which is the staged package.json's version — 8.36.0, the number
+    Signal builds its registration UA from, and the file non-negotiable 1 forbids us to rewrite. Anything that
+    still reads appInfo.version (`${version}` in a name template, ProductVersion at NsisTarget.js:373, the
+    Add/Remove-Programs DisplayVersion) therefore reports the protocol core. That is why the artifact name below
+    spells the release out instead of interpolating ${version}: the delivered file has to be
+    Haituo-1.7.5-Windows-x64-Setup.exe, and scripts/version-model.test.cjs reads this dictionary to prove it.
+    """
+    release = CFG['versions']['windows']
+    return {
         'appId':'com.haituo.desktop','productName':'海拓',
-        # electron-builder takes the artifact/exe version metadata from this key, so the installer and the
-        # FileVersion report Haituo's release number while the packaged package.json keeps Signal's own
-        # version for the registration UA.
-        'version':CFG['versions']['windows'],
+        # Haituo's release number, for the installer's FileVersion. Not the app's own version: that stays
+        # Signal's, in the staged package.json, where Signal reads it for its user agent.
+        'buildVersion':release,
         'protocols':[{'name':'Haituo Signal verification','schemes':['sgnl','signalcaptcha']}],
         'directories':{'app':str(app),'output':'windows/out','buildResources':str(ROOT/'windows/installer')},
-        'electronVersion':CFG['tools']['electron'],'electronDist':str(ensure_electron_dist()),'npmRebuild':False,
+        'electronVersion':CFG['tools']['electron'],'electronDist':str(dist),'npmRebuild':False,
         'asar':True,'asarUnpack':['**/*.node','**/*.dll','native/*.exe','native/*.ps1'],
         'win':{'target':[{'target':'nsis','arch':['x64']}],
                'icon':str(app/'build/icons/win/icon.ico'),'signAndEditExecutable':False},
         'nsis':{'include':str(ROOT/'windows/installer/installer.nsh'),'deleteAppDataOnUninstall':False,'oneClick':False,'perMachine':False,'allowToChangeInstallationDirectory':True,
-                'createDesktopShortcut':True,'artifactName':'Haituo-${version}-Windows-${arch}-Setup.${ext}'}
+                'createDesktopShortcut':True,
+                # Literal, not ${version}: see the docstring. ${arch} and ${ext} are still electron-builder's macros.
+                'artifactName':'Haituo-'+release+'-Windows-${arch}-Setup.${ext}'}
     }
+
+def windows(app, tools):
+    run([sys.executable,'scripts/prepare-helper.py'])
+    run(['powershell.exe','-NoProfile','-ExecutionPolicy','Bypass','-File','scripts/test-uninstall.ps1'])
+    builder = windows_builder_config(app, ensure_electron_dist())
     p = ROOT/'.build/windows-builder.json'
     p.write_text(json.dumps(builder, ensure_ascii=False, indent=2), encoding='utf-8')
     env = {**os.environ,'CSC_IDENTITY_AUTO_DISCOVERY':'false'}
@@ -351,10 +372,18 @@ def main():
     parser=argparse.ArgumentParser();parser.add_argument('--target',choices=['windows','macos'])
     parser.add_argument('--stamp-versions',metavar='APPDIR',help='apply the release/protocol version stamp to a staged app directory and exit')
     parser.add_argument('--check-bundles',metavar='APPDIR',help='verify a staged app directory still holds Signal\'s official core bytes and exit')
+    parser.add_argument('--windows-config-json',metavar='APPDIR',
+        help='print the electron-builder document windows() would submit and exit (no download, no build)')
     parser.add_argument('--test',action='store_true')
     parser.add_argument('--runtime-tests-only',action='store_true',
         help='skip prepare/build; run the runtime test phase against the staged app from a prior build')
     args=parser.parse_args()
+    if args.windows_config_json:
+        # The only thing on stdout, so scripts/version-model.test.cjs can JSON.parse it. The app directory and
+        # the electron cache path are inputs, never measured: the test is about the document's keys and names.
+        print(json.dumps(windows_builder_config(pathlib.Path(args.windows_config_json),'.build/electron-dist'),
+                         ensure_ascii=False))
+        return
     if args.stamp_versions:
         print('stamped', stamp_versions(pathlib.Path(args.stamp_versions), args.target or 'windows'))
         return

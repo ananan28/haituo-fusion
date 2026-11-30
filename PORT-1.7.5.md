@@ -98,6 +98,24 @@ was the place that could still break that promise:
   the staged copy against `scripts/signal-upstream.json` and still runs `node --check` whenever the local node
   can parse `await using` (probed, not assumed; the skip is printed, not silent). Whether the syntax *runs* is
   answered downstream by `scripts/run-capture-ui.py`, which boots the staged app on electron 44.1.0.
+* **The installer's own naming.** electron-builder 26's configuration schema has no root `version` key
+  (`additionalProperties:false`, so inventing one fails the build — run 46362886323), and its `${version}` macro
+  is `appInfo.version`, i.e. the packaged `package.json`'s version: Signal's `8.36.0`. So `scripts/build.py`
+  passes `buildVersion` for the release (that is the key `NsisTarget.js` writes into FileVersion) and spells the
+  release literally into `nsis.artifactName` — `Haituo-1.7.5-Windows-${arch}-Setup.${ext}` — so the file in
+  Downloads is named for the number the app's badge reports. `scripts/version-model.test.cjs` validates every key
+  we emit against the published schema and asserts the name carries `project.json`'s version.
+
+## Behaviour the bundle owns, that we have to intercept
+
+Some 1.6.9 capabilities lived *inside* the spliced bundle and are not reachable from a route table. They come
+back as wrappers installed by `haituo-boot.js` before `require("../bundles/main.js")`, the same way the
+privileged scheme comes back:
+
+| publisher behaviour | measured bytes | what we do |
+| --- | --- | --- |
+| `f.app.requestSingleInstanceLock() ? (handlers) : f.app.exit()` — one instance per install | `bundles/main.js` code unit 621038 | a child profile (`--caisheng-profile=…`, not `signal-main`) is answered `true` without claiming the lock, exactly as 1.6.9's `haituoSingleInstanceReady` did at code unit 1050489 of the old bundle. Unpatched, every account window the product opens would exit before drawing. |
+| `registerSchemesAsPrivileged` is theirs to call, once | top of `bundles/main.js` | the API is wrapped to merge, so `haituo-bridge:` survives their declaration (see `haituo-boot.js`) |
 
 ## Non-negotiables
 

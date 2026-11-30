@@ -129,7 +129,9 @@ test('every ported feature registers the routes and channels the page and the 1.
 });
 
 // Boot is a script, not a module, so it is loaded with electron and the publisher bundle intercepted.
-function loadBootWith(electron){
+// extraArgs is what the process was launched with after the script path: a child profile is a second
+// Electron process carrying --caisheng-profile=, and which of the two we are is decided from argv at load time.
+function loadBootWith(electron, extraArgs=[]){
   const real=Module._load;
   Module._load=function(request,parent,isMain){
     if(request==='electron')return electron;
@@ -137,7 +139,7 @@ function loadBootWith(electron){
     return real.apply(this,arguments);
   };
   const argv=process.argv.slice();
-  process.argv=[argv[0],path.join(root,'src','app','js','haituo-boot.js')];
+  process.argv=[argv[0],path.join(root,'src','app','js','haituo-boot.js'),...extraArgs];
   try{
     const file=js('haituo-boot.js');
     delete require.cache[file];
@@ -211,4 +213,32 @@ test('boot survives Signal\'s own scheme registration and wraps every window it 
   const window=new electron.BrowserWindow({webPreferences:{}});
   assert.deepEqual(window.options,{webPreferences:{}},'the options must reach the native constructor');
   assert.ok(channels.size>=20,'boot must wire the feature channels before the bundle runs: '+channels.size);
+});
+
+/* =========================================================== the second account is a second process, not an exit
+ * src/app/bundles/main.js, measured at code unit 621038 of the untouched 8.36.0 core:
+ *   Z.info(`making app single instance`), f.app.requestSingleInstanceLock() ? (…) : (Z.info(
+ *   `quitting; we are the second instance`), f.app.exit())
+ * Signal ships one window per install, so a refused lock means quit. Haituo ships several: js/haituo-child-routes
+ * .js starts an Electron process per account profile against the same install, and every one of those would hear
+ * "no" and exit before drawing a window. 1.6.9 got this by rewriting the call inside the bundle
+ * (`$u !== 'signal-main' || p.app.requestSingleInstanceLock()`); the port says the same thing by wrapping the API
+ * before the bundle requires electron, because bundles/** is not ours to edit (non-negotiable 1).
+ */
+test('the main profile claims the single-instance lock and a child profile never asks',()=>{
+  const {electron:mainElectron}=makeElectron();
+  let claims=0;
+  const mainLock=()=>{claims++;return true};
+  mainElectron.app.requestSingleInstanceLock=mainLock;
+  loadBootWith(mainElectron);
+  assert.notEqual(mainElectron.app.requestSingleInstanceLock,mainLock,'boot must wrap the API it claims to wrap; a silently unwritable property would ship the exit path');
+  assert.equal(mainElectron.app.requestSingleInstanceLock(),true,'what the untouched bundle asks, it still gets: the main profile claims the lock');
+  assert.equal(claims,1,'the wrapper passes the call through, so a genuine second main launch is still told no and surfaces the running window');
+  const {electron:childElectron}=makeElectron();
+  let childClaims=0;
+  childElectron.app.requestSingleInstanceLock=()=>{childClaims++;return false};
+  loadBootWith(childElectron,['--caisheng-profile=caisheng-3']);
+  assert.equal(childElectron.app.requestSingleInstanceLock(),true,'a child profile must never hear "no": official 8.36.0 answers "no" with app.exit() and the account window is gone before it draws');
+  assert.equal(childClaims,0,'and it must reach that answer without asking, because asking is what would take the lock away from the main profile');
+
 });
