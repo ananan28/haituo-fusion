@@ -1,0 +1,3 @@
+
+async function e(){let e=await window.SignalContext.Settings.themeSetting.getValue();document.body.classList.remove(`light-theme`),document.body.classList.remove(`dark-theme`);let t;t=e===`system`?window.SignalContext.nativeThemeListener.getSystemTheme():e,t===`light`?document.body.classList.add(`light-theme`):t===`dark`&&document.body.classList.add(`dark-theme`)}async function t(){for(;;)await window.SignalContext.Settings.waitForChange(),await e()}e(),t(),window.SignalContext.nativeThemeListener.subscribe(()=>{e()}),document.body.classList.add(window.SignalContext.OS.getClassName());
+//# sourceURL=bundles:///chunks/sandboxedInit.dom-11aJ0dBc.js

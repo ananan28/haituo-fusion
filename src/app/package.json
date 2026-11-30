@@ -1,37 +1,49 @@
 {
   "$schema": "./package.schema.json",
-  "packageManager": "pnpm@11.24.0",
   "private": true,
-  "name": "haituo",
-  "productName": "海拓",
-  "description": "海拓多账号翻译工作台",
-  "desktopName": "haituo.desktop",
-  "repository": "https://github.com/ananan28/WS-",
-  "version": "8.29.0-alpha.1",
+  "name": "signal-desktop",
+  "productName": "Signal",
+  "description": "Private messaging from your desktop",
+  "desktopName": "signal.desktop",
+  "repository": "https://github.com/signalapp/Signal-Desktop.git",
+  "version": "8.36.0",
   "license": "AGPL-3.0-only",
   "author": {
-    "name": "Haituo"
+    "name": "Signal Messenger, LLC",
+    "email": "support@signal.org"
   },
   "browserslist": "last 1 chrome versions",
-  "main": "bundles/main.js",
+  "main": "js/haituo-boot.js",
   "optionalDependencies": {
     "fs-xattr": "0.4.0"
   },
   "dependencies": {
     "@indutny/mac-screen-share": "1.2.5",
     "@indutny/simple-windows-notifications": "2.0.21",
-    "@signalapp/libsignal-client": "0.100.0",
+    "@signalapp/clonefile": "workspace:*",
+    "@signalapp/libsignal-client": "0.106.2",
     "@signalapp/mute-state-change": "workspace:*",
-    "@signalapp/ringrtc": "2.71.0",
+    "@signalapp/ringrtc": "2.74.0",
     "@signalapp/sqlcipher": "4.1.0",
     "@signalapp/types": "workspace:*",
     "@signalapp/windows-ucv": "workspace:*",
     "google-libphonenumber": "3.2.44"
   },
   "engines": {
-    "node": "24.19.0"
+    "node": "24.22.3"
+  },
+  "devEngines": {
+    "runtime": {
+      "name": "node",
+      "version": "24.22.3"
+    },
+    "packageManager": {
+      "name": "pnpm",
+      "version": "11.24.0"
+    }
   },
   "volta": {
-    "node": "24.19.0"
-  }
+    "node": "24.22.3"
+  },
+  "environment": "production"
 }

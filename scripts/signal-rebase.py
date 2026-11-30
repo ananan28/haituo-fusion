@@ -124,6 +124,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--asar", required=True)
     parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--prune", action="store_true",
+                        help="with --apply, delete stale files under bundles/ that the new release dropped")
     args = parser.parse_args()
     manifest = read_manifest()
     upstream, metas = load_archive(args.asar, manifest)
@@ -131,7 +133,7 @@ def main():
           % (manifest["signalVersion"], len(upstream)))
 
     plan = {"replace": [], "merge_locale": [], "needs_patch": [], "add": [], "keep_ours": [],
-            "unpacked": [], "stale_ours": []}
+            "unpacked": [], "stale_ours": [], "pruned": []}
     ours_paths = set()
     for dirpath, _dirnames, filenames in os.walk(APP):
         for name in filenames:
@@ -146,6 +148,11 @@ def main():
         local = os.path.join(APP, *path.split("/"))
         if not os.path.exists(local):
             plan["add"].append(path)
+            if args.apply:
+                if data is None:
+                    continue  # an unpacked native is staged by scripts/build.py, not carried in the asar
+                os.makedirs(os.path.dirname(local), exist_ok=True)
+                open(local, "wb").write(data)
             continue
         mine = open(local, "rb").read()
         if KEEP.match(path):
@@ -181,7 +188,19 @@ def main():
         else:
             plan["stale_ours"].append(path)
 
-    report = {"signalVersion": manifest["signalVersion"], "applied": args.apply,
+    # A bundle directory is the publisher's own output, and nothing of ours lives in it any more: a file the
+    # new release no longer lists is a leftover from the old one (content-hashed chunk names change every
+    # build), so it is deleted. Images and node_modules are left alone — our artwork and the natives that
+    # scripts/build.py re-fetches at build time are not this rule's business.
+    if args.prune:
+        for path in plan["stale_ours"]:
+            if not path.startswith("bundles/"):
+                continue
+            local = os.path.join(APP, *path.split("/"))
+            os.remove(local)
+            plan["pruned"].append(path)
+
+    report = {"signalVersion": manifest["signalVersion"], "applied": args.apply, "pruned": args.prune,
               "counts": {k: len(v) for k, v in plan.items()}, "plan": plan}
     with open(os.path.join(ROOT, "signal-rebase-report.json"), "w", encoding="utf-8") as fh:
         json.dump(report, fh, ensure_ascii=False, indent=1)
@@ -193,6 +212,7 @@ def main():
         print("    %s" % path)
     print("keep_ours                        : %d" % len(plan["keep_ours"]))
     print("stale_ours (upstream dropped)    : %d" % len(plan["stale_ours"]))
+    print("pruned (stale bundles removed)   : %d" % len(plan["pruned"]))
     print("unpacked natives                 : %d" % len(plan["unpacked"]))
     if not args.apply:
         print("\ndry run: nothing written. Pass --apply to rewrite src/app.")
