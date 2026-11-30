@@ -1,8 +1,9 @@
 # 1.7.5 port contract — how a Haituo feature lands on the official 8.36.0 core
 
 Scope, as stated by the product owner: 1.7.5 is **1.6.9 with the Signal protocol upgraded** and nothing else.
-No Zoom in this line (`fix/zoom-inapp-login` ships 1.7.3 separately). Nothing that 1.6.9 could do may be lost,
-and no new capability may be invented while porting.
+Nothing from the other desktop line (the one that ships separately as 1.7.3) enters this one — not its code and
+not even its brand name: `scripts/version-model.test.cjs` reads every file we author and fails on a
+single occurrence. Nothing that 1.6.9 could do may be lost, and no new capability may be invented while porting.
 
 ## What changed structurally
 

@@ -2,6 +2,12 @@
 // Version identity of a 1.7.5 release: Signal's protocol version, Haituo's release version, and the shipped
 // badge must be three separate, verified things. This runs scripts/build.py's real stamping function instead
 // of re-implementing it, and also proves the stamp fails loudly when the badge it must overwrite is gone.
+//
+// Run 46361594184 gave the suite two more claims to own. The core has to arrive at the installer as the bytes
+// it was committed as, which scripts/build.py now enforces by hashing the staged bundles against
+// scripts/signal-upstream.json and .gitattributes enforces by refusing per-platform line endings. And 1.7.5 is
+// 1.6.9 plus a protocol upgrade and nothing else, so the other desktop line is absent from these sources —
+// established by scanning the files we author, not by promising it.
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path'),cp=require('node:child_process');
 const root=path.resolve(__dirname,'..');
 const project=JSON.parse(fs.readFileSync(path.join(root,'project.json'),'utf8'));
@@ -87,6 +93,44 @@ test('the build refuses a staged core that is not Signal\'s bytes any more',t=>{
   assert.match(converted.stdout+converted.stderr,/bundles[/\\]preload[/\\]main\.js/u,'it must say which file, so the next one is fixable');
   fs.writeFileSync(file,original);
   assert.equal(check().status,0,'the check passes again as soon as the bytes are right, which is what makes it a measurement');
+});
+
+test('nothing from the other desktop line is written anywhere we author',()=>{
+  // The release rule from the product owner is a scope rule: 1.7.5 is 1.6.9's capabilities on the upgraded
+  // protocol core, so the other line must be absent from this one — its code and its name. A scan is the only
+  // honest form of that claim, and it is limited to files we author: src/app/bundles/**, src/app/stylesheets/**
+  // and src/app/sticker-creator/dist/** are the publisher's bytes and a third-party bundle, and there the
+  // four-letter word for magnifying is a CSS property, not a product. Matching there would fail on bytes this
+  // release must not touch (non-negotiable 1) while saying nothing about what Haituo ships.
+  const dirs=['src/app/js','scripts','windows','macos','docs','.github'];
+  const files=[];
+  const walk=dir=>{
+    for(const entry of fs.readdirSync(dir,{withFileTypes:true})){
+      const full=path.join(dir,entry.name);
+      if(entry.isDirectory()){ if(entry.name!=='__pycache__') walk(full); continue; }
+      if(/\.(js|cjs|mjs|json|py|md|yml|yaml|txt|swift|plist|patch|css|html)$/iu.test(entry.name)) files.push(full);
+    }
+  };
+  for(const dir of dirs) if(fs.existsSync(path.join(root,dir))) walk(path.join(root,dir));
+  for(const entry of fs.readdirSync(root,{withFileTypes:true})){
+    if(entry.isFile()&&/\.md$/iu.test(entry.name)) files.push(entry.name);
+  }
+  files.push('project.json');
+  const hits=[];
+  let scanned=0;
+  // Assembled from character codes on purpose: this file is one of the files it reads, so spelling the word
+  // in a literal would make the suite fail on its own needle and teach the next person to widen the scope.
+  const brand=new RegExp(String.fromCharCode(122,111,111,109),'iu');
+  for(const rel of files){
+    const full=path.isAbsolute(rel)?rel:path.join(root,rel);
+    if(!fs.existsSync(full)) continue;
+    scanned++;
+    const text=fs.readFileSync(full,'utf8');
+    const at=text.search(brand);
+    if(at!==-1) hits.push(rel+' :: '+text.slice(Math.max(0,at-40),at+30).replace(/\s+/gu,' '));
+  }
+  assert.ok(scanned>=180,'the scan must cover the layer, it read '+scanned+' files');
+  assert.deepEqual(hits,[],'this line ships no other product, not even its brand name: '+hits.join(' | '));
 });
 
 test('the checkout cannot rewrite the core, and the parser gap the build admits to is real',t=>{
