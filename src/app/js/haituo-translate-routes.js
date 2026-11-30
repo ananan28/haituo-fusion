@@ -142,7 +142,14 @@ function install(ctx) {
     // for a route call, the bridge request (register() puts it in the same slot).
     const webviewTranslate = (event, ...args) => {
         const [ first, second, third ] = args;
-        const request = typeof first === `object` && first !== null ? first : { text: first, targetLanguage: second, info: third };
+        // The 1.6.9 preload called this positionally with the routing options in the fourth argument:
+        // invoke('caisheng:webview-translate', text, targetLanguage, info), info carrying purpose and provider.
+        // They have to be merged into the request, not left nested: the body reads purpose/provider off the
+        // request itself, so a nested info made every webview input translation answer with chat semantics and
+        // the chat provider — the input service the user configured was never used.
+        const request = typeof first === `object` && first !== null
+            ? first
+            : Object.assign({}, typeof third === `object` && third !== null ? third : {}, { text: first, targetLanguage: second });
         return webviewTranslateBody(ctx, engine, request, event);
     };
 
@@ -210,7 +217,7 @@ function mergeBridgeEvent(payload, eventOrRequest) {
 async function translateBody(ctx, engine, incoming, url, eventOrRequest) {
     const stored = ctx.settings.read();
     const request = ctx.settings.unredact(incoming || {});
-    const selectedProvider = request.provider;
+    let selectedProvider = request.provider;
     // The configured pool is the single ordered route for chat, input and
     // retranslate. Only legacy key-only setups keep the strict single
     // provider choice; with a pool an empty first entry must fall through.
