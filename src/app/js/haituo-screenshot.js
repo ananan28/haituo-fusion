@@ -11,7 +11,25 @@ function profilesForConfig(cfg){
  if(cfg.deepseekApiKey&&(!cfg.deepseekModel||/flash/i.test(cfg.deepseekModel)))candidates.push({apiKey:cfg.deepseekApiKey,endpoint:cfg.deepseekEndpoint||'https://api.deepseek.com/v1',model:cfg.deepseekModel||'deepseek-flash'});
  return [...new Map(candidates.filter(p=>p.apiKey&&p.model).map(p=>[String(p.endpoint||'')+'\0'+p.apiKey+'\0'+p.model,p])).values()];
 }
-function screenshotRoutes(cfg){const free=[{provider:'google-free',apiKey:''}];if(Array.isArray(cfg.screenshotApiPool)){const enabled=cfg.screenshotApiPool.filter(p=>p.enabled!==false);return enabled.length?enabled:free}if(['google-free','google-cloud'].includes(cfg.screenshotTranslationProvider))return[{provider:cfg.screenshotTranslationProvider,apiKey:cfg.googleCloudApiKey||''}];if(!cfg.screenshotApiKey)return free;const legacy=profilesForConfig(cfg).map(p=>({...p,provider:'openai'}));return legacy.length?legacy:free}
+/* The route list in 1.6.9's own words (tmpsyn/old-preload.js):
+ *   cfg.screenshotApiPool&&cfg.screenshotApiPool.length ? cfg.screenshotApiPool
+ *     : [{provider: cfg.screenshotTranslationProvider==='google-cloud'?'google-cloud':cfg.screenshotApiKey?'openai':'google-free',
+ *         apiKey: cfg.screenshotTranslationProvider==='google-cloud'?cfg.googleCloudApiKey||'':cfg.screenshotApiKey||cfg.apiKey||''}]
+ * so a config that had no pool yet still translated screenshots with the provider and key it was already using.
+ * The 1.7.5 panel normalizes `screenshotApiPool` to `[]` the first time it opens (haituo-settings-panel.js:1451),
+ * which under the old reading would have thrown every 1.6.9 user's Google Cloud key away on upgrade: an empty array
+ * is "no pool", not "a pool with nothing in it", and only a pool with rows outranks the legacy fields.
+ * A pool whose rows are all paused still falls to google-free, as it did before — pausing the last route must not
+ * silently re-enable an account the user turned off.
+ */
+function legacyShotRoutes(cfg){
+ const free=[{provider:'google-free',apiKey:''}];
+ if(['google-free','google-cloud'].includes(cfg.screenshotTranslationProvider))return[{provider:cfg.screenshotTranslationProvider,apiKey:cfg.googleCloudApiKey||''}];
+ if(!cfg.screenshotApiKey)return free;
+ const profiles=profilesForConfig(cfg).map(p=>({...p,provider:'openai'}));
+ return profiles.length?profiles:free;
+}
+function screenshotRoutes(cfg){const free=[{provider:'google-free',apiKey:''}];if(Array.isArray(cfg.screenshotApiPool)&&cfg.screenshotApiPool.length){const enabled=cfg.screenshotApiPool.filter(p=>p&&p.enabled!==false);return enabled.length?enabled:free}return legacyShotRoutes(cfg)}
 function pickScreenSource(sources,displayId){
  // Exact display-id match only. Source order is NOT guaranteed to follow the
  // display list, so index-based pairing and "any non-empty thumbnail" picks can

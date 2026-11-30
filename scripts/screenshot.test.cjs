@@ -91,6 +91,24 @@ test('empty screenshot pool remains usable for free OCR translation without a ke
  assert.equal(screenshotRoutes({screenshotApiPool:[{provider:'openai',enabled:false}]})[0].provider,'google-free','all paused must degrade to free instead of bricking the shortcut');
  assert.equal(screenshotRoutes({screenshotApiPool:[{provider:'openai',enabled:false},{provider:'google-cloud',apiKey:'g'}]})[0].provider,'google-cloud','paused entries are skipped');
 });
+test('a 1.6.9 config that never wrote a pool keeps the screenshot provider it was using',()=>{
+ /* tmpsyn/old-preload.js resolves the list as `pool&&pool.length ? pool : [{provider:…,apiKey:…}]`, and the 1.7.5
+  * panel writes `screenshotApiPool:[]` the first time it opens (haituo-settings-panel.js:1451). Without the same
+  * fallthrough an upgraded install loses a Google Cloud key it had already entered, which is a capability 1.6.9
+  * had and 1.7.5 must not drop.
+  */
+ const {screenshotRoutes}=require('../src/app/js/haituo-screenshot');
+ const cloud={screenshotApiPool:[],screenshotTranslationProvider:'google-cloud',googleCloudApiKey:'gck'};
+ assert.deepEqual(screenshotRoutes(cloud),[{provider:'google-cloud',apiKey:'gck'}],'an empty pool must not discard the legacy cloud key');
+ assert.deepEqual(screenshotRoutes({screenshotTranslationProvider:'google-cloud',googleCloudApiKey:'gck'}),screenshotRoutes(cloud),'pool absent and pool empty must mean the same thing');
+ const openai={screenshotApiPool:[],screenshotApiKey:'sk-shot',screenshotEndpoint:'https://api.example.com/v1',screenshotModel:'gpt-4.1-mini'};
+ assert.equal(screenshotRoutes(openai)[0].provider,'openai','an empty pool must not discard the legacy screenshot key');
+ assert.equal(screenshotRoutes(openai)[0].apiKey,'sk-shot');
+ assert.deepEqual(screenshotRoutes({screenshotApiPool:[{provider:'openai',apiKey:'pooled'}],screenshotTranslationProvider:'google-cloud',googleCloudApiKey:'gck'})[0],{provider:'openai',apiKey:'pooled'},'a pool with rows still outranks the legacy fields');
+ assert.deepEqual(screenshotRoutes({screenshotApiPool:[],screenshotTranslationProvider:'google-free'}),[{provider:'google-free',apiKey:''}]);
+ assert.equal(screenshotRoutes({screenshotApiPool:[]})[0].provider,'google-free','a config with neither pool nor legacy fields still gets free OCR');
+ assert.equal(screenshotRoutes({screenshotApiPool:[],apiKey:'chat-only-key'})[0].provider,'google-free','the chat provider key must not be spent on screenshot OCR without the user asking (haituo-screenshot.js gates on screenshotApiKey)');
+});
 test('both shortcuts default off, enable independently and restore only enabled registrations',()=>{
  const {EventEmitter}=require('node:events'),{createController}=require('../src/app/js/haituo-screenshot'),registered=new Map();
  const electron={ipcMain:{handle(){},on(){}},app:new EventEmitter(),globalShortcut:{register(k,f){registered.set(k,f);return true},unregister(k){registered.delete(k)}}};

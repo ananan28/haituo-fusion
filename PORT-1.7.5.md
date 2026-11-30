@@ -425,6 +425,27 @@ The same three objects are now published from outside the bundle:
   the hardened `webPreferences` — sandbox, context isolation, no node integration, the shipped preload, the
   workspace argument — so a door that is not the production one cannot pass.
 
+## What an upgraded 1.6.9 config still has to mean
+
+1.7.5 reads the same settings file a 1.6.9 install wrote, so every field 1.6.9 honoured has to keep resolving, and a
+new field must never silently win by being *present but empty*. The screenshot pool is the case that shows the trap:
+1.6.9 resolved routes as `screenshotApiPool && screenshotApiPool.length ? pool : [the entry built from
+screenshotTranslationProvider / screenshotApiKey / googleCloudApiKey]` (tmpsyn/old-preload.js), while the 1.7.5 panel
+normalizes `screenshotApiPool` to `[]` the first time it opens (`js/haituo-settings-panel.js:1451`). Under the literal
+1.7.5 reading — `Array.isArray(pool)` outranks the legacy fields — his own install would have lost a Google Cloud key
+it was already using, which is a capability 1.6.9 had. `js/haituo-screenshot.js` now splits that into
+`screenshotRoutes` (rows win; a pool whose rows are all paused still degrades to the free route, because pausing the
+last entry must not resurrect an account he turned off) and `legacyShotRoutes` (no pool, or an empty one), and
+`scripts/screenshot.test.cjs` pins both halves plus the rule that the chat provider key is not spent on screenshot
+OCR unless `screenshotApiKey` says so.
+
+Two 1.6.9 screenshot behaviours are deliberately *not* restored, and they are differences rather than gaps:
+1.6.9 derived the provider from `screenshotApiKey` even when the user had explicitly chosen `google-free`, and it
+retried a failing back-translation up to four times before printing `回译暂时不可用`, where 1.7.5 reports the failing
+route on the first attempt (`js/caisheng-webview-preload.js:774`). Both are recorded in the 1.6.9→1.7.5 capability
+audit kept beside the reference bytes (outside this repository, `port204/parity-169-audit.md`); changing the send path
+at this hour would trade a known cosmetic difference for an untested one.
+
 ## Non-negotiables
 
 1. Never edit `src/app/bundles/**`, `background.html`, `stylesheets/manifest.css`, or `src/app/package.json`'s
