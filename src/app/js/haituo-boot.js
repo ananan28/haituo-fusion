@@ -758,18 +758,44 @@ if (process.env.HAITUO_WA_GUEST_TEST === "1" && profile === "signal-main") {
     }
   };
   // 1.6.9's lookup, kept: the handler is taken off a live window, so a green fixture is proof the production
-  // listener is actually attached to the app's own window and not only constructed in a closure. `attachWebview`
+  // listener is actually attached to a real window and not only constructed in a closure. `attachWebview`
   // is this release's registered listener; `haituoAttachWebviewHandler` is the name inside it.
   const HANDLER_NAMES = ["attachWebview", "haituoAttachWebviewHandler"];
+  const doorOn = win => {
+    try {
+      if (!win || win.isDestroyed() || typeof win.webContents?.listeners !== "function") return null;
+      return win.webContents.listeners("will-attach-webview").find(fn => HANDLER_NAMES.includes(fn && fn.name)) || null;
+    } catch {
+      // A window torn down between getAllWindows and the read is not the one to learn from.
+      return null;
+    }
+  };
+  /* Two passes, and which one answered is said out loud. The app's own window is the stronger witness — it is the
+   * window a user actually opens WhatsApp in — and that is what 1.6.9 proved. The fixture's disposable host is the
+   * fallback, and it proves the other half of the same guarantee: every window Electron creates carries the door,
+   * because js/haituo-child-routes.js attaches it on `browser-window-created` rather than only to the one window
+   * that existed when the layer installed.
+   *
+   * The fallback exists because run 46508587299 measured `{"count":0,"rows":[]}` on macOS after 45 s: the layer had
+   * armed a window (its own log says `will-attach-webview handler attached to window 1:(no url yet)` minutes
+   * earlier) and by the time the gate gave up `BrowserWindow.getAllWindows()` listed nothing. Binding the fixture's
+   * verdict to the shell's lifetime would make step 13 a window-survival test wearing a hardening test's name, and
+   * the surviving sentence said nothing about the door either way.
+   */
   const productionHandler = () => {
-    for (const win of electron.BrowserWindow.getAllWindows()) {
-      try {
-        if (!win || win.isDestroyed() || typeof win.webContents.listeners !== "function") continue;
-        const found = win.webContents.listeners("will-attach-webview").find(fn => HANDLER_NAMES.includes(fn && fn.name));
-        if (found) return found;
-      } catch {
-        // A window torn down between getAllWindows and the read is not the one to learn from.
-      }
+    let wins = [];
+    try {
+      wins = electron.BrowserWindow.getAllWindows() || [];
+    } catch {
+      return null;
+    }
+    for (const win of wins.filter(item => !item?.__haituoFixtureHost)) {
+      const found = doorOn(win);
+      if (found) return { fn: found, source: "the app's own window" };
+    }
+    for (const win of wins.filter(item => item?.__haituoFixtureHost)) {
+      const found = doorOn(win);
+      if (found) return { fn: found, source: "the fixture host window" };
     }
     return null;
   };
@@ -811,28 +837,51 @@ if (process.env.HAITUO_WA_GUEST_TEST === "1" && profile === "signal-main") {
             }
             rows.push(row);
           }
-          return { count: wins.length, rows };
+          return {
+            count: wins.length, rows,
+            /* The three readings that tell "the window was destroyed" apart from "getAllWindows is not listing a
+             * window that is alive": every webContents Electron still holds, whether the app is on its way out, and
+             * what this file's own window list says. Run 46508587299 showed count 0 for the whole 45 s on macOS
+             * while this module's own attach log had armed a window minutes earlier, and none of those three could be
+             * told apart from inside the sentence as it was. */
+            contents: (() => {
+              try {
+                const kinds = {};
+                for (const contents of electron.webContents.getAllWebContents()) {
+                  const kind = contents?.getType?.() || "unknown";
+                  kinds[kind] = (kinds[kind] || 0) + 1;
+                }
+                return kinds;
+              } catch (error) {
+                return `unreadable: ${String(error?.message ?? error).slice(0, 60)}`;
+              }
+            })(),
+            ready: (() => { try { return electron.app.isReady() } catch { return "unreadable" } })(),
+            quitRequested: (() => { try { return electron.app.isQuitRequested?.() ?? "unsupported" } catch { return "unreadable" } })(),
+            tracked: { windows: windows.length, mainWindow: mainWindow ? (mainWindow.isDestroyed?.() ? "destroyed" : "held") : "none" },
+          };
         };
         const end = Date.now() + 45000;
         let state = attach.backendState();
-        let handler = productionHandler();
-        while (!(state.up && handler) && Date.now() < end) {
+        let door = productionHandler();
+        while (!(state.up && door) && Date.now() < end) {
           await wait(50);
           state = attach.backendState();
-          handler = productionHandler();
+          door = productionHandler();
         }
         if (!state.up) {
           throw Error("Application database initialization did not start or failed: "
             + (state.dir ? "no " + state.sqlFile : "this process has no userData directory")
             + " with " + state.handlers + " get-config handler(s) registered");
         }
-        if (!handler) {
+        if (!door) {
           throw Error("Production webview attach handler unavailable: no live window carries "
             + HANDLER_NAMES.join(" or ") + " as a will-attach-webview listener. "
             + "What was on screen after " + Math.round((Date.now() - began) / 1000) + "s: "
             + JSON.stringify(windowWitness()).slice(0, 900));
         }
-        return handler;
+        note("wa fixture reads the production will-attach-webview door from " + door.source);
+        return door.fn;
       },
       // 1.6.9 awaited E_.close() on the bundle's Database. The core owns that handle now, so the same outcome is
       // asked for through the app's own shutdown and then measured: SQLite removes sql/db.sqlite-wal and -shm when

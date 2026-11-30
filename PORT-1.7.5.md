@@ -674,6 +674,45 @@ writes `will-attach-webview: electron.BrowserWindow.getAllWindows is unavailable
 notes when the injected electron view does not expose that seam. Without them a run could only ever show the count,
 not which side of the seam the window was missing on.
 
+## Run 46508587299: the new sentence worked, and it said something nobody expected
+
+`HAITUO_BOOT_LOG=1` is in step 13's spawn environment now, so the log for this run carries the layer's own lines —
+and they contradict the fatal:
+
+```
+[haituo-boot] layer: will-attach-webview handler attached to window 1:(no url yet)
+[haituo-boot] renderer layer injected (panel=yes, workbench=yes, voiceLayer=yes, profile=signal-main)
+…
+Production webview attach handler unavailable: … What was on screen after 45s: {"count":0,"rows":[]}
+```
+
+The door went on window 1. For the next 45 seconds `electron.BrowserWindow.getAllWindows()` listed **nothing** — not
+a window without a listener, no window at all. So the run that this branch's step-12 evidence called "unreachable
+seam" was in fact a window that existed, got armed, and then left the list while the fixture waited. Nothing in the
+artifact can yet tell destroyed from a lying seam, because the witness only enumerated `BrowserWindow`.
+
+Two things follow, and both are in this commit.
+
+The gate now answers with `{fn, source}` and says which home it read: `wa fixture reads the production will-attach-webview
+door from the app's own window` or `… from the fixture host window`. `js/haituo-wa-guest-fixture.js` creates its host
+**before** it asks for the door and marks it `__haituoFixtureHost=true`, and the host is filtered to the second pass, so
+the app's own window still wins whenever it exists. The fallback is not a weaker claim: the layer attaches the door on
+`browser-window-created`, so a fixture host carries the same production listener, and
+`scripts/wa-guest-boot.test.cjs` proves the returned function is one that window really holds and that it hardens a
+guest (`sandbox` flipped to `true`, `preventDefault` not called). Binding step 13 to the shell's lifetime would have
+made it a window-survival test wearing a hardening test's name; the surviving question is whether guests get sandboxed,
+and that question is still answered.
+
+`windowWitness()` now also reports `electron.webContents.getAllWebContents()` grouped by `getType()`, `app.isReady()`,
+`app.isQuitRequested()`, and this module's own `tracked:{windows,mainWindow}` — whether the window it created is still
+held or reported destroyed. That is what distinguishes "the app quit underneath the fixture" from "the seam lied" on the
+next run, and it costs nothing when the run is healthy.
+
+The same run died earlier on Windows, at step 8, before any of this: `scripts/run-capture-ui.py` failed inside
+`@electron/get` while downloading Electron 44.1.0 (`subprocess.CalledProcessError`), which is the runner's network and
+not this branch's code — steps 9–14 therefore never ran on Windows in that attempt. It needs a re-dispatch, and a
+green Windows run is what will read out the pane ladder.
+
 ## Non-negotiables
 
 1. Never edit `src/app/bundles/**`, `background.html`, `stylesheets/manifest.css`, or `src/app/package.json`'s

@@ -382,6 +382,90 @@ test('a window that carries some other listener is named in the failure, not smo
   }
 });
 
+/* Run 46508587299, macOS step 13: the layer's own log armed a window (`will-attach-webview handler attached to
+ * window 1:(no url yet)`) and the gate still reported `{"count":0,"rows":[]}` for 45 s — the shell was gone from
+ * getAllWindows() by the time the fixture asked. Two things came out of that. The gate now says which window it read
+ * the door off, and it accepts the fixture's own host as the fallback, because js/haituo-child-routes.js attaches
+ * the door to every window Electron creates: a fixture host carries the same production listener, so reading it
+ * still proves the hardening is live without turning step 13 into a window-survival test.
+ */
+test('a fixture host is accepted as the door’s home when no app window survives, and says so',async()=>{
+  const dir=makeUserData();
+  const {electron,ipcMain}=makeElectron(dir);
+  const quietBoot=quiet();
+  let booted=null;
+  try{
+    enableFixture(dir);
+    process.env.HAITUO_BOOT_LOG='1';
+    booted=loadBootWith(electron);
+    await settle();
+    startTheCore(dir,ipcMain);
+    // The only window on screen is the fixture's disposable host. It is made after the layer installed, so the
+    // production hook itself put a door on it — which is the whole argument for accepting the fallback.
+    const host=new electron.BrowserWindow({webPreferences:{}});
+    host.__haituoFixtureHost=true;
+    const found=await booted.captured[0].waitForAppReady();
+    assert.ok(host.webContents.listeners('will-attach-webview').includes(found),
+      'the fallback must be a listener this window actually holds: '+JSON.stringify(host.webContents.listeners('will-attach-webview').map(fn=>fn.name)));
+    const said=quietBoot.lines.map(String).filter(line=>/will-attach-webview door from/u.test(line));
+    assert.equal(said.length,1,'the boot log says once where the door came from: '+JSON.stringify(said));
+    assert.match(said[0],/from the fixture host window/u,'and it names the fallback instead of implying the shell: '+said[0]);
+    // A door read off the fallback still hardens a guest exactly like the app's own window does.
+    const event={sender:host.webContents,prevented:false,preventDefault(){event.prevented=true}};
+    const prefs={nodeIntegration:true,contextIsolation:false,sandbox:false};
+    await found(event,prefs,{src:'https://web.whatsapp.com/haituo-startup-fixture?slot=1',partition:'persist:caisheng-whatsapp-startup-fixture-boot-1'});
+    assert.equal(event.prevented,false,'the fallback door accepts the fixture guest');
+    assert.equal(prefs.sandbox,true,'and sandboxed it, so the fallback proves the product guarantee and not just a window lifetime');
+  }finally{
+    booted&&booted.restore();quietBoot.restore();disableFixture();delete process.env.HAITUO_BOOT_LOG;fs.rmSync(dir,{recursive:true,force:true});
+  }
+});
+
+test('the app’s own window is read before the fixture host even when the host is on screen first',async()=>{
+  const dir=makeUserData();
+  const {electron,ipcMain}=makeElectron(dir);
+  const quietBoot=quiet();
+  let booted=null;
+  try{
+    enableFixture(dir);
+    process.env.HAITUO_BOOT_LOG='1';
+    /* Both windows are made before boot loads, so the layer's window hook never sees them and each door below is
+     * the only one its window holds. The fixture host is listed first: if the scan answered by array order it would
+     * hand back the host's listener, and the claim that the app's own window is the stronger witness would be a
+     * comment rather than a behaviour.
+     */
+    const host=new electron.BrowserWindow({webPreferences:{}});
+    host.__haituoFixtureHost=true;
+    host.__haituoAttachWebview=true;
+    host.webContents.on('will-attach-webview',function attachWebview(){return 'the fixture host door'});
+    const shell=new electron.BrowserWindow({webPreferences:{}});
+    shell.__haituoAttachWebview=true;
+    const production=function attachWebview(){return 'the app window door'};
+    shell.webContents.on('will-attach-webview',production);
+    booted=loadBootWith(electron);
+    await settle();
+    startTheCore(dir,ipcMain);
+    const found=await booted.captured[0].waitForAppReady();
+    assert.equal(found,production,'the app window is the stronger witness and must be the one used');
+    const said=quietBoot.lines.map(String).filter(line=>/will-attach-webview door from/u.test(line));
+    assert.match(said[0]||'',/from the app's own window/u,'and the log says which window it read: '+JSON.stringify(said));
+  }finally{
+    booted&&booted.restore();quietBoot.restore();disableFixture();delete process.env.HAITUO_BOOT_LOG;fs.rmSync(dir,{recursive:true,force:true});
+  }
+});
+
+test('the fixture builds its host window before it asks for the door, and marks it as its own',()=>{
+  // js/haituo-boot.js can only fall back to the fixture host if the host exists when the gate scans, so the order
+  // inside the shipped fixture is a product fact, not a detail. This reads the bytes that are packaged.
+  const fixture=fs.readFileSync(js('haituo-wa-guest-fixture.js'),'utf8');
+  const made=fixture.indexOf('host=new BrowserWindow(');
+  const marked=fixture.indexOf('host.__haituoFixtureHost=true;');
+  const asked=fixture.indexOf('await waitForAppReady()');
+  assert.ok(made>0&&marked>0&&asked>0,`the fixture must still build a host (${made}), mark it (${marked}) and gate on the door (${asked})`);
+  assert.ok(marked<asked,'the host has to be marked before the gate scans, or the fallback can never be recognised');
+  assert.ok(made<asked,'and made before it, or there is no window to read the production door off when the shell is gone');
+});
+
 test('a build with no WhatsApp domain reports the missing door and exits non-zero instead of passing',async()=>{
   const dir=makeUserData();
   const report=path.join(dir,'wa-guest-startup.json');

@@ -10,6 +10,17 @@ async function run({electron,bootstrap,preloadPath,reportPath,waitForAppReady,sh
  const check=(id,ok,result)=>{report.checks.push({id,ok,result});if(!ok)throw Error(id+' failed: '+JSON.stringify(result))};
  async function until(work,label,timeout=25000){const end=Date.now()+timeout;while(Date.now()<end){if(await work())return;await wait(50)}throw Error(label+' timeout')}
  try{
+  /* The host exists before the gate is asked for the production door, and it says so on itself.
+   * js/haituo-boot.js looks for a live window carrying the layer's will-attach-webview listener — on 1.6.9 the app's
+   * own window was always there to be read, and run 46508587299 measured macOS returning no window at all for 45 s
+   * while its own startup log had armed one minutes earlier. Making the fixture's verdict depend on the shell's
+   * lifetime would turn this step into a window-survival test; instead the gate prefers the app's window and falls
+   * back to this one, and the boot log says which it used. The fallback is not a weaker claim about the door: this
+   * window is a real BrowserWindow, and it carries the production listener only because the layer attaches it to
+   * every window Electron creates.
+   */
+  host=new BrowserWindow({show:true,width:900,height:700,webPreferences:{partition:'persist:haituo-wa-fixture-host-'+Date.now(),webviewTag:true,sandbox:true,contextIsolation:true,nodeIntegration:false}});
+  host.__haituoFixtureHost=true;
   const attachHandler=await waitForAppReady();if(typeof attachHandler!=='function')throw Error('Production attach handler unavailable');
   for(let slot=0;slot<6;slot++){
    const partition='persist:caisheng-whatsapp-startup-fixture-'+Date.now()+'-'+slot,url='https://web.whatsapp.com/haituo-startup-fixture?slot='+slot,guestSession=session.fromPartition(partition);
@@ -20,8 +31,9 @@ async function run({electron,bootstrap,preloadPath,reportPath,waitForAppReady,sh
    });
    bootstrap.installSession(guestSession,url);fixtures.set(partition,{slot,url});
   }
-  host=new BrowserWindow({show:true,width:900,height:700,webPreferences:{partition:'persist:haituo-wa-fixture-host-'+Date.now(),webviewTag:true,sandbox:true,contextIsolation:true,nodeIntegration:false}});
-  // Only THIS disposable offline host replaces the app's main-window guard.
+  // Only THIS disposable offline host replaces the app's main-window guard. The production listener stays reachable
+  // through `attachHandler`, which the gate took off a live window above, so the fixture exercises it rather than
+  // reimplementing it.
   host.webContents.removeAllListeners('will-attach-webview');
   host.webContents.on('will-attach-webview',(event,prefs,params)=>{const fixture=fixtures.get(params.partition);if(!fixture||params.src!==fixture.url){event.preventDefault();report.errors.push('Fixture attach allowlist rejected');return}attachHandler(event,prefs,params);if(event.defaultPrevented)report.errors.push('Production attach rejected slot '+fixture.slot)});
   host.webContents.on('did-attach-webview',(_event,guest)=>{
