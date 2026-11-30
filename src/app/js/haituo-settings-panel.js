@@ -1204,7 +1204,13 @@ function panelScript() {
     state.status = el('span', { id: 'status', class: 'psStatus' });
     state.scroll = el('div', { class: 'psScroll' });
     state.footer = el('div', { class: 'psFooter' });
-    state.root = el('div', { id: PANEL_ID, role: 'dialog', 'aria-label': '海拓设置' }, [
+    // The class is 1.6.9's name for the inline settings column, and scripts/native-attachments-check.cjs reads
+    // .CaishengPlatformShell__settings as "the settings surface exists". Under the injection layer this node IS
+    // that surface — haituo-workbench.js opens it from the rail's gear — so it carries the class as well as the
+    // id. Placement stays the id's business: haituo-layout.css overrides the class rule's right-edge anchoring
+    // so the panel sits under the rail on the left, where it remains reachable on a window wider than the
+    // display (fix204).
+    state.root = el('div', { id: PANEL_ID, class: 'CaishengPlatformShell__settings', role: 'dialog', 'aria-label': '海拓设置' }, [
       el('div', { class: 'psTitle' }, [el('span', { text: '海拓设置' }), el('button', { type: 'button', 'aria-label': '关闭', onClick: function () { api.close(); }, text: '×' })]),
       state.scroll,
       state.footer

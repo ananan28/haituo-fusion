@@ -133,6 +133,34 @@ function senderContents(eventOrRequest) {
   } catch {}
   return eventOrRequest?.sender || null;
 }
+/* A bridge call has no sender, and two routes refuse to run without one: caisheng:clear-workspace-data and
+ * caisheng:reload-web-contents both open with an origin guard, so under the injection layer 清除缓存 and the
+ * guest ↻ button failed for every click on the rail — the page simply had no origin to name.
+ *
+ * js/haituo-bridge.js signs each window it injects with a random token that only that window ever receives, so
+ * the shell sends the signature back and this resolves it to the live, still-injected webContents whose URL the
+ * guards then read the same way they read an IPC sender's. The caller does not get to choose which window it is
+ * claiming to be: a page we never injected (a WhatsApp guest) has no token, and an unguessable one is refused.
+ */
+function bridgeOwner(payload) {
+  const token = payload && typeof payload == "object" ? payload.haituoToken : undefined;
+  if (!token) return null;
+  try {
+    return require("./haituo-bridge.js").ownerOf(token);
+  } catch {
+    return null;
+  }
+}
+function originOf(eventOrRequest, payload) {
+  const direct = senderUrl(eventOrRequest);
+  if (direct) return direct;
+  const owner = bridgeOwner(payload);
+  try {
+    return owner && !owner.isDestroyed() ? String(owner.getURL() || "") : "";
+  } catch {
+    return "";
+  }
+}
 // Every body below takes (event, ...args). A bridge route is called as fn(payload, request), so the request is
 // handed in as the trailing argument and the payload fills the first one — one function, two entry points.
 function asEvent(eventOrRequest, payload) {
@@ -455,8 +483,11 @@ function install(ctx) {
     return { ok: true };
   }
 
-  async function reloadWebContents(event, contentsId) {
-    guardOrigin(frameUrl(event));
+  async function reloadWebContents(event, body) {
+    // 1.6.9's shell passed a bare contents id over IPC; the rail passes {contentsId, haituoToken} because a
+    // bridge call needs the signature to have an origin at all. Both shapes stay accepted.
+    const contentsId = typeof body == "object" && body ? body.contentsId : body;
+    guardOrigin(originOf(event, body));
     const contents = webContentsApi.fromId(Number(contentsId));
     if (!contents || contents.isDestroyed() || contents.getType() !== "webview") throw Error(`网页账号不存在或尚未加载`);
     contents.reload();
@@ -526,9 +557,28 @@ function install(ctx) {
   }
 
   // 30827: Signal's own badge count is also the shell's unread push for the main account.
+  function drivePage(contents, script) {
+    // Only a window this process injected is worth scripting into: a guest has no window.Haituo, and executing
+    // into it would answer with a ReferenceError instead of the feature.
+    try {
+      if (!contents || contents.isDestroyed() || !contents.__haituoInjected) return false;
+      contents.executeJavaScript(script, true).catch(() => {});
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   function pushUnreadCount(count, id) {
     const win = mainWindow();
-    win && !win.isDestroyed() && win.webContents.send("caisheng:unread-count", { id, count });
+    if (!win || win.isDestroyed()) return;
+    const value = Math.max(0, Math.floor(Number(count) || 0));
+    // The splice-era shell listened on ipcRenderer, so that channel still carries the payload. The injected rail
+    // has no ipcRenderer at all, so the same number also travels as a call into window.Haituo.workbench.unread.
+    // Dropping either half silences a badge for one of the two builds.
+    win.webContents.send("caisheng:unread-count", { id, count: value });
+    drivePage(win.webContents, "window.Haituo&&window.Haituo.workbench&&window.Haituo.workbench.unread("
+      + JSON.stringify({ id, count: value, stableZero: true }) + ")");
   }
 
   // 30827: Signal's own badge channel is also the shell's unread push. The splice ran it in whichever process
@@ -541,8 +591,11 @@ function install(ctx) {
   }
 
   /* ------------------------------------------------------------- 29910 caisheng:clear-workspace-data */
-  async function clearWorkspaceData(event, partition) {
-    guardClearOrigin(senderUrl(event));
+  async function clearWorkspaceData(event, body) {
+    // Same two shapes as reload-web-contents: a bare partition string from Signal's own IPC, or the rail's
+    // {partition, haituoToken} over the bridge.
+    const partition = typeof body == "object" && body ? body.partition : body;
+    guardClearOrigin(originOf(event, body));
     if (typeof partition != "string" || !WORKSPACE_PARTITION.test(partition)) throw Error(`Invalid Caisheng workspace partition`);
     const target = session.fromPartition(partition);
     applyWorkspacePermissions(target);
@@ -973,6 +1026,9 @@ function install(ctx) {
     }
     // A child profile asks us to reload its own shell; the shell then re-asks per account, as in 1.6.9.
     win && !win.isDestroyed() && win.webContents.send("caisheng:refresh-current");
+    // ...and the injected rail is asked directly, because it cannot hear the channel above.
+    win && !win.isDestroyed() && drivePage(win.webContents,
+      "window.Haituo&&window.Haituo.workbench&&window.Haituo.workbench.refresh()");
     return { ok: true };
   }
   register("handle", "caisheng:refresh-current", "caisheng.refresh-current", refreshCurrent);

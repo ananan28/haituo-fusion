@@ -78,3 +78,23 @@
 .haituo-signal-translation{margin:4px 0 8px 28px;padding:6px 10px;border-left:3px solid var(--haituo-accent,#2c6bed);
  border-radius:0 6px 6px 0;background:var(--haituo-surface,rgba(44,107,237,.07));color:var(--haituo-fg,#202020);
  font-size:14px;line-height:1.5;white-space:pre-wrap;word-break:break-word;user-select:text;-webkit-user-select:text}
+
+/* The inline settings column under the injection layer (1.7.5)
+ * haituo-workbench.js opens haituo-settings-panel.js's node from the rail's gear, and that node now carries
+ * .CaishengPlatformShell__settings as well as #haituo-settings-panel — the class is the name
+ * scripts/native-attachments-check.cjs selects on, the id is what the panel's own sheet styles.
+ *
+ * The class rule above places the column at right:0, which is where 1.6.9 put it, and it is unreachable on his
+ * machine: the app window can be wider than the display, so the right edge is off screen (fix204). This rule
+ * outranks it on specificity (id + class) and keeps the panel on the left; the vertical position comes from the
+ * rail's measured height, which only the script knows, and arrives as an important inline declaration.
+ *
+ * Both halves of the reservation use one number: the account slot gives up 400 px on the left here, and
+ * sync-signal-profile is told x+400 / width-400, so a child account never sits under the panel either.
+ */
+#haituo-settings-panel.CaishengPlatformShell__settings{left:12px!important;right:auto!important;width:min(388px,calc(100vw - 24px))!important;max-height:calc(100vh - 112px)!important}
+.CaishengPlatformShell[data-haituo-settings-open="true"]>.CaishengPlatformShell__content>.CaishengPlatformShell__signal,
+.CaishengPlatformShell[data-haituo-settings-open="true"]>.CaishengPlatformShell__content>.CaishengPlatformShell__webview,
+.CaishengPlatformShell[data-haituo-settings-open="true"]>.CaishengPlatformShell__content>.HaituoHomePage{left:400px!important}
+/* A guest's own badge writer is direct DOM; nothing here may clip the rail's counters. */
+.CaishengPlatformShell__tabs button .CaishengPlatformShell__unread,.HaituoPlatformFilters__badge{pointer-events:none}

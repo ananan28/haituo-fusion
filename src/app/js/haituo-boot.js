@@ -117,6 +117,19 @@ function inject(contents) {
   }
   try {
     let source = require("./haituo-renderer.js").source(profile);
+    // Which window this page is. A bridge call arrives with no IpcRendererEvent, so the two routes that guard an
+    // origin (clear-workspace-data, reload-web-contents) can only be reached if the page names itself and the
+    // main process recognises the signature. The token is minted per injection and handed to exactly one window.
+    let identity = "";
+    try {
+      const token = bridge.issueToken(contents);
+      contents.once("destroyed", () => bridge.forgetToken(contents.id));
+      identity = ';window.Haituo&&(window.Haituo.token=' + JSON.stringify(token) + ",window.Haituo.contentsId="
+        + JSON.stringify(contents.id) + ");";
+    } catch (error) {
+      note("bridge identity unavailable: " + error.message);
+    }
+    if (identity) source += identity;
     // The settings panel ships in the same payload as the translation layer. The renderer string cannot build it
     // itself: js/haituo-settings-panel.js lives in the main process and its generator needs ctx, while the
     // injected world has no require() — the earlier "the panel appends itself" block was dead code that threw on
@@ -131,8 +144,19 @@ function inject(contents) {
       }
     })();
     if (panelSource) source += panelSource;
+    // The account rail goes last, because it reads window.Haituo.policy (renderer) and window.Haituo.settings
+    // (panel) to wire the ⚙ button and absorb config pushes. Same reason as the panel: its generator needs ctx.
+    const shellSource = (() => {
+      try {
+        return ctx.haituoWorkbench && ctx.haituoWorkbench.source ? ctx.haituoWorkbench.source() : "";
+      } catch {
+        return "";
+      }
+    })();
+    if (shellSource) source += shellSource;
     contents.executeJavaScript(source, true).then(() => {
-      note(panelSource ? "renderer layer injected (with settings panel)" : "renderer layer injected (no settings panel)");
+      note("renderer layer injected (panel=" + (panelSource ? "yes" : "no")
+        + ", workbench=" + (shellSource ? "yes" : "no") + ", profile=" + profile + ")");
       // A window that appears between two saves still needs the switches it was configured with.
       pushConfig(contents, settings.snapshot());
     }).catch(error => {
@@ -147,6 +171,22 @@ const NativeWindow = electron.BrowserWindow;
 
 class HaituoWindow extends NativeWindow {
   constructor(options) {
+    // WhatsApp and Telegram accounts live in <webview> guests, which is 1.6.9's own hosting model, and a guest
+    // tag only upgrades itself in a window that asked for webviewTag. Signal creates its window with the flag
+    // off, so the main profile's windows say so here; a child account window is bare Signal and keeps whatever
+    // the bundle asked for. Without this, js/haituo-child-routes.js's will-attach-webview handler never fires
+    // and adding an account produces an empty rectangle instead of a login page.
+    if (profile === "signal-main" && options && typeof options === "object") {
+      try {
+        const prefs = options.webPreferences && typeof options.webPreferences === "object" ? options.webPreferences : {};
+        prefs.webviewTag = true;
+        // Nothing else is touched: nodeIntegration and contextIsolation stay exactly as Signal asked, and
+        // js/haituo-child-routes.js re-asserts sandbox per guest at will-attach-webview.
+        options.webPreferences = prefs;
+      } catch (error) {
+        note("webviewTag override failed: " + error.message);
+      }
+    }
     super(options);
     windows.push(this);
     if (!mainWindow) mainWindow = this;
@@ -245,9 +285,14 @@ const REQUIRED_FEATURES = [
   "haituo-screenshot-routes",
   "haituo-web-routes",
   "haituo-child-routes",
-  // Last, so it can take over the get/set-translation-config channels the translate domain opens and publish
-  // ctx.haituoSettingsPanel before the web domain's window asks for a body.
+  // Last but one, so it can take over the get/set-translation-config channels the translate domain opens and
+  // publish ctx.haituoSettingsPanel before the web domain's window asks for a body.
   "haituo-settings-panel",
+  // Last, because the rail wires itself onto both layers above it: window.Haituo.policy for config pushes and
+  // window.Haituo.settings for the ⚙ button. It registers no route of its own, so its only install cost is the
+  // generator inject() concatenates, and its absence would leave the shell DOM missing — which is precisely
+  // what scripts/native-attachments-check.cjs refuses to accept as an installed app.
+  "haituo-workbench",
 ];
 const pendingFeatures = [];
 // The features get ctx itself, not a copy: haituo-settings-panel publishes ctx.haituoSettingsPanel, the web

@@ -12,7 +12,7 @@ const test=require('node:test'),assert=require('node:assert/strict'),fs=require(
 const root=path.join(__dirname,'..');
 const js=name=>path.join(root,'src','app','js',name);
 const bridge=require('../src/app/js/haituo-bridge.js');
-const FEATURES=['haituo-translate-routes','haituo-voice-routes','haituo-screenshot-routes','haituo-web-routes','haituo-child-routes','haituo-settings-panel'];
+const FEATURES=['haituo-translate-routes','haituo-voice-routes','haituo-screenshot-routes','haituo-web-routes','haituo-child-routes','haituo-settings-panel','haituo-workbench'];
 
 test('a route is reachable from the page short form, the 1.6.9 channel and the dotted form',()=>{
   const hit=()=>({ok:true});
@@ -175,6 +175,16 @@ test('a page that appears after boot is injected with the settings panel in the 
   assert.match(payload,/window\.Haituo\s*=\s*haituo/u,'the translation layer is in the payload');
   assert.match(payload,/window\.Haituo\.settings\s*=\s*api/u,'and the settings panel travels with it, not as a second injection the page cannot make for itself');
   assert.ok(!payload.includes('require("./haituo-settings-panel') ,'the injected world has no require(): the panel must be resolved in the main process');
+  // The account rail is the third part of the same payload. Its generator needs ctx too, so it is concatenated
+  // here rather than from inside the renderer string — and it has to land last, because it reads the policy the
+  // renderer installs and the settings seam the panel installs.
+  assert.match(payload,/window\.Haituo\.workbench\s*=/u,'the 1.6.9 account workbench is missing from the payload');
+  // CaishengPlatformShell is not a usable marker: the panel's own source names the class it hangs on, so an
+  // indexOf there proves nothing about order.
+  const panelAt=payload.search(/window\.Haituo\.settings\s*=\s*api/u),shellAt=payload.search(/window\.Haituo\.workbench\s*=/u);
+  assert.ok(panelAt>=0&&shellAt>panelAt,'the rail is concatenated after the panel, so its gear button has a panel to open');
+  assert.match(payload,/window\.Haituo&&\(window\.Haituo\.token=/u,'the page is never told which window it is, so every origin-guarded bridge route would refuse it');
+  assert.ok(!payload.includes('require("./haituo-workbench'),'the rail must be resolved in the main process like the other two');
   assert.ok(window,'the wrapped BrowserWindow still constructs');
 });
 
@@ -210,8 +220,11 @@ test('boot survives Signal\'s own scheme registration and wraps every window it 
   assert.ok(last.includes('asset')&&last.includes('attachment'),'the merge must not lose Signal\'s schemes either');
   assert.notEqual(electron.BrowserWindow,NativeWindow,'BrowserWindow must be wrapped, not handed through');
   assert.ok(Object.prototype.isPrototypeOf.call(NativeWindow,electron.BrowserWindow),'and the wrapper must still be a real BrowserWindow');
-  const window=new electron.BrowserWindow({webPreferences:{}});
-  assert.deepEqual(window.options,{webPreferences:{}},'the options must reach the native constructor');
+  const window=new electron.BrowserWindow({width:1200,webPreferences:{nodeIntegration:false}});
+  assert.equal(window.options.width,1200,'Signal\'s own window options must reach the native constructor untouched');
+  assert.equal(window.options.webPreferences.nodeIntegration,false,'including the security ones it sets itself');
+  assert.equal(window.options.webPreferences.webviewTag,true,
+    'and the one thing boot adds is the tag haituo-workbench.js paints a guest with: without it every WhatsApp tab is an empty rectangle');
   assert.ok(channels.size>=20,'boot must wire the feature channels before the bundle runs: '+channels.size);
 });
 

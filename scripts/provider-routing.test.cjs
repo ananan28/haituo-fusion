@@ -88,7 +88,15 @@ test('credential and cleanup IPC reject webview frames', () => {
   // The splice put the guard inline in each handler; the port put it behind guardLoginOrigin/guardClearOrigin,
   // both fed by senderUrl(), which resolves event.senderFrame.url first — the same precedence the splice used.
   assert.match(source, /async function login\(_event, incoming\) \{\s*guardLoginOrigin\(senderUrl\(_event\)\);/u);
-  assert.match(source, /async function clearWorkspaceData\(event, partition\) \{\s*guardClearOrigin\(senderUrl\(event\)\);/u);
+  // haituo-workbench.js reaches this route through the bridge, where the request carries no senderFrame, so the
+  // clear route reads an injected-token origin as well. What must not change is the order: the guard before any
+  // partition is opened, whatever the payload shape.
+  const clearAt = source.indexOf('async function clearWorkspaceData(event, body)');
+  assert.ok(clearAt >= 0, 'clearWorkspaceData must keep its two-shape signature (string from ipc, object from the bridge)');
+  const clearBody = source.slice(clearAt, clearAt + 1400);
+  assert.ok(clearBody.indexOf('guardClearOrigin(originOf(event, body));') >= 0, 'the clear route keeps its origin guard');
+  assert.ok(clearBody.indexOf('guardClearOrigin(originOf(event, body));') < clearBody.indexOf('session.fromPartition(partition)'),
+    'and runs it before any partition is touched');
   assert.match(source, /if \(eventOrRequest\.senderFrame\) return String\(eventOrRequest\.senderFrame\.url \|\| ""\)/u);
   assert.match(source, /return String\(eventOrRequest\.sender\?\.getURL\?\.\(\) \|\| ""\)/u);
 });

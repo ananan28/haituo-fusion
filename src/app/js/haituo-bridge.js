@@ -10,8 +10,54 @@ addRoute(name, fn) is the extension point. Every Haituo feature that used to be 
 bundles/main.js becomes a route here plus a call from js/haituo-renderer.js, and registers itself from its own
 module instead of from the publisher's file.
 */
+const crypto = require("crypto");
+
 const routes = new Map();
 const BRIDGE_SCHEME = "haituo-bridge";
+
+/*
+ * Which webContents asked. A route called over IPC gets that from event.sender for free; a route called from the
+ * injected page gets nothing, because protocol.handle hands us a Request whose URL is the route name. That gap
+ * used to make two of them unreachable: caisheng:clear-workspace-data and caisheng:reload-web-contents both
+ * start by guarding the sender's origin, and with no sender they rejected the shell's own clicks — 清除缓存 and
+ * the guest refresh did nothing at all.
+ *
+ * So inject() signs each window it touches with a random token that only that window ever sees, and a page-side
+ * call that needs origin proof carries it back. ownerOf() resolves it to the live webContents and re-checks
+ * __haituoInjected, which is the part that makes this proof rather than a convention: a WhatsApp guest is never
+ * injected, so it cannot obtain a token, and guessing one is a 128-bit miss. It is not a capability system — a
+ * page that legitimately holds a token can act as its own window and no other.
+ */
+const tokens = new Map();
+let webContentsApi = null;
+
+function issueToken(contents) {
+  const token = crypto.randomBytes(16).toString("hex");
+  tokens.set(token, contents.id);
+  return token;
+}
+
+function ownerOf(token) {
+  const id = tokens.get(String(token || ""));
+  if (!id || !webContentsApi) return null;
+  let contents = null;
+  try {
+    contents = webContentsApi.fromId(id);
+  } catch {
+    return null;
+  }
+  if (!contents || contents.isDestroyed() || !contents.__haituoInjected) {
+    tokens.delete(String(token));
+    return null;
+  }
+  return contents;
+}
+
+// Token maps are keyed by contents id, so a window that closes must take its entry with it or a long-lived
+// session accumulates one dead id per reload.
+function forgetToken(contentsId) {
+  for (const [token, id] of tokens) if (id === contentsId) tokens.delete(token);
+}
 
 function addRoute(name, fn) {
   if (typeof fn !== "function") throw new Error("route " + name + " needs a function");
@@ -39,6 +85,7 @@ function resolve(name) {
 function register(electron, ctx) {
   const report = [];
   const { ipcMain, protocol, app } = electron;
+  webContentsApi = electron.webContents || null;
 
   const call = async (name, payload, event) => {
     const route = resolve(name);
@@ -115,4 +162,4 @@ function register(electron, ctx) {
   return report;
 }
 
-module.exports = { register, addRoute, resolve, routes, BRIDGE_SCHEME };
+module.exports = { register, addRoute, resolve, routes, issueToken, ownerOf, forgetToken, BRIDGE_SCHEME };
