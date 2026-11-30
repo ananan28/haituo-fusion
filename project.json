@@ -1,8 +1,8 @@
 {
   "name": "Haituo portable development project",
   "versions": {
-    "windows": "1.6.9",
-    "macos": "1.6.9"
+    "windows": "1.7.4",
+    "macos": "1.7.4"
   },
   "signalProtocolVersion": "8.29.0-alpha.1",
   "tools": {
@@ -22,5 +22,10 @@
       "@signalapp/sqlcipher",
       "@indutny/mac-screen-share"
     ]
+  },
+  "libsignal": {
+    "version": "0.101.2",
+    "tarball": "https://registry.npmjs.org/@signalapp/libsignal-client/-/libsignal-client-0.101.2.tgz",
+    "integrity": "sha512-DZ6HnuMD6R3E4nQpa7ly7kDxRL0z9QcVR9l1m25ofUwrICYug0KPRM8ucRNar8b65nrhxNJAk9OeF20SwYVvGg=="
   }
 }

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Build from editable src/app only; never restore an old repository or archive."""
-import argparse, hashlib, io, json, os, pathlib, platform, plistlib, shutil, subprocess, sys, tarfile, urllib.request, urllib.error, time
+import argparse, base64, hashlib, io, json, os, pathlib, platform, plistlib, shutil, subprocess, sys, tarfile, urllib.request, urllib.error, time
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 os.chdir(ROOT)
 CFG = json.loads((ROOT/'project.json').read_text(encoding='utf-8'))
@@ -63,9 +63,18 @@ def prepare(target):
     for name in native:
         dest = mods/name
         version = json.loads((dest/'package.json').read_text(encoding='utf-8'))['version']
-        meta = json.loads(fetch('https://registry.npmjs.org/'+name.replace('/', '%2f')+'/'+version))
-        data = fetch(meta['dist']['tarball'])
-        assert hashlib.sha1(data).hexdigest() == meta['dist']['shasum'], name
+        if name == '@signalapp/libsignal-client':
+            pin = CFG['libsignal']
+            app_version = json.loads((app/'package.json').read_text(encoding='utf-8'))['dependencies'][name]
+            if version != pin['version'] or app_version != version:
+                raise ValueError('Conflicting Signal library versions in the source')
+            data = fetch(pin['tarball'])
+            if 'sha512-' + base64.b64encode(hashlib.sha512(data).digest()).decode() != pin['integrity']:
+                raise ValueError('Signal dependency checksum mismatch')
+        else:
+            meta = json.loads(fetch('https://registry.npmjs.org/'+name.replace('/', '%2f')+'/'+version))
+            data = fetch(meta['dist']['tarball'])
+            assert hashlib.sha1(data).hexdigest() == meta['dist']['shasum'], name
         install_archive(data, dest, 'package/')
     dest = mods/'@signalapp/ringrtc'
     pkg = json.loads((dest/'package.json').read_text(encoding='utf-8'))

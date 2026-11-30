@@ -1,0 +1,79 @@
+name: Haituo 1.7.4 Signal protocol upgrade from 1.6.9 - diagnostic only
+on:
+  push:
+    branches: ['update/1.6.9-signal-protocol']
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  PYTHONUTF8: 1
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: macos
+            node: '22.23.2'
+          - os: windows-2022
+            target: windows
+            node: '22.23.2'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.10'
+      - name: Target OS regression
+        run: node --test scripts/*.test.cjs
+      - name: Compile native macOS capture helper before packaging
+        if: matrix.target == 'macos'
+        shell: bash
+        run: |
+          swiftc -parse-as-library -O -target arm64-apple-macos13.0 src/app/native/haituo-screen-capture.swift -o "$RUNNER_TEMP/haituo-screen-capture"
+          "$RUNNER_TEMP/haituo-screen-capture" --probe
+      - name: Build diagnostic candidate
+        run: python scripts/build.py --target ${{ matrix.target }}
+      - name: Open encrypted session and exchange text using packaged libsignal
+        run: python scripts/check-packaged-signal.py
+      - name: Package the exact source alongside the verified native binary
+        run: python scripts/package-source.py --target ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Haituo-1.7.4-candidate-${{ matrix.target }}-${{ github.sha }}
+          if-no-files-found: error
+          path: |
+            windows/out/*Setup.exe
+            macos/out/*.dmg
+            source-packages/*.zip
+      - name: Native screenshot UI, clipboard and Mac capture regression
+        timeout-minutes: 6
+        run: python scripts/run-capture-ui.py
+      - name: Native SQLCipher reopen and content-cache account isolation
+        run: node scripts/local-chat-native-check.cjs
+      - name: Frozen Signal profile/startup regression
+        timeout-minutes: 4
+        run: node scripts/inprocess-native-check.cjs
+      - name: Five simultaneous Signal accounts and rapid switching
+        if: matrix.target == 'macos'
+        timeout-minutes: 12
+        run: node scripts/macos-multi-signal-check.cjs
+      - name: Five simultaneous Windows Signal accounts and rapid switching
+        if: matrix.target == 'windows'
+        timeout-minutes: 12
+        run: node scripts/windows-multi-signal-check.cjs
+      - name: Native sandboxed WhatsApp webview startup regression
+        timeout-minutes: 3
+        run: node scripts/wa-guest-native-check.cjs
+      - name: Native settings and offline restart regression
+        run: node scripts/native-attachments-check.cjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Haituo-1.7.4-verification-${{ matrix.target }}
+          path: audit-results/
