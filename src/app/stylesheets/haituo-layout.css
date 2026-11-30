@@ -79,6 +79,22 @@
  border-radius:0 6px 6px 0;background:var(--haituo-surface,rgba(44,107,237,.07));color:var(--haituo-fg,#202020);
  font-size:14px;line-height:1.5;white-space:pre-wrap;word-break:break-word;user-select:text;-webkit-user-select:text}
 
+/* 逐条消息 controls (1.6.9's CaishengMessageTranslation, rebuilt as DOM by js/haituo-renderer.js).
+ * The strip sits in the same reading column as the translation line — directly under it, left-aligned, never
+ * pinned to the right or bottom edge of the window — because the whole point of the entry point is that he can
+ * see it and hit it on his own screen. min-height 30px keeps it clickable; the buttons wrap instead of running
+ * off the bubble when the conversation is narrow.
+ */
+.CaishengMessageTranslation{display:block;clear:both;width:calc(100% - 28px);margin:0 0 10px 28px;color:var(--haituo-fg,#202020)}
+.CaishengMessageTranslation__bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:12px}
+.CaishengMessageTranslation button{min-height:30px;padding:4px 10px;border:1px solid var(--haituo-edge,#cbd5e1);
+ border-radius:6px;background:var(--haituo-field,#f3f4f6);color:var(--haituo-fg,#202020);font:inherit;cursor:pointer}
+.CaishengMessageTranslation button:hover:not(:disabled){border-color:var(--haituo-accent,#2c6bed)}
+.CaishengMessageTranslation button:disabled{opacity:.6;cursor:progress}
+.CaishengMessageTranslation__action{font-weight:600}
+.CaishengMessageTranslation__copy{min-width:34px}
+.CaishengMessageTranslation__error{display:block;margin-top:4px;font-size:12px;color:#b3261e}
+
 /* The inline settings column under the injection layer (1.7.5)
  * haituo-workbench.js opens haituo-settings-panel.js's node from the rail's gear, and that node now carries
  * .CaishengPlatformShell__settings as well as #haituo-settings-panel — the class is the name

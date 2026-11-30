@@ -115,7 +115,7 @@ function makeDom(html){
   function nodeFor(name){
     const classes=new Set();
     const node={
-      tagName:String(name||'div').toUpperCase(),children:[],_parent:null,_classes:classes,_attrs:new Map(),_ownText:'',
+      tagName:String(name||'div').toUpperCase(),children:[],_parent:null,_classes:classes,_attrs:new Map(),_ownText:'',_listeners:{},
       get classList(){return {contains:c=>this._classes.has(c),add:c=>this._classes.add(c),remove:c=>this._classes.delete(c)}},
       get className(){return [...this._classes].join(' ')},
       set className(value){this._classes=new Set(String(value).split(/\s+/u).filter(Boolean))},
@@ -141,7 +141,12 @@ function makeDom(html){
       appendChild(node){node._parent=this;this.children.push(node);document._index();return node},
       remove(){const parent=this._parent;if(!parent)return;const i=parent.children.indexOf(this);if(i>=0)parent.children.splice(i,1);this._parent=null;document._index()},
       contains(node){let at=node;while(at){if(at===this)return true;at=at._parent}return false},
-      addEventListener(){},removeEventListener(){},style:{},dataset:{},
+      addEventListener(type,fn){(this._listeners[type]||(this._listeners[type]=[])).push(fn)},removeEventListener(type,fn){const list=this._listeners[type]||[];const at=list.indexOf(fn);if(at>=0)list.splice(at,1)},
+      // The per-message controls are a click surface, so the fake DOM has to be able to be clicked. Without
+      // this the buttons would exist in the string and never be exercised, which is exactly the hole the audit
+      // row for 逐条消息 is about.
+      click(){for(const fn of (this._listeners.click||[]).slice())fn({type:'click',target:this})},
+      style:{},dataset:{},
       get nextElementSibling(){const parent=this._parent;if(!parent)return null;const i=parent.children.indexOf(this);return parent.children[i+1]||null},
       // The mounted line is found from the message row it was inserted after, so the fake needs both directions.
       get previousElementSibling(){const parent=this._parent;if(!parent)return null;const i=parent.children.indexOf(this);return parent.children[i-1]||null},
@@ -244,6 +249,23 @@ function mountPage(t,html,options){
     backs:()=>state.calls.filter(call=>call.name==='translate'&&call.payload&&call.payload.backTranslation),
     nodes:()=>[...dom.document.querySelectorAll('.haituo-signal-translation')],
     node:id=>api.nodes().find(node=>node.previousElementSibling&&node.previousElementSibling.getAttribute('data-message-id')===id),
+    /* The 逐条消息 controls, read the way he reads them: which row has a control strip, what its button says,
+     * what the button claims to do, and what status line the row is showing. The fake DOM's querySelectorAll is
+     * document-wide — that is what the scan needs — so a strip's own buttons are collected by walking it.
+     */
+    strips:()=>[...dom.document.querySelectorAll('.CaishengMessageTranslation')],
+    strip:id=>api.strips().find(node=>node.getAttribute('data-haituo-message-id')===id)||null,
+    pick(id,predicate){const strip=api.strip(id);let found=null;
+      (function walk(node){for(const child of (node&&node.children)||[]){if(!found&&child.tagName==='BUTTON'&&predicate(child))found=child;walk(child)}})(strip);return found},
+    action:id=>api.pick(id,node=>node._classes.has('CaishengMessageTranslation__action')),
+    copySource:id=>api.pick(id,node=>node.getAttribute('aria-label')==='复制原文'),
+    copyResult:id=>api.pick(id,node=>node.getAttribute('aria-label')==='复制译文'),
+    label:id=>{const button=api.action(id);return button?button.textContent:null},
+    title:id=>{const button=api.action(id);return button?button.getAttribute('title'):null},
+    statusText(id){const strip=api.strip(id);let text=null;
+      (function walk(node){for(const child of (node&&node.children)||[]){if(child._classes.has('CaishengMessageTranslation__error'))text=child.textContent;walk(child)}})(strip);return text},
+    click(id,which){const button=which==='source'?api.copySource(id):which==='result'?api.copyResult(id):api.action(id);
+      if(!button)throw Error('row '+id+' has no '+(which||'action')+' button');button.click();return api},
     render(next){dom.document.body.children.length=0;for(const child of makeDom(next).document.body.children){child._parent=dom.document.body;dom.document.body.children.push(child)}dom.document._index();stub.__observer&&stub.__observer([]);return api},
     host:()=>[...dom.document.body.children].map(node=>node.textContent).join('\n'),
     push(next){sandbox.window.Haituo.policy.refresh(next)},
@@ -260,7 +282,13 @@ test('an incoming translation is followed by a back-translation request rendered
   api.state.results=[{ok:true,text:'你好'},{ok:true,text:'Hello again'}];
   await api.settle();
   assert.equal(api.forwards().length,1,'exactly one forward request per message');
-  assert.deepEqual(api.forwards()[0].payload,{text:'Hello',source:'signal',group:false,policyEpoch:0},'the incoming request keeps its 1.6.9 shape, byte for byte');
+  // The 1.6.9 Ive request, not the earlier port's shorthand: messageId + purpose "chat" are what route the job
+  // through haituoTranslateAttached (engine:608) into the protected message store, which is the only way a
+  // 常驻译文 outlives the paint. targetLanguage comes from 1.6.9's own script probe, and the answer is
+  // formatted back into paragraphs. Pinned field by field because a missing one silently stops the persistence.
+  assert.deepEqual(api.forwards()[0].payload,{text:'Hello',source:'signal',group:false,policyEpoch:0,
+    messageId:'m1',targetLanguage:'zh-CN',purpose:'chat',context:'Hello',
+    forceRefresh:false,attachmentOnly:false,localMessageRecord:false},'the incoming request carries 1.6.9 per-message fields');
   assert.equal(api.backs().length,1,'and a successful mount is followed by the second request 1.6.9 made');
   assert.equal(api.node('m1').textContent,'回译：Hello again','the 回译 line replaces the translation line in the same mounted node');
   assert.equal(api.nodes().length,1,'one node per message: the pair never stacks up as the scanner repeats');
@@ -390,12 +418,16 @@ test('the receiving side keys the translation cache by targetLanguage, so a back
   assert.notEqual(engine.haituoSharedChatCacheKey(dir),engine.haituoSharedChatCacheKey(back),'a forward answer cached for this text is a different address from the back request over it');
 });
 
-/* ============================= 10: the real route honours the request target over the configured one */
-test('translateBody lets the request targetLanguage override the configured one and routes chat by purpose',async ()=>{
+/* ================== the real route, over a real settings record and a real protected store in a temp directory
+ * Two tests drive this. 「the click updated the 常驻译文」 is a claim about what the message store ends up
+ * holding, and a stub chosen by the code under test cannot answer that — so the store is the production module
+ * (haituo-message-translations.js) and only the network provider is replaced, at the seam the engine documents.
+ */
+function realRoute(t){
   const noop=()=>{};
   const stub=target=>new Proxy(Object.assign({
     on:noop,once:noop,off:noop,removeListener:noop,emit:noop,send:noop,set:noop,get:()=>undefined,
-    getPath:()=>os.tmpdir(),isReady:()=>true,isDone:()=>true,isDestroyed:()=>false,isMainFrame:()=>true,
+    getPath:()=>directory,isReady:()=>true,isDone:()=>true,isDestroyed:()=>false,isMainFrame:()=>true,
     getURL:()=>'file:///index.html',insertCSS:noop,executeJavaScript:()=>Promise.resolve(),
     getAllWebContents:()=>[],getAllWindows:()=>[],setWindowOpenHandler:noop,
   },target||{}),{get:(obj,key)=>key in obj?obj[key]:(key==='then'?undefined:noop),set:(obj,key,value)=>{obj[key]=value;return true}});
@@ -408,17 +440,18 @@ test('translateBody lets the request targetLanguage override the configured one 
   };
   const settings={read:()=>stored,snapshot:()=>stored,redact:c=>c,unredact:c=>c,apply:()=>({ok:true}),
     broadcast:noop,onChange:noop,path:directory,cacheFile};
-  const protectedStore={read:(file,fallback)=>{try{return JSON.parse(fs.readFileSync(file,'utf8'))}catch{return fallback}},
-    write:(file,value)=>{fs.writeFileSync(file,JSON.stringify(value));return true},key:'k'};
   const requests=[];
   // The provider seam: haituo-translate-engine.js:188 hands every service call to requestJSON, so replacing the
   // engine's own documented seam (moduleExports.Xp — see the comment above install(), 'a regression suite can
   // replace engine.Xp … and the production paths pick it up') proves what translateBody really sends, including
   // the target language, without a network or a retry budget.
   const realXp=engine.Xp;
+  // `tag` is how the durable test makes the second provider answer differ from the first: 「重新翻译 updated
+  // the 常驻译文」 is only provable if the two answers are distinguishable on disk.
+  const state={tag:'译文'};
   engine.Xp=async e=>{
     requests.push({text:e.text,targetLanguage:e.targetLanguage,provider:e.provider,purpose:e.purpose});
-    return {text:'译文['+e.targetLanguage+']:'+String(e.text).slice(0,4),provider:e.provider};
+    return {text:state.tag+'['+e.targetLanguage+']:'+String(e.text).slice(0,4),provider:e.provider};
   };
   const electron={app:stub({name:'海拓',getVersion:()=>'8.36.0',isPackaged:false}),ipcMain:stub({handle:()=>true,on:()=>true}),
     protocol:stub({registerSchemesAsPrivileged:()=>true,handle:()=>true}),
@@ -426,19 +459,32 @@ test('translateBody lets the request targetLanguage override the configured one 
     net:stub({Response:function Response(body,init){this.body=body;this.init=init}}),
     session:stub({fromPartition:()=>stub({}),defaultSession:stub({})}),screen:stub({}),Menu:stub({}),shell:stub({}),
     dialog:stub({}),globalShortcut:stub({}),clipboard:stub({}),nativeImage:stub({}),safeStorage:stub({isEncryptionAvailable:()=>true})};
+  // The real protected store, not a two-line stand-in: 「the 常驻译文 landed on disk」 is a claim about the writer
+  // that owns the profile directory, and only the production module knows the write gate, the mkdir, the temp
+  // file and the encrypted-then-plaintext fallback that haituo-protected-store.js:147 implements. safeStorage is
+  // a stub here, so the round-trip check refuses to trust an encrypted payload and the file lands as plaintext
+  // — the same path a machine with a broken keychain takes.
+  const protectedStore=require('../src/app/js/haituo-protected-store.js').create({
+    fs,path,electron,log:{info:noop,warn:noop,error:noop},
+  });
   const ctx={profile:'signal-main',settings,protectedStore,electron,mainWindow:()=>null,windows:[],inject:()=>{},attach:noop,
     release:'1.7.5',protocol:'8.36.0',pkg:{version:'8.36.0',haituoVersion:'1.7.5'},
     log:{info:noop,warn:noop,error:message=>{throw Error('install logged '+message)}},bridge,errors:[]};
   const realLoad=Module._load;
-  try{
-    Module._load=function(request,parent,isMain){
-      if(request==='electron')return electron;
-      return realLoad.apply(this,arguments);
-    };
-    require(js('haituo-translate-routes.js')).install(ctx);
-    const route=bridge.resolve('translate');
-    assert.ok(route,'the page calls "translate" and the bridge resolves that spelling');
-    const event={contentsId:7,url:'file:///index.html'};
+  Module._load=function(request,parent,isMain){
+    if(request==='electron')return electron;
+    return realLoad.apply(this,arguments);
+  };
+  require(js('haituo-translate-routes.js')).install(ctx);
+  const route=bridge.resolve('translate');
+  assert.ok(route,'the page calls "translate" and the bridge resolves that spelling');
+  t.after(()=>{engine.Xp=realXp;Module._load=realLoad;fs.rmSync(directory,{recursive:true,force:true})});
+  return {route,state,directory,requests,stored,ctx,event:{contentsId:7,url:'file:///index.html'}};
+}
+
+/* ============================= 10: the real route honours the request target over the configured one */
+test('translateBody lets the request targetLanguage override the configured one and routes chat by purpose',async t=>{
+  const {route,requests,event,ctx}=realRoute(t);
     const forward=await route({text:'Hello world',source:'signal',group:false,policyEpoch:0,targetLanguage:'en',purpose:'input'},event,ctx);
     assert.equal(forward.text,'译文[en]:Hell','the configured send target reaches the provider');
     const back=await route({text:forward.text,source:'signal',group:false,policyEpoch:0,targetLanguage:'zh-CN',purpose:'chat',backTranslation:true},event,ctx);
@@ -449,15 +495,168 @@ test('translateBody lets the request targetLanguage override the configured one 
     const again=await route({text:forward.text,source:'signal',group:false,policyEpoch:1,targetLanguage:'zh-CN',purpose:'chat',backTranslation:true},event,ctx);
     assert.equal(again.cached,true,'the repeat hit the cache the first back call wrote');
     assert.equal(requests.length,2,'no third provider call: the back entry lives beside the forward one, not on top of it');
-  }finally{
-    engine.Xp=realXp;
-    Module._load=realLoad;
-    fs.rmSync(directory,{recursive:true,force:true});
-  }
 });
 
-/* =========================== 11: a sent bubble answers to 发送回译 and is asked exactly once */
-test('an outgoing bubble is gated by backTranslationEnabled, asked once and mounted plainly',async t=>{
+/* ============== 14: 逐条消息 — the row itself carries the control, and a hidden row is still clickable
+ * PARITY.md gap (audit row 逐条消息「翻译本条消息 / 重试翻译 / 更新常驻译文」) said the new renderer had only the
+ * whole-screen schedule() pass and no per-row entry point. 1.6.9's message component (scripts/
+ * signal-message-component-161.txt, `Ive`) rendered a button per message whose label, title and click argument
+ * are all reproduced below — including the part his standing rule is about: the button exists even when a
+ * switch has hidden the line, and every outcome prints a sentence on the row.
+ */
+test('a row the switches hide still carries its own 翻译 button, and the click translates it',async t=>{
+  const api=mountPage(t,bubble('p1','Hello there'),{config:{autoTranslateIncoming:false}});
+  await api.settle();
+  assert.equal(api.forwards().length,0,'接收回译 off means the automatic pass never asks');
+  assert.equal(api.nodes().length,0,'and no translation line is mounted');
+  const strip=api.strip('p1');
+  assert.ok(strip,'the row still has its .CaishengMessageTranslation control, 1.6.9 class name and all');
+  assert.equal(strip.getAttribute('data-haituo-message-id'),'p1','and it names the message it belongs to');
+  assert.equal(api.label('p1'),'翻译','the label ladder starts at 翻译 for a row with no line');
+  assert.equal(api.title('p1'),'翻译本条消息','and the title says what the click will do');
+  assert.equal(api.copySource('p1'),null,'the copy buttons come only with a translation, as Ive rendered them');
+  assert.equal(api.action('p1').disabled,false,'an idle button is clickable');
+  api.state.results=[{text:'你好',provider:'libre',attached:true}];
+  api.click('p1');
+  await api.settle();
+  const [ask]=api.forwards();
+  assert.ok(ask,'the click reached the route');
+  assert.equal(ask.payload.messageId,'p1','it names the message, which is what makes the answer a 常驻译文 (engine:609)');
+  assert.equal(ask.payload.purpose,'chat','as a chat translation, not an input translation');
+  assert.equal(ask.payload.targetLanguage,'zh-CN','an English row asks for Chinese (HaituoIncomingTarget)');
+  assert.equal(ask.payload.forceRefresh,false,'the first click is run(!!visible.translation) = run(false)');
+  assert.equal(ask.payload.attachmentOnly,false,'a click is never a cache-only read');
+  assert.equal(api.node('p1').textContent,'你好','the answer mounted into the reading line under the row');
+  assert.equal(api.label('p1'),'重新翻译','and the button now describes what a second click does');
+  assert.equal(api.title('p1'),'重新翻译并更新本条常驻译文');
+});
+
+/* ======================================= 15: the envelope the bridge actually answers with
+ * haituo-bridge.js:150 resolves the route's own value, so a successful translation is {text,provider,cached,
+ * attached} and never carries ok:true — only a thrown route answers {ok:false,error} with HTTP 500. The earlier
+ * fixtures all handed the page {ok:true,…}, which is a shape the product cannot produce; mounting on result.ok
+ * therefore looked perfect in this file and untranslated on his screen.
+ */
+test('a real bridge answer has no ok field, and the row still mounts from it',async t=>{
+  const api=mountPage(t,bubble('g1','Hello there'));
+  api.state.results=[{text:'你好',provider:'libre',cached:true,attached:true}];
+  await api.settle();
+  assert.equal(api.node('g1').textContent,'你好','no ok:true anywhere and the line still appeared');
+  assert.equal(api.label('g1'),'重新翻译');
+  assert.equal(api.copyResult('g1').textContent,'🌐','the copy row came up with the translation');
+  assert.equal(api.statusText('g1'),'','and nothing is claiming a failure');
+  // A forced click is the other half of the same claim: forceRefresh plus the smart retranslate service.
+  api.state.results=[{text:'你好啊',provider:'google-free',attached:true}];
+  api.click('g1');
+  await api.settle();
+  const forced=api.forwards()[1];
+  assert.equal(forced.payload.forceRefresh,true,'the second click forces store:54 past the resident record');
+  assert.equal(forced.payload.provider,'smart-retranslate','and names 1.6.9 provider literal for a retranslate');
+  assert.equal(api.node('g1').textContent,'你好啊','the new answer replaced the line in place');
+});
+
+/* ============================ 16: every failure says something, and the row offers the retry itself */
+test('a failed row prints why, relabels 重试翻译, and its retry really asks the route again',async t=>{
+  const api=mountPage(t,bubble('f1','Hello there'));
+  api.state.results=[{ok:false,error:'翻译服务超时，请检查网络'}];
+  await api.settle();
+  assert.equal(api.statusText('f1'),'翻译服务超时，请检查网络','the route message is shown as written, not swallowed');
+  assert.equal(api.label('f1'),'重试翻译','and the button becomes the retry entry point');
+  assert.equal(api.nodes().length,0,'a failure mounts no line');
+  api.state.results=[{}];
+  api.click('f1');
+  await api.settle();
+  assert.equal(api.asks('translate').length,2,'the click made a second request, not a repaint');
+  assert.equal(api.statusText('f1'),'翻译失败，点击重试','an answer with neither text nor message still says 1.6.9 default');
+  api.state.results=[{text:'你好',provider:'libre'}];
+  api.click('f1');
+  await api.settle();
+  assert.equal(api.node('f1').textContent,'你好','and the same button completes the translation when the service does');
+  assert.equal(api.statusText('f1'),'','with the failure line cleared');
+});
+
+/* ================= 17: a settings flip forgets the row verdicts — it must not also kill its button */
+test('a switch flip clears the row verdicts but leaves its button able to translate again',async t=>{
+  const api=mountPage(t,bubble('k1','Hello there'));
+  api.state.results=[{text:'你好',provider:'libre'}];
+  await api.settle();
+  assert.equal(api.node('k1').textContent,'你好','the row answered while 接收回译 was on');
+  assert.equal(api.label('k1'),'重新翻译');
+  api.push(Object.assign({},api.state.config,{autoTranslateIncoming:false}));
+  await api.settle();
+  assert.equal(api.nodes().length,0,'forget() took the hidden line back down (renderer:456 unmount)');
+  assert.ok(api.strip('k1'),'the control stayed on the row');
+  api.state.results=[{text:'你好',provider:'libre'}];
+  const before=api.asks('translate').length;
+  api.click('k1');
+  await api.settle();
+  assert.ok(api.asks('translate').length>before,'the click re-read the forgotten row and asked again instead of doing nothing');
+  assert.equal(api.node('k1').textContent,'你好');
+});
+
+/* ============================== 18: 📄 复制原文 / 🌐 复制译文, with the outcome written on the row */
+test('the two copy buttons appear with the translation and each says what happened',async t=>{
+  const api=mountPage(t,bubble('c1','Hello there'));
+  const copied=[];
+  api.window.navigator={clipboard:{writeText:value=>{copied.push(value);return Promise.resolve(value)}}};
+  api.state.results=[{text:'你好，朋友',provider:'libre'}];
+  await api.settle();
+  assert.equal(api.copySource('c1').textContent,'📄','1.6.9 put the copies next to the line once one existed');
+  assert.equal(api.copySource('c1').getAttribute('aria-label'),'复制原文');
+  assert.equal(api.copyResult('c1').getAttribute('aria-label'),'复制译文');
+  api.click('c1','result');
+  await api.settle();
+  assert.deepEqual(copied.slice(-1),['你好，朋友'],'the copy took the line on screen, not the source words');
+  assert.equal(api.statusText('c1'),'译文已复制','and the row said so');
+  api.click('c1','source');
+  await api.settle();
+  assert.deepEqual(copied.slice(-1),['Hello there'],'the other button took the original');
+  assert.equal(api.statusText('c1'),'原文已复制');
+  delete api.window.navigator;
+  api.click('c1','source');
+  await api.settle();
+  assert.equal(api.statusText('c1'),'原文复制失败：本机没有剪贴板接口','a world without the interface reports that instead of doing nothing');
+});
+
+/* ============ 19: 「更新本条常驻译文」 proved on the production store, on disk
+ * The claim a button makes is about what the message store ends up holding, and a page-side stub cannot answer
+ * that. So this drives the real route (realRoute) with the real haituo-message-translations.js store in a temp
+ * directory, and replaces only the network provider seam the engine documents.
+ */
+test('the real route makes a chat answer a durable 常驻译文 a forced click rewrites and a plain repeat reads back',async t=>{
+  const {route,state,directory,requests,event,ctx}=realRoute(t);
+  const {address}=require('../src/app/js/haituo-message-translations.js');
+  const messageId='m-durable';
+  const identity={platform:'signal',account:'signal-main',messageId};
+  const request={text:'Hello there',source:'signal',group:false,purpose:'chat',targetLanguage:'zh-CN',messageId};
+  const where=path.join(directory,'Haituo','message-translations-v1');
+  const a=address(identity,request);
+  const file=path.join(where,a.account,a.bucket+'.json');
+  const onDisk=()=>JSON.parse(fs.readFileSync(file,'utf8')).entries[a.key].text;
+  // The row a switch hides asks for the stored line only — Ive sent attachmentOnly:!force&&!enabled.
+  const cold=await route(Object.assign({},request,{attachmentOnly:true}),event,ctx);
+  assert.equal(cold.notFound,true,'nothing is resident yet, so the cache-only read says so (store:53)');
+  assert.equal(requests.length,0,'and a read-only probe never spends a provider call');
+  const first=await route(request,event,ctx);
+  assert.equal(first.text,'译文[zh-CN]:Hell','the fresh answer came from the configured chat service');
+  assert.equal(first.attached,true,'and the route reports it committed as 常驻译文');
+  assert.ok(fs.existsSync(file),'the record is a real file under the profile store, not only a memory map');
+  assert.equal(onDisk(),'译文[zh-CN]:Hell');
+  // The button that promises 重新翻译并更新本条常驻译文 has to keep that promise.
+  state.tag='新译文';
+  const forced=await route(Object.assign({},request,{forceRefresh:true,provider:'smart-retranslate'}),event,ctx);
+  assert.equal(forced.text,'新译文[zh-CN]:Hell','a forced click goes past the stored record (store:54)');
+  assert.equal(onDisk(),'新译文[zh-CN]:Hell','and the durable record now holds the new answer');
+  assert.equal(requests.length,2,'two provider calls in all: the read-only probe was neither of them');
+  const again=await route(request,event,ctx);
+  assert.equal(again.cached,true,'a plain repeat after that is served from the 常驻 record');
+  assert.equal(again.text,'新译文[zh-CN]:Hell');
+  assert.equal(requests.length,2,'no third provider call, so a reopened conversation costs nothing');
+  const warm=await route(Object.assign({},request,{attachmentOnly:true}),event,ctx);
+  assert.equal(warm.text,'新译文[zh-CN]:Hell','and the hidden-row read path now finds the line it was waiting for');
+});
+
+/* =========================== 11: a sent bubble answers to 发送回译 and is asked exactly once */test('an outgoing bubble is gated by backTranslationEnabled, asked once and mounted plainly',async t=>{
   const off=mountPage(t,outgoingBubble('s1','我在会上'),{config:{backTranslationEnabled:false}});
   off.state.translate=()=>({ok:true,text:'不应调用'});
   await off.settle();

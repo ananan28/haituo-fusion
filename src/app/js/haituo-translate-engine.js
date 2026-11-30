@@ -660,6 +660,11 @@ moduleExports.poolsModule = () => require('./haituo-translation-pools.js');
 function install(deps) {
     cacheDeps = deps;
     translationCache = null;
+    // The durable attachment store is built lazily from cacheDeps.app.getPath(`appData`), so an install that
+    // leaves the previous one memoised would keep writing 常驻译文 into the directory of a profile this process
+    // no longer serves. Nothing in the shipped path changes appData, but a suite that installs twice must not
+    // write outside the directory it is going to delete.
+    messageAttachmentsStore = null;
     return { ok: true };
 }
 

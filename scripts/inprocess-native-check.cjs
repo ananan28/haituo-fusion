@@ -9,8 +9,21 @@ let previousTranslationSettings;
 let fixtureCalls=0; const fixtureServer=require("node:http").createServer((req,res)=>{req.resume();req.on("end",()=>{fixtureCalls++;res.setHeader("content-type","application/json");res.end(JSON.stringify({choices:[{finish_reason:"stop",message:{content:"原消息下方的常驻译文"}}]}))})});
 async function attach(target){const ws=new WebSocket(target.webSocketDebuggerUrl);await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('websocket connection timeout')),5000);ws.addEventListener('open',()=>{clearTimeout(timer);resolve()},{once:true});ws.addEventListener('error',reject,{once:true})});let sequence=0;const pending=new Map(),contexts=new Set();ws.addEventListener('message',event=>{const message=JSON.parse(event.data);if(message.id){const item=pending.get(message.id);if(item){pending.delete(message.id);clearTimeout(item.timer);message.error?item.reject(Error(JSON.stringify(message.error))):item.resolve(message.result)}}else if(message.method==='Runtime.executionContextCreated')contexts.add(message.params.context.id);else if(message.method==='Runtime.executionContextsCleared')contexts.clear();else if(message.method==='Runtime.exceptionThrown')report.errors.push(message.params.exceptionDetails);else if(message.method==='Log.entryAdded')report.errors.push(message.params.entry);else if(message.method==='Runtime.consoleAPICalled'&&message.params.type==='error')report.errors.push({console:message.params.args.map(x=>x.value||x.description)})});return{ws,contexts,call(method,params={}){return new Promise((resolve,reject)=>{const id=++sequence,timer=setTimeout(()=>{pending.delete(id);reject(Error('CDP timeout '+method))},7000);pending.set(id,{resolve,reject,timer});ws.send(JSON.stringify({id,method,params}))})}}}
 async function evaluate(expression,contextId){const r=await client.call('Runtime.evaluate',{expression,contextId,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(r.exceptionDetails.exception?.description||r.exceptionDetails.text);return r.result?.value}
-async function apiEvaluate(expression){for(const id of client.contexts){let available=false;try{available=await evaluate("typeof window.SignalContext?.caishengGetTranslationConfig==='function'",id)}catch{}if(available)return await evaluate(expression,id)}throw Error('TEST_BLOCKED: no initialized SignalContext in inspected execution worlds')}
-const snapshot=`(()=>{const visible=e=>!!e&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'&&getComputedStyle(e).display!=='none';return{shell:!!document.querySelector('.CaishengPlatformShell'),loading:[...document.querySelectorAll('.app-loading-screen')].some(visible),installed:[...document.querySelectorAll('[class*=InstallScreen],.inbox')].some(visible),visibility:document.visibilityState,settings:!!document.querySelector('.CaishengPlatformShell__settings'),bridge:typeof window.SignalContext?.caishengGetTranslationConfig==='function',bootMarker:document.documentElement.getAttribute('data-haituo-boot'),badge:!!document.getElementById('haituo-boot-badge'),haituo:typeof window.Haituo,call:typeof window.Haituo?.call,profile:window.Haituo?.profile||null,pending:(window.Haituo?.boot?.pendingFeatures||[]).join(','),bootInfo:window.Haituo?.boot?{release:window.Haituo.boot.release,electron:window.Haituo.boot.electron,signal:window.Haituo.boot.signalProtocolVersion}:null}})()`;
+async function apiEvaluate(expression){for(const id of client.contexts){let available=false;try{available=await evaluate("typeof window.Haituo?.call==='function'||typeof window.SignalContext?.activeWindowService?.isActive==='function'",id)}catch{}if(available)return await evaluate(expression,id)}throw Error('TEST_BLOCKED: no injected Haituo world and no SignalContext among the '+client.contexts.size+' inspected execution contexts')}
+/* =========================================== the door the 1.7.5 renderer actually has
+ * The splice era hung the main-process API off window.SignalContext: caishengGetTranslationConfig,
+ * caishengSetTranslationConfig, caishengLaunchSignalProfile, caishengSyncSignalProfile, caishengEditAccountLabel,
+ * caishengRefreshSignalProfile, caishengStopSignalProfile, caishengIsChildProfile. None of them exist any more —
+ * measured over src/app/js and the shipped bundles/preload/main.js, all eight come back 0 — so a check that
+ * asked for them threw TEST_BLOCKED before it tested anything, and the snapshot reported bridge:false for a
+ * release whose bridge does work. What the injected world really has is window.Haituo.call(name, payload), which
+ * haituo-bridge answers over the privileged scheme. Same routes, same assertions, real door.
+ *
+ * SignalContext itself is Signal's own contextBridge and stays live for what Signal exposes there
+ * (activeWindowService at bundles/preload/main.js:34411), which is why the focus check keeps using it.
+ */
+async function bridgeCall(name,payload){const value=await apiEvaluate(`window.Haituo.call(${JSON.stringify(name)},${JSON.stringify(payload===undefined?null:payload)})`);if(value&&value.ok===false&&value.error)throw Error('bridge '+name+': '+String(value.error).slice(0,200));return value}
+const snapshot=`(()=>{const visible=e=>!!e&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'&&getComputedStyle(e).display!=='none';return{shell:!!document.querySelector('.CaishengPlatformShell'),loading:[...document.querySelectorAll('.app-loading-screen')].some(visible),installed:[...document.querySelectorAll('[class*=InstallScreen],.inbox')].some(visible),visibility:document.visibilityState,settings:!!document.querySelector('.CaishengPlatformShell__settings'),bridge:typeof window.Haituo?.call==='function',bootMarker:document.documentElement.getAttribute('data-haituo-boot'),badge:!!document.getElementById('haituo-boot-badge'),badgeText:(document.getElementById('haituo-boot-badge')||{}).textContent||null,bridgeError:window.Haituo?.bridgeError||null,partition:window.Haituo?.partition||null,strips:document.querySelectorAll('.CaishengMessageTranslation').length,haituo:typeof window.Haituo,call:typeof window.Haituo?.call,profile:window.Haituo?.profile||null,pending:(window.Haituo?.boot?.pendingFeatures||[]).join(','),bootInfo:window.Haituo?.boot?{release:window.Haituo.boot.release,electron:window.Haituo.boot.electron,signal:window.Haituo.boot.signalProtocolVersion}:null}})()`;
 /* The boot notes are the cheapest reading of a layer that came up half-done: haituo-boot.js prints one line per
  * hook (scheme wrap, single-instance wrap, BrowserWindow wrap, each injection) and every one of them goes to
  * stderr, so the difference between "workbench=no" and "renderer injection failed: …" is the difference between
@@ -18,6 +31,30 @@ const snapshot=`(()=>{const visible=e=>!!e&&e.getClientRects().length>0&&getComp
  */
 function bootNotes(logFile){try{const lines=fs.readFileSync(logFile,'utf8').split(/\r?\n/).filter(line=>/\[haituo/u.test(line));return {count:lines.length,head:lines.slice(0,12).map(line=>head(line,260)),tail:lines.slice(-14).map(line=>head(line,260))}}catch(e){return 'unreadable: '+e.message}}
 function scrub(text){return String(text).replace(/Bearer\s+[A-Za-z0-9_.-]+/g,'Bearer [redacted]').replace(/((?:token|apiKey|api_key|secret|authorization|password)["']?\s*[:=]\s*)[^,}\s"]+/gi,'$1[redacted]').slice(0,300)}
+/* report.errors is filled straight from CDP events, so its members are exceptionDetails and Log.entry objects —
+ * and the summary line printed ["[object Object]","[object Object]"…six times for run 46386410508, which is a
+ * bug report nobody can read. Every page error therefore gets one human sentence here, with the source location
+ * Signal's own bundle is kind enough to name.
+ */
+function describeError(entry){
+  if(entry===null||entry===undefined)return String(entry);
+  if(typeof entry==='string')return entry;
+  if(entry instanceof Error)return String(entry.stack||entry.message||entry);
+  try{
+    if(entry.console)return 'console.error: '+entry.console.join(' ');
+    // Log.entryAdded first: it carries source/level and, unlike an exceptionDetails, its `text` is the message.
+    if(entry.source!==undefined||entry.level!==undefined)return (entry.level||'page')+' ['+(entry.source||'log')+'] '+String(entry.text||'')+(entry.url?' @'+String(entry.url).split('/').pop()+':'+String(entry.lineNumber??'?'):'');
+    // Runtime.exceptionThrown: exceptionDetails carries either an exception object or a bare text (a parse or
+    // eval failure), plus the frame and stack that says where.
+    if(entry.exception||entry.stackTrace||entry.lineNumber!==undefined){
+      const where=entry.url?String(entry.url).split('/').pop()+':'+String(entry.lineNumber??'?'):'page';
+      const detail=entry.exception?.description?String(entry.exception.description).split('\n').slice(0,3).join(' | '):String(entry.text||'uncaught exception');
+      return 'uncaught at '+where+': '+detail;
+    }
+    if(entry.params?.exceptionDetails)return describeError(entry.params.exceptionDetails);
+    return JSON.stringify(entry).slice(0,240);
+  }catch{return 'unreadable error object'}
+}
 /* ================================== how the packaged app gets started, and what a failure has to say about it
  * Run 46362886323 lost MAIN-DEFAULT-EMBEDDED-START with 'Application page unavailable: TypeError: fetch failed'
  * and an audit-results/inprocess-0.log of exactly 0 bytes — nineteen seconds after scripts/run-capture-ui.py had
@@ -170,14 +207,31 @@ function windowsProcessInventory(){
 async function check(id,work){try{const result=await work();report.checks.push({id,ok:true,result})}catch(e){report.checks.push({id,ok:false,error:String(e.stack||e)})}}
 (async()=>{try{
  await check('MAIN-DEFAULT-EMBEDDED-START',async()=>{const state=await start();report.bootNotes=bootNotes(report.logFile);if(!state.installed||state.loading)throw Error(JSON.stringify(state));return state});
+ /* ================================================ the round trip every feature depends on
+  * Nothing in the injection layer reaches the main process except window.Haituo.call, so if this fetch fails the
+  * product has no translation, no panel and no rail, however complete the DOM looks. Run 46386410508 could not
+  * tell that apart from a harness reading the wrong field: it reported bridge:false because bridge was defined
+  * as window.SignalContext.caishengGetTranslationConfig, a splice-era name that no longer exists. This check asks
+  * the route the page really calls and prints both the answer and the sentence the user would see.
+  */
+ await check('BRIDGE-BOOT-INFO-ROUNDTRIP',async()=>{
+  const info=await bridgeCall('boot-info');
+  if(!info||typeof info!=='object')throw Error('boot-info answered '+JSON.stringify(info).slice(0,200));
+  if(!info.release)throw Error('boot-info has no release, so the scheme handler never ran: '+JSON.stringify(info).slice(0,300));
+  if(info.profile!=='signal-main')throw Error('boot-info reports profile '+info.profile);
+  const state=await evaluate(snapshot);
+  if(state.bridgeError)throw Error('the page reports the bridge failed: '+state.bridgeError);
+  if(!state.badge)throw Error('no boot badge was painted, so the injected string did not run to its end');
+  return{release:info.release,signalProtocolVersion:info.signalProtocolVersion,electron:info.electron,windows:info.windows,pending:info.pendingFeatures,badge:state.badgeText,bootInfo:state.bootInfo};
+ });
  if(client){
   if(mac&&process.env.GITHUB_ACTIONS==='true')await check('SEED-ISOLATED-TEST-SETTINGS',async()=>{
-   const before=await apiEvaluate(`window.SignalContext.caishengGetTranslationConfig()`);
+   const before=await bridgeCall('caisheng.get-translation-config');
    const poolEntries=[...(before.translationPools?.primary||[]),...(before.translationPools?.backup||[])];
    if(before.googleCloudApiKey||poolEntries.some(entry=>entry.apiKey))throw Error('Fixture refuses to overwrite existing credentials');
    previousTranslationSettings={googleCloudApiKey:before.googleCloudApiKey||'',inputTranslationProvider:before.inputTranslationProvider,translationPools:before.translationPools||null};
    const version=before.__v;
-   await apiEvaluate(`window.SignalContext.caishengSetTranslationConfig(${JSON.stringify({googleCloudApiKey:'CI-FAKE-GOOGLE-KEY',inputTranslationProvider:'google-cloud',translationPools:{primary:[{provider:'google-cloud',apiKey:'CI-FAKE-POOL-KEY'}],backup:[]},__v:version})})`);
+   await bridgeCall('caisheng.set-translation-config',{googleCloudApiKey:'CI-FAKE-GOOGLE-KEY',inputTranslationProvider:'google-cloud',translationPools:{primary:[{provider:'google-cloud',apiKey:'CI-FAKE-POOL-KEY'}],backup:[]},__v:version});
    return{isolatedFixture:true};
   });
   await check('CHILD-PROFILE-CREATE',async()=>{
@@ -194,6 +248,7 @@ async function check(id,work){try{const result=await work();report.checks.push({
    const deadline=Date.now()+10000;while(Date.now()<deadline){if(await evaluate(`document.querySelector('button[data-caisheng-tab-workspace="signal-ci-inprocess"]')?.getAttribute('aria-pressed')==='true'`))return{selectedInUI:true};await pause(100)}throw Error('Child tab was not selected in the actual shell');
   });
   let childClient;
+  const childPages=[];
   await check('CHILD-VIEW-BOOTSTRAP-AND-SQL',async()=>{
    const deadline=Date.now()+45000;
    while(Date.now()<deadline){
@@ -201,23 +256,26 @@ async function check(id,work){try{const result=await work();report.checks.push({
     for(const target of targets.filter(x=>x.type==='page'&&x.url.includes('background.html'))){
       if(target.webSocketDebuggerUrl===client.ws.url)continue;
       const other=await attach(target);await other.call('Runtime.enable');
-      let identity;for(const contextId of other.contexts){try{const response=await other.call('Runtime.evaluate',{expression:`(()=>({child:window.SignalContext?.caishengIsChildProfile,path:window.SignalContext?.config?.userDataPath,loading:!!document.querySelector('.app-loading-screen'),body:document.body.innerText.slice(-300)}))()`,contextId,returnByValue:true});identity=response.result?.value;if(identity?.child){childClient=other;if(identity.loading)break;if(!identity.path?.includes('signal-ci-inprocess'))throw Error('Wrong child profile path: '+JSON.stringify(identity));return identity;}}catch(error){if(error.message.startsWith('Wrong child'))throw error;}}
+      let identity;for(const contextId of other.contexts){try{const response=await other.call('Runtime.evaluate',{expression:`(()=>({child:String(window.Haituo?.partition||'').includes('signal-ci-inprocess'),partition:window.Haituo?.partition||null,haituo:typeof window.Haituo,loading:!!document.querySelector('.app-loading-screen'),body:document.body.innerText.slice(-300)}))()`,contextId,returnByValue:true});identity=response.result?.value;if(identity?.child){childClient=other;if(identity.loading)break;if(!identity.partition?.includes('signal-ci-inprocess'))throw Error('Wrong child partition: '+JSON.stringify(identity));return identity;}}catch(error){if(error.message.startsWith('Wrong child'))throw error;}}
+      // What the other pages looked like, so a timeout says which half failed: no view at all, a view with no
+      // injected layer, or a view that is still loading.
+      childPages.push({url:String(target.url||'').slice(0,90),partition:identity?.partition||null,haituo:identity?.haituo||null,loading:!!identity?.loading,tail:head(identity?.body||'',120)});
       if(other!==childClient)other.ws.close();
     }
     await pause(500);
    }
-   throw Error('Child profile never reached initialized renderer; inspect child stderr/startup log');
+   throw Error('Child profile never reached an initialized renderer. Embedded pages seen: '+JSON.stringify(childPages.slice(-6)).slice(0,900)+' | boot notes: '+JSON.stringify((report.bootNotes&&report.bootNotes.tail||[]).slice(-4)).slice(0,500));
   });
   if(childClient){
    if(mac&&process.env.GITHUB_ACTIONS==='true')await check('CHILD-CONFIG-READY-BEFORE-RENDERER',async()=>{
     if(!previousTranslationSettings)throw Error('Isolated config was not seeded');
     let cfg;
-    for(const contextId of childClient.contexts){try{const r=await childClient.call('Runtime.evaluate',{expression:`window.SignalContext?.caishengGetTranslationConfig?.()`,contextId,returnByValue:true,awaitPromise:true});if(r.result?.value?.inputTranslationProvider){cfg=r.result.value;break}}catch{}}
+    for(const contextId of childClient.contexts){try{const r=await childClient.call('Runtime.evaluate',{expression:`window.Haituo?.call('caisheng.get-translation-config',null)`,contextId,returnByValue:true,awaitPromise:true});if(r.result?.value?.inputTranslationProvider){cfg=r.result.value;break}}catch{}}
     if(cfg?.inputTranslationProvider!=='google-cloud'||!String(cfg.googleCloudApiKey||'').startsWith('__HAITUO_REDACTED__')||!String(cfg.translationPools?.primary?.[0]?.apiKey||'').startsWith('__HAITUO_REDACTED__'))throw Error('Child did not receive redacted Google configuration before use');
     return{inputProvider:'google-cloud',googleKeyPresent:true,poolKeyPresent:true,rendererSecretsRedacted:true};
    });
    if(!mac)await check('CHILD-LAUNCH-IDEMPOTENT-PROCESS-INVENTORY',async()=>{
-    await apiEvaluate(`window.SignalContext.caishengLaunchSignalProfile('signal-ci-inprocess')`);await apiEvaluate(`window.SignalContext.caishengLaunchSignalProfile('signal-ci-inprocess')`);
+    await bridgeCall('launch-signal-profile',{id:'signal-ci-inprocess'});await bridgeCall('launch-signal-profile',{id:'signal-ci-inprocess'});
     const rows=windowsProcessInventory(),backends=rows.filter(x=>x.kind==='signal-backend');if(backends.length!==1)throw Error('Repeated launch did not retain exactly one backend: '+JSON.stringify(rows));return{backends:backends.length,processes:rows};
    });
    await check('CHILD-FOCUS-SERVICE',async()=>{
@@ -227,13 +285,13 @@ async function check(id,work){try{const result=await work();report.checks.push({
     await pause(10500);
     const selectedInUI=await evaluate(`document.querySelector('button[data-caisheng-tab-workspace="signal-ci-inprocess"]')?.getAttribute('aria-pressed')==='true'`);if(!selectedInUI)throw Error('Focus comparison requires the child tab to be selected');
     const parentActive=await apiEvaluate(`(()=>{document.dispatchEvent(new MouseEvent('mousemove',{bubbles:true}));return window.SignalContext.activeWindowService.isActive()})()`);let childActive;
-    for(const contextId of childClient.contexts){const result=await childClient.call('Runtime.evaluate',{expression:`(()=>{if(!window.SignalContext?.caishengIsChildProfile)return null;document.dispatchEvent(new MouseEvent('mousemove',{bubbles:true}));return window.SignalContext.activeWindowService.isActive()})()`,contextId,returnByValue:true});if(typeof result.result?.value==='boolean'){childActive=result.result.value;break;}}
+    for(const contextId of childClient.contexts){const result=await childClient.call('Runtime.evaluate',{expression:`(()=>{if(!String(window.Haituo?.partition||'').includes('signal-ci-inprocess'))return null;document.dispatchEvent(new MouseEvent('mousemove',{bubbles:true}));return window.SignalContext.activeWindowService.isActive()})()`,contextId,returnByValue:true});if(typeof result.result?.value==='boolean'){childActive=result.result.value;break;}}
     if(typeof parentActive!=='boolean'||childActive!==parentActive)throw Error('Embedded focus does not match parent '+JSON.stringify({parentActive,childActive}));return{parentActive,childActive,selectedInUI};
    });
    await check('CHILD-VIEW-BOUNDS-UPDATE',async()=>{
     const sizes=[];
     for(const bounds of [{x:20,y:90,width:360,height:300},{x:30,y:80,width:420,height:320}]){
-      await apiEvaluate(`window.SignalContext.caishengSyncSignalProfile(${JSON.stringify({id:'signal-ci-inprocess',...bounds,keepVisible:true})})`);await pause(150);
+      await bridgeCall('sync-signal-profile',{id:'signal-ci-inprocess',...bounds,keepVisible:true});await pause(150);
       const result=await childClient.call('Runtime.evaluate',{expression:'({width:innerWidth,height:innerHeight})',returnByValue:true});
       const actual=result.result?.value;if(actual.width!==bounds.width||actual.height!==bounds.height)throw Error('Subview bounds mismatch '+JSON.stringify({bounds,actual}));sizes.push(actual);
     }
@@ -254,7 +312,7 @@ async function check(id,work){try{const result=await work();report.checks.push({
     return {cycles:observed.length,sameRenderer:true,states:observed};
    });
    await check('CHILD-ACCOUNT-LABEL-IN-VIEW',async()=>{
-    const operation=apiEvaluate(`window.SignalContext.caishengEditAccountLabel({id:'signal-ci-inprocess',platformId:'signal',label:'Fixture label'})`).then(value=>({value}),error=>({error}));
+    const operation=bridgeCall('edit-account-label',{id:'signal-ci-inprocess',platformId:'signal',label:'Fixture label'}).then(value=>({value}),error=>({error}));
     let shown;const deadline=Date.now()+2000;
     while(Date.now()<deadline){shown=await childClient.call('Runtime.evaluate',{expression:`!!document.querySelector('#haituo-account-label-overlay input')`,returnByValue:true});if(shown.result?.value)break;await pause(50);}
     if(!shown?.result?.value)throw Error('Account label overlay was not shown in embedded view');
@@ -262,9 +320,19 @@ async function check(id,work){try{const result=await work();report.checks.push({
     const result=await operation;if(result.error)throw result.error;if(result.value!==null)throw Error('Account label cancel did not return null');return{shown:true,cancelled:true};
    });
    await check('CHILD-PARTITION-MEDIA-AND-SYMBOL-FONT',async()=>{
-    let root;
-    for(const contextId of childClient.contexts){const r=await childClient.call('Runtime.evaluate',{expression:`window.SignalContext?.config?.userDataPath`,contextId,returnByValue:true});if(typeof r.result?.value==='string'){root=r.result.value;break}}
-    if(!root?.endsWith('signal-ci-inprocess'))throw Error('Refuse media fixture outside isolated profile');
+    /* The isolated storage root of an embedded account is its session partition: the view is created with
+     * `partition: 'persist:haituo-signal-<id>'` (haituo-child-routes.js:809) and Electron keeps that session's
+     * files under <user-data-dir>/Partitions/<partition>. The splice-era page had
+     * SignalContext.config.userDataPath; on this core the renderer bundle carries no such key at all (measured:
+     * 0 occurrences of userDataPath), so the partition published by haituo-boot.js's identity block is what
+     * proves which storage the page really owns — and the directory has to exist before a fixture is written.
+     */
+    let partition=null;
+    for(const contextId of childClient.contexts){try{const r=await childClient.call('Runtime.evaluate',{expression:`window.Haituo?.partition||null`,contextId,returnByValue:true});if(typeof r.result?.value==='string'){partition=r.result.value;break}}catch{}}
+    if(!partition?.startsWith('persist:haituo-signal-'))throw Error('Child page published no isolated partition, got '+JSON.stringify(partition));
+    const root=path.join(profile,'Partitions',partition.replace(/^persist:/u,''));
+    if(!fs.existsSync(root))throw Error('Refuse media fixture: the partition directory is absent at '+root);
+    if(!root.includes('signal-ci-inprocess'))throw Error('Refuse media fixture outside isolated profile: '+root);
     const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC','base64');
     const fixtures=[['attachment','attachments.noindex'],['draft','drafts.noindex'],['sticker','stickers.noindex'],['avatarData','avatars.noindex']];
     try{
@@ -288,21 +356,21 @@ async function check(id,work){try{const result=await work();report.checks.push({
   }
   await check('CHILD-PROFILE-REFRESH',async()=>{
    const before=(await(await fetch('http://127.0.0.1:19342/json/list')).json()).filter(x=>x.type==='page'&&x.url.includes('background.html')).map(x=>x.webSocketDebuggerUrl);
-   const result=await apiEvaluate(`window.SignalContext.caishengRefreshSignalProfile('signal-ci-inprocess')`);if(!result?.ok)throw Error('Embedded profile refresh failed');
+   const result=await bridgeCall('refresh-signal-profile',{id:'signal-ci-inprocess'});if(!result?.ok)throw Error('Embedded profile refresh failed: '+JSON.stringify(result).slice(0,200));
    const deadline=Date.now()+30000;
    while(Date.now()<deadline){
     const targets=await(await fetch('http://127.0.0.1:19342/json/list')).json();
     for(const target of targets.filter(x=>x.type==='page'&&x.url.includes('background.html')&&!before.includes(x.webSocketDebuggerUrl))){
-      const other=await attach(target);try{await other.call('Runtime.enable');for(const contextId of other.contexts){const response=await other.call('Runtime.evaluate',{expression:`({child:window.SignalContext?.caishengIsChildProfile,path:window.SignalContext?.config?.userDataPath,loading:!!document.querySelector('.app-loading-screen')})`,contextId,returnByValue:true});const identity=response.result?.value;if(identity?.child&&!identity.loading&&identity.path?.endsWith('signal-ci-inprocess'))return{restarted:true,path:identity.path};}}finally{other.ws.close();}
+      const other=await attach(target);try{await other.call('Runtime.enable');for(const contextId of other.contexts){const response=await other.call('Runtime.evaluate',{expression:`({child:String(window.Haituo?.partition||'').includes('signal-ci-inprocess'),partition:window.Haituo?.partition||null,loading:!!document.querySelector('.app-loading-screen')})`,contextId,returnByValue:true});const identity=response.result?.value;if(identity?.child&&!identity.loading&&identity.partition?.includes('signal-ci-inprocess'))return{restarted:true,partition:identity.partition};}}finally{other.ws.close();}
     }
     await pause(250);
    }
    throw Error('Refreshed embedded renderer did not initialize');
   });
   await check('SWITCH-BACK-TO-MAIN',async()=>{await evaluate(`document.querySelector('button[data-caisheng-tab-workspace="signal-main"]').click()`);await pause(200);if(!await evaluate(`document.querySelector('button[data-caisheng-tab-workspace="signal-main"]')?.getAttribute('aria-pressed')==='true'`))throw Error('Main tab was not selected');return{selectedInUI:true}});
-  await check('CHILD-PROFILE-STOP',async()=>{const result=await apiEvaluate(`window.SignalContext.caishengStopSignalProfile('signal-ci-inprocess')`);if(result!==true)throw Error('Child backend did not shut down gracefully');return result});
+  await check('CHILD-PROFILE-STOP',async()=>{const result=await bridgeCall('stop-signal-profile',{id:'signal-ci-inprocess'});if(result!==true)throw Error('Child backend did not shut down gracefully: '+JSON.stringify(result).slice(0,200));return result});
   if(!mac)await check('STOPPED-PROFILE-HAS-NO-BACKEND-PROCESS',async()=>{const rows=windowsProcessInventory();if(rows.some(x=>x.kind==='signal-backend'))throw Error('Stopped profile still owns a backend process');return{backends:0,processes:rows}});
  }
 }catch(error){report.fatal=String(error.stack||error)}finally{
- if(previousTranslationSettings&&client)try{const current=await apiEvaluate(`window.SignalContext.caishengGetTranslationConfig()`);const restore={...previousTranslationSettings,__v:current.__v};await apiEvaluate(`window.SignalContext.caishengSetTranslationConfig(${JSON.stringify(restore)})`)}catch(error){report.fatal=String(error.stack||error)}
- collectStartupLogs();await stop();report.ok=!report.fatal&&report.checks.every(x=>x.ok);fs.writeFileSync(path.join(out,'inprocess-native.json'),JSON.stringify(report,null,2));console.log('INPROCESS_NATIVE_SUMMARY',JSON.stringify({ok:report.ok,checks:report.checks,fatal:report.fatal,bootNotes:report.bootNotes,errors:(report.errors||[]).map(scrub).slice(0,6),childDatabases:report.childDatabases}));process.exitCode=report.ok?0:1}})();
+ if(previousTranslationSettings&&client)try{const current=await bridgeCall('caisheng.get-translation-config');const restore={...previousTranslationSettings,__v:current.__v};await bridgeCall('caisheng.set-translation-config',restore)}catch(error){report.fatal=String(error.stack||error)}
+ collectStartupLogs();await stop();report.ok=!report.fatal&&report.checks.every(x=>x.ok);const pageErrors=(report.errors||[]).map(entry=>scrub(describeError(entry)));const counts=new Map();for(const line of pageErrors)counts.set(line,(counts.get(line)||0)+1);report.pageErrorSummary=[...counts].map(([line,count])=>count+'× '+line).sort((a,b)=>b.localeCompare(a)).slice(0,12);fs.writeFileSync(path.join(out,'inprocess-native.json'),JSON.stringify(report,null,2));console.log('INPROCESS_NATIVE_SUMMARY',JSON.stringify({ok:report.ok,checks:report.checks,fatal:report.fatal,bootNotes:report.bootNotes,pageErrors:pageErrors.length,pageErrorSummary:report.pageErrorSummary,childDatabases:report.childDatabases}));process.exitCode=report.ok?0:1}})();

@@ -133,6 +133,7 @@ function register(electron, ctx) {
   // protocol.handle only accepts registrations after app is ready; the scheme itself was declared earlier, in
   // js/haituo-boot.js, which is the reason a privileged scheme needs the boot layer at all.
   app.once("ready", () => {
+    let attached = false;
     try {
       protocol.handle(BRIDGE_SCHEME, async request => {
         if (request.method === "OPTIONS") return json({ ok: true });
@@ -152,9 +153,19 @@ function register(electron, ctx) {
           return json({ ok: false, error: String(error && error.message ? error.message : error) }, 500);
         }
       });
+      attached = true;
       report.push(BRIDGE_SCHEME + ":// handler attached");
     } catch (error) {
       report.push(BRIDGE_SCHEME + " handler failed: " + error.message);
+    }
+    /* Print the verdict at the moment it becomes true, not at module scope. The line above this one only says
+     * how many routes were registered; the report at the bottom of register() is written before app is ready, so
+     * a packaged log that reads `[haituo-bridge] ` with nothing after it proves nothing about the handler. Run
+     * 46386410508 reported badge:false / bootInfo:null and there was no way to tell an unattached handler from a
+     * CORS rejection from a page that never fetched — this is the one line that separates them.
+     */
+    if (process.env.HAITUO_BOOT_LOG === "1") {
+      console.log("[haituo-bridge] ready handler=" + attached + " scheme=" + BRIDGE_SCHEME + " routes=" + routes.size);
     }
   });
 

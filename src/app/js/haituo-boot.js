@@ -174,8 +174,18 @@ function inject(contents) {
     try {
       const token = bridge.issueToken(contents);
       contents.once("destroyed", () => bridge.forgetToken(contents.id));
+      // Which storage partition this page really is. The embedded child accounts are separated by
+      // `persist:haituo-signal-<id>` (haituo-child-routes.js:809), and a page-side test needs to tell the main
+      // profile's window from a child view's without reading another account's files — SignalContext.config
+      // carries no userDataPath on this core, so the partition the main process chose is what we publish.
+      let partition = "";
+      try {
+        partition = String(contents.session?.partition || "");
+      } catch {
+        partition = "";
+      }
       identity = ';window.Haituo&&(window.Haituo.token=' + JSON.stringify(token) + ",window.Haituo.contentsId="
-        + JSON.stringify(contents.id) + ");";
+        + JSON.stringify(contents.id) + ",window.Haituo.partition=" + JSON.stringify(partition) + ");";
     } catch (error) {
       note("bridge identity unavailable: " + error.message);
     }
@@ -459,6 +469,32 @@ try {
   for (const contents of electron.webContents.getAllWebContents()) attach(contents);
 } catch (error) {
   note("existing webContents sweep failed: " + error.message);
+}
+
+/* --------------------------------------------------------------------- every other page
+ * A WebContentsView is not a BrowserWindow: the subclass above never sees it, and the embedded child Signal
+ * account is exactly such a view (haituo-child-routes.js:801). Without this hook a child account opens as bare
+ * Signal — no translation, no panel, no rail — which is the multi-account feature he runs hundreds of accounts
+ * through. app's web-contents-created fires for every contents Electron makes, so widening the reach here is
+ * what makes an embedded account a real one.
+ *
+ * It does not widen the blast radius: inject() still refuses any page that is not background.html or file:, and
+ * isMainFrameContents still answers false for a <webview> guest (type "webview"), so WhatsApp and the web
+ * workspaces stay on js/haituo-wa-resident.js the way 1.6.9 left them.
+ */
+try {
+  electron.app.on("web-contents-created", (_event, contents) => {
+    try {
+      contents.on("did-finish-load", () => inject(contents));
+      contents.on("dom-ready", () => inject(contents));
+      contents.once("destroyed", () => bridge.forgetToken(contents.id));
+      attach(contents);
+    } catch (error) {
+      note("web-contents-created hook: " + error.message);
+    }
+  });
+} catch (error) {
+  note("web-contents-created hook unavailable: " + error.message);
 }
 
 

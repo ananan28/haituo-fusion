@@ -138,6 +138,86 @@ function source(profile) {
         || !!block.querySelector(".module-message__container--outgoing");
     }
 
+    /* ------------------------------------------------- the per-message controls 1.6.9 drew inside every row
+     * scripts/PARITY.md's audit row for this release: 「逐条消息「翻译本条消息 / 重试翻译 / 更新常驻译文」 —
+     * the 1.6.9 preload had it three times over (old-preload.js:962410 and the two page-code copies), and the
+     * injection layer had none of it: schedule() translated the whole screen and a row the user could not get
+     * translated had no button, no retry and no reason. Ive (scripts/signal-message-component-161.txt) is the
+     * reference bytes; this is that component restated as DOM, because the injected world has no React.
+     *
+     * Two nodes per row, and that split is deliberate. The text surface stays .haituo-signal-translation — the
+     * class haituo-layout.css lays out and every mount/visibility assertion in scripts/back-translation.test.cjs
+     * reads — and the controls go in a sibling .CaishengMessageTranslation, which keeps 1.6.9's own class name
+     * and its data-haituo-message-id so the row, the record and the DOM suites all speak one message id.
+     * Merging them would put buttons inside the node whose textContent is the translation.
+     *
+     * The request is 1.6.9's request, and this is what makes 常驻译文 actually resident: with messageId and
+     * purpose "chat" the route hands the job to haituoTranslateAttached (engine:608) and the answer is
+     * committed to the protected message store, instead of living only as long as this paint.
+     */
+    const STRIP_CLASS = "CaishengMessageTranslation";
+    const statuses = new WeakMap();
+
+    // HaituoIncomingTarget, taken verbatim from old-preload.js:21459. A row written in Chinese asks for
+    // English, anything else asks for Chinese, and links do not count as evidence of a language.
+    function incomingTarget(text) {
+      const content = String(text || "").replace(/https?:\/\/\S+|www\.\S+/giu, " ");
+      const han = (content.match(/\p{Script=Han}/gu) || []).length;
+      const latin = (content.match(/[a-z]+(?:['’][a-z]+)?/giu) || []).length;
+      return han > latin ? "en" : "zh-CN";
+    }
+
+    // HaituoFormatMessageParagraphs (old-preload.js:22004): keep a multi-paragraph message in paragraphs,
+    // because a provider that flattens \n\n into one wall of text makes a long message unreadable. It has no
+    // Signal dependency, so it ports as written.
+    function formatParagraphs(text, translation) {
+      const paragraphs = String(text || "").replace(/\r\n/gu, "\n").split(/\n\s*\n+/u).map(part => part.trim()).filter(Boolean);
+      const output = String(translation || "").trim();
+      if (paragraphs.length < 2 || !output) return output;
+      const existing = output.split(/\n\s*\n+/u).map(part => part.trim()).filter(Boolean);
+      if (existing.length === paragraphs.length) return existing.join("\n\n");
+      const lines = output.split(/\n+/u).map(part => part.trim()).filter(Boolean);
+      if (lines.length === paragraphs.length) return lines.join("\n\n");
+      const flat = output.replace(/\s*\n\s*/gu, " ").trim();
+      const candidates = [...flat.matchAll(/[。！？；;!?]|\.(?=\s|$)/gu)].map(match => match.index + match[0].length);
+      if (candidates.length < paragraphs.length - 1) candidates.push(...[...flat.matchAll(/\s+/gu)].map(match => match.index));
+      const sorted = [...new Set(candidates)].sort((a, b) => a - b);
+      const total = paragraphs.reduce((sum, part) => sum + part.length, 0);
+      let sourceLength = 0, previous = 0;
+      const parts = [];
+      for (let index = 0; index < paragraphs.length - 1; index += 1) {
+        sourceLength += paragraphs[index].length;
+        const target = Math.round(flat.length * sourceLength / total);
+        const remainingCuts = paragraphs.length - index - 2;
+        const remaining = sorted.filter(position => position > previous + 1 && position < flat.length);
+        const available = remaining.filter((position, candidateIndex) => remaining.length - candidateIndex - 1 >= remainingCuts);
+        if (!available.length) return output;
+        const boundary = available.reduce((best, position) => Math.abs(position - target) < Math.abs(best - target) ? position : best);
+        parts.push(flat.slice(previous, boundary).trim());
+        previous = boundary;
+      }
+      parts.push(flat.slice(previous).trim());
+      return parts.every(Boolean) ? parts.join("\n\n") : output;
+    }
+
+    /* Which message is this row? 1.6.9 read the id out of React props, which the injected world never sees. The
+     * 8.36.0 renderer emits it as an attribute on the row wrapper, measured in the shipped bytes at
+     * bundles/preload/main.js:5986786 — jsx(`div`,{"data-message-id":e.id,role:`listitem`,…}) — and the same
+     * core queries `[data-message-id]` inside a row at 6133631, so both shapes are read here.
+     */
+    function messageIdOf(block) {
+      const row = block.closest("[data-message-id]") || block.querySelector("[data-message-id]");
+      return String((row && row.getAttribute("data-message-id")) || "");
+    }
+
+    // The last ten bodies, cut to 6000 characters, exactly as Ive built its context (old-preload.js:960332).
+    function contextOf() {
+      const found = document.querySelectorAll(TEXT_SELECTORS[0]);
+      const list = [];
+      for (let at = Math.max(0, found.length - 10); at < found.length; at += 1) list.push((found[at].textContent || "") + "");
+      return list.join("\n").slice(-6000);
+    }
+
     function unmount(block) {
       const existing = block.nextElementSibling;
       if (existing && existing.classList && existing.classList.contains("haituo-signal-translation")) existing.remove();
@@ -155,6 +235,181 @@ function source(profile) {
       node.setAttribute("dir", "auto");
       node.textContent = text;
       block.insertAdjacentElement("afterend", node);
+    }
+
+    function makeButton(className, onClick) {
+      const button = document.createElement("button");
+      button.setAttribute("type", "button");
+      button.className = className;
+      button.addEventListener("click", onClick);
+      return button;
+    }
+
+    // Build the control row once per message element. Every label, title and disabled state is written by
+    // paintStrip, so one function owns what the user reads.
+    function ensureStrip(block, record) {
+      const status = statuses.get(block);
+      if (status && status.node && document.contains(status.node)) return status;
+      const strip = document.createElement("span");
+      strip.className = STRIP_CLASS;
+      strip.setAttribute("data-haituo-message-id", record.messageId || "");
+      strip.setAttribute("dir", "auto");
+      const bar = document.createElement("span");
+      bar.className = STRIP_CLASS + "__bar";
+      const error = document.createElement("span");
+      error.className = STRIP_CLASS + "__error";
+      error.setAttribute("role", "status");
+      const parts = {
+        bar, error,
+        action: makeButton(STRIP_CLASS + "__action", () => {
+          const current = remembered.get(block);
+          // 1.6.9's onClick was run(!!visible.translation): the same button that translates an untouched row
+          // re-translates a row that already has a line, and forces the durable record to be rewritten.
+          if (current) return void ask(block, current, !!current.forward);
+          // forget() drops every row verdict the moment a switch moves, but the row and its strip stay on
+          // screen. Returning here would make the button dead at exactly the moment he changed a setting, so the
+          // row is read again — and if the row really is gone, the status line says so instead of saying nothing.
+          translate(block);
+          const rebuilt = remembered.get(block);
+          if (rebuilt) return void ask(block, rebuilt, !!rebuilt.forward);
+          const missing = statuses.get(block);
+          if (missing) {
+            missing.note = "这条消息已经不在屏幕上，请滚到它的位置再点";
+            paintStrip(block, true);
+          }
+        }),
+        source: makeButton(STRIP_CLASS + "__copy", () => copyOut(block, "source")),
+        result: makeButton(STRIP_CLASS + "__copy", () => copyOut(block, "result")),
+      };
+      parts.source.setAttribute("aria-label", "复制原文");
+      parts.source.textContent = "📄";
+      parts.result.setAttribute("aria-label", "复制译文");
+      parts.result.textContent = "🌐";
+      bar.appendChild(parts.action);
+      strip.appendChild(bar);
+      strip.appendChild(error);
+      // Keep the text line first: mount() inserts it straight after the row, so the strip sits behind it.
+      const after = block.nextElementSibling;
+      const anchor = after && after.classList && after.classList.contains("haituo-signal-translation") ? after : block;
+      anchor.insertAdjacentElement("afterend", strip);
+      const next = { node: strip, parts, busy: false, error: "", note: "", copyMounted: false, paint: "" };
+      statuses.set(block, next);
+      paintStrip(block);
+      return next;
+    }
+
+    // navigator is not guaranteed in every world this string runs (the child views and the node harness), and a
+    // copy that silently does nothing is the failure mode this release keeps being told to avoid.
+    function copyOut(block, which) {
+      const record = remembered.get(block);
+      const status = statuses.get(block);
+      if (!record || !status) return;
+      const value = which === "source" ? record.text : record.forward;
+      const label = which === "source" ? "原文" : "译文";
+      const say = message => { status.error = ""; status.note = message; paintStrip(block, true); };
+      const clipboard = window.navigator && window.navigator.clipboard;
+      if (!value) return say("这条消息还没有" + label);
+      if (!clipboard || typeof clipboard.writeText !== "function") return say(label + "复制失败：本机没有剪贴板接口");
+      let written;
+      try {
+        written = clipboard.writeText(value);
+      } catch (error) {
+        return say(label + "复制失败：" + String((error && error.message) || error));
+      }
+      Promise.resolve(written).then(() => say(label + "已复制"), error => say(label + "复制失败：" + String((error && error.message) || error)));
+    }
+
+    function paintStrip(block, force) {
+      const status = statuses.get(block);
+      if (!status || !status.node || !document.contains(status.node)) return;
+      const record = remembered.get(block) || {};
+      const shown = !!record.forward;
+      // Ive's own label ladder: 翻译中… while a request is out, 重新翻译 once the row has a line, 重试翻译 after a
+      // failure, 翻译 otherwise — and the title says what the click does to the 常驻 record.
+      const label = status.busy ? "翻译中…" : shown ? "重新翻译" : status.error ? "重试翻译" : "翻译";
+      const title = shown ? "重新翻译并更新本条常驻译文" : "翻译本条消息";
+      const message = status.error || status.note || "";
+      const signature = [label, title, status.busy ? 1 : 0, shown ? 1 : 0, message].join("\0");
+      if (!force && signature === status.paint) return;
+      status.paint = signature;
+      const parts = status.parts;
+      parts.action.textContent = label;
+      parts.action.setAttribute("title", title);
+      parts.action.disabled = !!status.busy;
+      if (shown && !status.copyMounted) {
+        parts.bar.appendChild(parts.source);
+        parts.bar.appendChild(parts.result);
+        status.copyMounted = true;
+      } else if (!shown && status.copyMounted) {
+        parts.source.remove();
+        parts.result.remove();
+        status.copyMounted = false;
+      }
+      parts.error.textContent = message;
+    }
+
+    /* One function for the automatic pass and the button, because 1.6.9 had one: Ive's effect called run(false)
+     * when the row appeared and run(true) when the user clicked. `force` is what turns a cache read into a new
+     * provider call that overwrites the stored 常驻译文 (store:54 `if (stored && !request.forceRefresh) return
+     * stored`), and it is the reason 「重新翻译」 can disagree with a stale record.
+     */
+    function ask(block, record, force) {
+      const status = ensureStrip(block, record);
+      const ownGeneration = generation;
+      const epoch = policy.epoch;
+      const token = (status.token || 0) + 1;
+      status.token = token;
+      status.busy = true;
+      status.error = "";
+      status.note = "";
+      const request = {
+        text: record.text, source: "signal", group: record.isGroup, policyEpoch: epoch,
+        messageId: record.messageId, targetLanguage: incomingTarget(record.text), purpose: "chat",
+        context: contextOf(), forceRefresh: !!force, attachmentOnly: false, localMessageRecord: false,
+      };
+      // 1.6.9 named a provider on every call; here the non-forced call leaves it out so
+      // haituo-translate-routes.js:227 resolves stored.chatTranslationProvider from the settings the page
+      // cannot read in full (the page's copy of the config is redacted). A forced call names the smart
+      // retranslate service, which is a literal, not a key.
+      if (force) request.provider = "smart-retranslate";
+      paintStrip(block, true);
+      haituo.call("translate", request).then(result => {
+        if (status.token !== token || ownGeneration !== generation || policy.isStale(epoch)) return;
+        // Three ways to be stale, all of them real: the row was virtualised away, its text changed, or it
+        // re-decided (new record object) while the request was out — a bubble that only now shows its author
+        // line must not have an answer made under the private verdict written back onto it.
+        const now = remembered.get(block);
+        if (now !== record || !document.contains(block)) return;
+        // A result answers {text, provider, cached, attached}; a route that threw answers {ok:false, error}
+        // (haituo-bridge.js:150 hands the route's value through untouched, it never adds ok:true). Reading
+        // result.ok here is what made every packaged row look untranslated.
+        if (!result || result.ok === false || !result.text) {
+          status.busy = false;
+          // Every failure has to leave a sentence on screen. A route that threw answers {ok:false,error} with
+          // the message, but a bridge that resolved to null or to an empty answer carries none — and a row that
+          // goes back to looking untouched after a click is the one outcome he reports as「点了没反应」.
+          status.error = String((result && result.error) || "") || "翻译失败，点击重试";
+          paintStrip(block, true);
+          return;
+        }
+        const shown = formatParagraphs(record.text, result.text);
+        record.forward = shown;
+        now.forward = shown;
+        status.busy = false;
+        status.error = "";
+        mount(block, shown, ownGeneration);
+        paintStrip(block, true);
+        // Only ever after a successful mount: the 回译 line replaces the translation line in the same node, so
+        // asking before the first answer is on screen would leave a bare 回译： where no translation is.
+        if (!record.isOutgoing) backTranslate(block, record.text, shown, record.isGroup, ownGeneration, epoch);
+      }).catch(error => {
+        if (status.token !== token) return;
+        status.busy = false;
+        // The message the provider gave is what 1.6.9 printed; a network-layer failure with no message still
+        // has to say something a user can act on.
+        status.error = String((error && error.message) || "") || "翻译失败，点击重试";
+        paintStrip(block, true);
+      });
     }
 
     // 回译: at old-preload.js:9341494 (and again in the WhatsApp page code at 7326170) 1.6.9 took the text it had
@@ -200,8 +455,18 @@ function source(profile) {
       // Without isGroup here, a bubble that only now shows its author line would reuse the old record and never
       // ask again — which is how a group message slips past groupBackTranslationEnabled.
       if (known && known.generation === ownGeneration && known.text === text && known.epoch === epoch
-        && known.isGroup === isGroup && known.isOutgoing === isOutgoing) return;
-      remembered.set(block, { generation: ownGeneration, text, epoch, isGroup, isOutgoing });
+        && known.isGroup === isGroup && known.isOutgoing === isOutgoing) {
+        // Nothing to re-decide, but the row's own button still has to describe what is on screen: a manual
+        // pass changes the line without moving a switch or the generation.
+        paintStrip(block);
+        return;
+      }
+      const record = { generation: ownGeneration, text, epoch, isGroup, isOutgoing, messageId: messageIdOf(block), forward: "" };
+      remembered.set(block, record);
+      // The button is drawn whether or not a switch auto-translates this row. 1.6.9 mounted Ive for every
+      // non-quoted message and let its own click override the switches, and a row the switches hide is exactly
+      // the row he wants one entry point for.
+      ensureStrip(block, record);
       if (!policy.allows(isOutgoing ? "outgoing" : "incoming", isGroup)) {
         // 1.6.9 re-read allowed() on every render and set style.display from it, so a bubble whose group marker
         // only now appeared lost its line on the spot. policy.epoch only moves when a switch moves, so the
@@ -209,32 +474,10 @@ function source(profile) {
         unmount(block);
         return;
       }
-      // A sent bubble is 1.6.9's 发送回译 surface: one request over its own text, mounted plainly (Ive's effect
-      // calls run() once and run() calls records.translate once). Chaining the second request here would put a
-      // provider call on words the user typed himself, which is a request 1.6.9 never made for a row.
-      if (isOutgoing) {
-        haituo.call("translate", { text, source: "signal", group: isGroup, policyEpoch: epoch }).then(result => {
-          if (policy.isStale(epoch) || ownGeneration !== generation) return;
-          const now = remembered.get(block);
-          if (!now || now.text !== text || !document.contains(block)) return;
-          if (!policy.allows("outgoing", isGroup)) return;
-          if (!result || !result.ok || !result.text) return;
-          mount(block, result.text, ownGeneration);
-        }).catch(() => {});
-        return;
-      }
-      haituo.call("translate", { text, source: "signal", group: isGroup, policyEpoch: epoch }).then(result => {
-        // Three separate ways to be stale: the switches moved, the list virtualised this message away, or the
-        // text under this node changed while the request was out.
-        if (policy.isStale(epoch) || ownGeneration !== generation) return;
-        const now = remembered.get(block);
-        if (!now || now.text !== text || !document.contains(block)) return;
-        if (!result || !result.ok || !result.text) return;
-        mount(block, result.text, ownGeneration);
-        // Only ever after a successful mount: the 回译 line replaces the translation line in the same node, so
-        // asking before the first answer is on screen would leave a bare 回译： where no translation is.
-        backTranslate(block, text, result.text, isGroup, ownGeneration, epoch);
-      }).catch(() => {});
+      // A sent bubble is 1.6.9's 发送回译 surface: one request over its own text, mounted plainly. Chaining the
+      // second request here would put a provider call on words the user typed himself, which is a request
+      // 1.6.9 never made for a row — ask() keeps that split through record.isOutgoing.
+      ask(block, record, false);
     }
 
     let queued = false;
@@ -281,26 +524,55 @@ function source(profile) {
      * boot-info reports haituo-settings-panel as a pending feature.
      */
 
-    // The boot badge is the visible proof the layer is alive: top-left on purpose, because a floating entry
-    // anchored to the right edge of a wide window ends up off his screen.
-    haituo.call("boot-info").then(info => {
-      if (!info || !info.ok || document.getElementById("haituo-boot-badge")) return;
-      const label = () => "海拓 " + (info.release || info.profile) + " · Signal " + (info.signalProtocolVersion || "?")
-        + " · Electron " + info.electron + (info.pendingFeatures.length ? " · 待补 " + info.pendingFeatures.length : "");
-      const badge = document.createElement("button");
-      badge.id = "haituo-boot-badge";
-      badge.textContent = label();
-      badge.title = info.pendingFeatures.length ? "尚未接上的功能：" + info.pendingFeatures.join("、") : "海拓注入层已生效";
-      badge.addEventListener("click", () => {
-        // Clicking the badge opens the settings panel, which is why the entry point has to be on screen; the
-        // badge itself collapses to two characters so it never covers the conversation list.
-        if (window.Haituo.settings && window.Haituo.settings.toggle()) return;
-        badge.dataset.collapsed = badge.dataset.collapsed === "1" ? "0" : "1";
-        badge.textContent = badge.dataset.collapsed === "1" ? "海拓" : label();
+    /* The badge is the visible proof the layer is alive, in both directions.
+     *
+     * Success reads 海拓 1.7.5 · Signal 8.36.0 · Electron 44.1.0 and opens the settings panel; top-left on
+     * purpose, because a floating entry anchored to the right edge of a wide window ends up off his screen.
+     *
+     * Failure used to read nothing at all: run 46386410508 reported badge:false / bootInfo:null and every
+     * explanation after that (scheme not privileged, CORS preflight, a handler registered after ready, a throw
+     * inside the badge code) was unfalsifiable from the outside. So the page now says which one it hit, in the
+     * same spot, and the sentence is re-runnable — clicking it retries the bridge instead of leaving a dead
+     * label, which is the difference between a status and a button.
+     */
+    const announce = () => {
+      if (document.getElementById("haituo-boot-badge")) return;
+      haituo.call("boot-info").then(info => {
+        if (!info || !info.ok) throw Error((info && info.error) || "boot-info 没有返回内容");
+        if (document.getElementById("haituo-boot-badge")) return;
+        const label = () => "海拓 " + (info.release || info.profile) + " · Signal " + (info.signalProtocolVersion || "?")
+          + " · Electron " + info.electron + (info.pendingFeatures.length ? " · 待补 " + info.pendingFeatures.length : "");
+        const badge = document.createElement("button");
+        badge.setAttribute("id", "haituo-boot-badge");
+        badge.dataset.bridge = "ok";
+        badge.textContent = label();
+        badge.title = info.pendingFeatures.length ? "尚未接上的功能：" + info.pendingFeatures.join("、") : "海拓注入层已生效";
+        badge.addEventListener("click", () => {
+          // Clicking the badge opens the settings panel; the badge itself collapses to two characters so it
+          // never covers the conversation list.
+          if (window.Haituo.settings && window.Haituo.settings.toggle()) return;
+          badge.dataset.collapsed = badge.dataset.collapsed === "1" ? "0" : "1";
+          badge.textContent = badge.dataset.collapsed === "1" ? "海拓" : label();
+        });
+        (document.body || document.documentElement).appendChild(badge);
+        window.Haituo.boot = info;
+      }).catch(error => {
+        if (document.getElementById("haituo-boot-badge")) return;
+        const message = String((error && error.message) || error).slice(0, 180);
+        const badge = document.createElement("button");
+        badge.setAttribute("id", "haituo-boot-badge");
+        badge.dataset.bridge = "failed";
+        badge.textContent = "海拓注入层未连上主程序：" + message;
+        badge.title = "点击重试连接主程序";
+        badge.addEventListener("click", () => {
+          badge.remove();
+          announce();
+        });
+        (document.body || document.documentElement).appendChild(badge);
+        window.Haituo.bridgeError = message;
       });
-      (document.body || document.documentElement).appendChild(badge);
-      window.Haituo.boot = info;
-    }).catch(() => {});
+    };
+    announce();
   } + ")(" + JSON.stringify(String(profile || "signal-main")) + ", " + JSON.stringify(BRIDGE) + ");";
 }
 

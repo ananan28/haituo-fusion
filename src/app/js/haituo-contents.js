@@ -20,11 +20,35 @@ getType() answers the identical question and has existed far longer: a window's 
 inject": a page injected twice is visible and survivable, a page never injected is a dead product.
 */
 
+/*
+Which webContents types are a page of ours. Electron's own list is window | browserView | webview | remote |
+offscreen, and the distinction the layer cares about is main page versus embedded guest:
+
+  window      — the Signal shell and each profile's own window. Injected.
+  browserView — a WebContentsView added to the shell. This is how an embedded Signal account is shown
+                (haituo-child-routes.js:801), and a child account without the translation layer is not an
+                account: it must be injected, and inject() still refuses any page that is not background.html or
+                file:, so a WhatsApp view stays on its own driver.
+  offscreen   — the hidden backend window of a launched profile, which runs the same bundle and needs the same
+                settings push.
+  remote      — a devtools/remote frame. Not our page.
+  webview     — a <webview> guest (WhatsApp, Telegram, a web workspace). Owned by js/haituo-wa-resident.js.
+*/
+const OUR_PAGE_TYPES = new Set([ `window`, `browserView`, `offscreen` ]);
+
 function isMainFrameContents(contents, onProblem) {
     if (!contents) return false;
     try {
-        if (typeof contents.isMainFrame === `function`) return !!contents.isMainFrame();
-        if (typeof contents.getType === `function`) return contents.getType() === `window`;
+        // Prefer the direct answer when a runtime has it, but do not let a false here reject an embedded account:
+        // isMainFrame() has been measured missing on exactly the contents this release hands the window hook, and
+        // a dropped predicate used to mean no injection anywhere (CI run 46383524639).
+        if (typeof contents.isMainFrame === `function` && contents.isMainFrame() === true) return true;
+        if (typeof contents.getType === `function`) {
+            const type = String(contents.getType() || ``);
+            // An unknown type (including null, which Electron returns for a destroyed frame) still gets injected:
+            // a page injected twice is visible and survivable, a page never injected is a dead product.
+            return type ? OUR_PAGE_TYPES.has(type) : true;
+        }
     } catch (error) {
         // Say it once per caller rather than swallowing the reason; the caller decides whether to still mount.
         if (onProblem) onProblem(`main-frame probe failed: ` + String((error && error.message) || error));
@@ -40,11 +64,11 @@ function describeContents(contents) {
     const keys = [ `isMainFrame`, `getType`, `getURL`, `executeJavaScript` ].filter(key => typeof contents[key] === `function`);
     let url = ``;
     try {
-        url = String(contents.getURL && contents.getURL());
+        url = typeof contents.getURL === `function` ? String(contents.getURL()) : ``;
     } catch {}
     let type = ``;
     try {
-        type = String(contents.getType && contents.getType());
+        type = typeof contents.getType === `function` ? String(contents.getType()) : ``;
     } catch {}
     return `type=` + (type || `?`) + ` url=` + (url || `?`) + ` api=` + (keys.join(`,`) || `none`);
 }
