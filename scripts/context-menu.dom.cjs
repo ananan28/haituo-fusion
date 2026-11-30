@@ -87,7 +87,10 @@ function menus(){
   };
   const owner={isDestroyed:()=>false};
   install({electron:{clipboard:{writeText(text){record(['clipboard',text])}},Menu:{buildFromTemplate(items){const menu={items,calls:[],closed:false,popupWith:null,popup(options){this.popupWith=options;opened.push(this)},close(){this.closed=true}};return menu}}},contents,getWindow:()=>owner,log(){}});
-  return{contents,owner,opened,listenerCount:()=>listeners.length,destroy:()=>{destroyed=true},emit(params){for(const listener of listeners.slice())listener({preventDefault(){params.preventDefaults=(params.preventDefaults||0)+1}},params)}};
+  // emit() counts the cancels instead of leaving the property unset, so the suite can assert "never called"
+  // and "called exactly once" against the same number rather than reading undefined for the case that did
+  // nothing at all. Without this the empty-surface test passes for the wrong reason.
+  return{contents,owner,opened,listenerCount:()=>listeners.length,destroy:()=>{destroyed=true},emit(params){params.preventDefaults=0;for(const listener of listeners.slice())listener({preventDefault(){params.preventDefaults+=1}},params)}};
 }
 // One right click, both halves of the ported chain. First the page half: the click is dispatched against the
 // real message DOM and must come back uncanceled, because a contextmenu listener of our own would suppress
