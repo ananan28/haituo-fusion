@@ -870,6 +870,59 @@ shown. `contentView.getChildViews()` does not exist on Electron 44.1.0, so `atta
 that string is the honest answer, not a bug — and the `frame` reading is the first field that can disagree with the
 widget flag in the artifact instead of restating it.
 
+## Run 46520964203: the new fields arrived, and one of them proved my readout was blind
+
+This run tested `8756267`. macOS was green from step 5 through step 12 again, and its evidence gate had real bytes
+behind it this time: 36,086 log bytes, 112 `[haituo-boot]` lines, four `re-asserted after create` lines naming the
+pane each create was for, zero stuck panes. Its step 12 report reads four checks, all true.
+
+Windows failed step 12 on the same pane, in the same words, and the artifact is now readable where the last one was
+cut: the report's `fatal` came back at 2,266 bytes — inside the 2,600-byte cap instead of past it — with `frame` in
+the early keys, and the 94,710-byte log's single stuck line runs 804 bytes with its `frame=` clause at offset 185 and
+`paneCount` at 442, so both survive the 700-byte grab that a 300-byte cap would have thrown away. The cap and the
+`frame`-before-`panes` ordering are therefore not cosmetic: they are what made this run's sentence complete.
+
+```
+[haituo-boot] layer: inprocess pane (signal-ci-multi-2) is declared visible but its own page still reads
+document.visibilityState="hidden" after 3 read(s) and 3 repair(s) [flag > resize > re-attach(done)]:
+frame="unreadable" {"selected":"signal-ci-multi-2", … "paneCount":5,"frame":null,"panes":[ …
+```
+
+The word that matters is `unreadable`, and it is a finding about the instrument, not the product. `readFailures` is
+`[]` and the same pane answered `document.visibilityState` three times, so script execution worked; what never
+settled was my own page-side budget, because the deadline was checked *inside* the `requestAnimationFrame` callback.
+A pane that receives no frames can never reach the code that gives up on it. So the run cannot say whether Windows
+composits pane 2 — "not composited" and "cannot run script" collapsed into one string, which is precisely the
+ambiguity the readout was built to remove. It also shows up as the ladder's own witness carrying `"frame":null`
+beside `frame="unreadable"`: `describe()` is taken before the reading is stored on the view, which is correct
+behaviour (the witness shows what the *previous* repair read) but worth knowing when the two disagree.
+
+Fixed in this batch: the budget now also runs on a page timer, so the expression answers from the timer when no
+frame arrives, and the three states are separate values — `painted>0` composited, `painted:0` with `stopped:true`
+not composited, `"unreadable"` no script execution at all — plus `ms` so a slow-but-real read is distinguishable
+from a timeout. `scripts/pane-visibility.test.cjs` slices that expression out of the shipped file and runs it
+against a page that answers rAF nine times and a page that never does, so the fix is tested on the bytes CI ships
+rather than on a copy.
+
+macOS step 13 was silent for the third run in a row, for the reason the previous section predicted: the door
+resolved (`wa fixture reads the production will-attach-webview door from the fixture host window`), six guests were
+created, `Render process is gone: Error: Reason: killed, Exit Code: 2`, and the artifact has a 15,113-byte
+`wa-guest-startup.log` with **no `wa-guest-startup.json`**. `bounded()` made each read fatal-with-a-sentence, but
+the verdict still lived in a `finally` this process never reached. The fixture now writes as it learns: every check,
+every crash and a 2 s heartbeat persist `wa-guest-startup.json`, phase markers are recorded, and the whole run keeps
+inside a 60 s budget that is checked before each phase, so a step killed at the launcher's 90 s ceiling loses the
+tail of a run instead of the entire answer. `scripts/wa-guest-boot.test.cjs` drives the fixture's own sliced
+prelude — two checks and a stage, against a fake filesystem — and asserts the file on disk after each one names the
+check ids *and* the phase reached, cross-checks `DEADLINE_MS` against the kill timeout parsed out of
+`scripts/wa-guest-native-check.cjs`, and rejects any `await … executeJavaScript(`/`loadURL(` in the shipped file
+that is not wrapped.
+
+One gap this run made visible and this batch deliberately did not paper over: on Windows, step 12 dies at the first
+`inspect()` before any check is pushed, so its report carries `checks: []` and the `STARTUP-EVIDENCE-WRITTEN` gate
+never runs on the lane that needs it. The log is in the artifact regardless, so the evidence is not lost — only the
+summary line is — and moving that gate into the `finally` is a harness change to make when there is a Windows
+failure whose interpretation actually depends on it.
+
 ## Non-negotiables
 
 1. Never edit `src/app/bundles/**`, `background.html`, `stylesheets/manifest.css`, or `src/app/package.json`'s

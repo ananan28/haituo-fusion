@@ -214,18 +214,25 @@ function readPageVisibility(view, timeoutMs = 900) {
 
 /* The two readings that tell "Chromium is not producing frames for this pane" from "it paints the pane and only the
  * visibility push is missing", plus the renderer's own journal of the pushes it received (js/haituo-boot.js installs
- * it in the same payload as the identity). `painted` counts real requestAnimationFrame callbacks inside a 250 ms
- * budget: a renderer the browser considers hidden stops getting them, so painted 3 with visibilityState "hidden"
- * means the compositor and the flag disagree, and painted 0 means the whole child window is genuinely not being
- * drawn. The journal says whether the document ever received a visibility notification at all. Bounded like the read
- * above — a pane that cannot answer is reported as unable to answer, never as an answer.
+ * it in the same payload as the identity). `painted` counts real requestAnimationFrame callbacks: a renderer the
+ * browser considers hidden stops getting them, so painted 3 with visibilityState "hidden" means the compositor and
+ * the flag disagree, and painted 0 means the child window is genuinely not being drawn. The journal says whether the
+ * document ever received a visibility notification at all.
+ *
+ * Run 46520964203's first reading came back `frame:"unreadable"` on Windows while the same pane answered
+ * `document.visibilityState` three times — which is what a page-side deadline written inside the rAF callback looks
+ * like when no callback ever arrives: the promise cannot settle, so "not composited" and "cannot execute script"
+ * collapse into one word. The budget therefore now runs on a page timer as well, and the three answers are distinct:
+ * `painted>0` composited, `painted:0` with `stopped:true` not composited, `"unreadable"` no script execution at all.
  */
 function readPageFrameTruth(view, timeoutMs = 1400) {
   const contents = view?.webContents;
   if (!contents || contents.isDestroyed?.() || typeof contents.executeJavaScript !== "function") return Promise.resolve("gone");
-  const expression = "(async()=>{let painted=0;await new Promise(resolve=>{const deadline=Date.now()+250;"
-    + "const tick=()=>{painted+=1;if(painted>=3||Date.now()>deadline)return resolve();requestAnimationFrame(tick)};"
-    + "requestAnimationFrame(tick)});return {painted,visibility:document.visibilityState,focus:document.hasFocus(),"
+  const expression = "(async()=>{let painted=0,stopped=false;const began=performance.now();"
+    + "await new Promise(resolve=>{let settled=false;const done=()=>{if(settled)return;settled=true;resolve()};"
+    + "const tick=()=>{painted+=1;if(painted>=3)return done();requestAnimationFrame(tick)};"
+    + "requestAnimationFrame(tick);setTimeout(()=>{stopped=painted<3;done()},300)});return {painted,stopped,"
+    + "visibility:document.visibilityState,focus:document.hasFocus(),ms:Math.round(performance.now()-began),"
     + "journal:(window.__haituoVisibilityJournal||[]).slice(-8)}})()";
   return new Promise(resolve => {
     let settled = false;

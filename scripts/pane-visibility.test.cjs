@@ -423,3 +423,36 @@ test('a repair that worked still says what the pane was doing while it was belie
   assert.equal(first.__haituoFrameTruth,undefined,'a pane that was never doubted is not billed for the read: '+first.webContents.frameCalls);
   assert.equal(first.webContents.frameCalls,0);
 });
+
+/* Run 46520964203, Windows step 12: the first frame reading of the shipped ladder came back `frame:"unreadable"`
+ * while the very same pane had answered `document.visibilityState` three times. That is not a product fact, it is a
+ * bug in the readout: the page-side deadline lived inside the requestAnimationFrame callback, so a pane that gets no
+ * frames at all — which is precisely the case worth measuring — could never settle its own promise and collapsed
+ * into the same word as "the renderer will not run script". These tests execute the shipped expression against
+ * fake page environments, so all three answers are distinguished here rather than in a 20-minute CI run.
+ */
+test('the shipped frame expression separates "no frames" from "no script" from "frames but hidden"',async()=>{
+  const shipped=fs.readFileSync(path.join(__dirname,'..','src','app','js','haituo-child-routes.js'),'utf8');
+  const began=shipped.indexOf('const expression = "(async()=>{let painted=0,stopped=false;');
+  assert.ok(began>0,'the expression must stay a single readable statement: '+began);
+  const built=new Function(shipped.slice(began,shipped.indexOf('";',began)+2)+';return expression;')();
+  assert.match(built,/setTimeout\(\(\)=>\{stopped=painted<3;done\(\)\},300\)/u,'the page-side budget must live outside the frame callback: '+built);
+  const run=async({frames,frozen=false,visibility='hidden',journal=['hidden@12']})=>{
+    const raf=fn=>{if(frames>0){frames-=1;setTimeout(fn,8)}};
+    return new Function('requestAnimationFrame','setTimeout','performance','document','window',`return ${built}`)(
+      raf,frozen?()=>{}:((fn,ms)=>setTimeout(fn,ms)),{now:()=>Date.now()%1000000},
+      {visibilityState:visibility,hasFocus:()=>true},{__haituoVisibilityJournal:journal});
+  };
+  const composited=await run({frames:9,visibility:'visible'});
+  assert.deepEqual([composited.painted,composited.stopped,composited.visibility],[3,false,'visible'],'a drawing pane says painted 3, stopped false: '+JSON.stringify(composited));
+  assert.deepEqual(composited.journal,['hidden@12'],'and it carries the renderer\'s own visibility journal');
+  assert.ok(composited.ms<300,'the frame count arrives inside the page budget, not after it: '+composited.ms);
+  const hiddenButDrawing=await run({frames:9,visibility:'hidden'});
+  assert.deepEqual([hiddenButDrawing.painted,hiddenButDrawing.stopped,hiddenButDrawing.visibility],[3,false,'hidden'],
+    'painted while hidden is the disagreement this whole ladder exists to name: '+JSON.stringify(hiddenButDrawing));
+  const starved=await run({frames:0});
+  assert.deepEqual([starved.painted,starved.stopped],[0,true],'no frames at all is its own answer now, not "unreadable": '+JSON.stringify(starved));
+  assert.ok(starved.ms>=280,'the starved reading waits for its budget, so the count is a real zero: '+starved.ms);
+  const slow=await readPageFrameTruth({webContents:{isDestroyed:()=>false,executeJavaScript:()=>new Promise(()=>{})}},120);
+  assert.equal(slow,'unreadable','a page that runs neither frames nor timers still costs one bounded word');
+});

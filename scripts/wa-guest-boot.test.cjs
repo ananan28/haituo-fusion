@@ -600,32 +600,67 @@ test('an account window does not run the shell fixture',async()=>{
   }
 });
 
-/* Run 46516052978, macOS step 13: the gate answered, six guests were created, slot 5's renderer died with
- * `killed, exit code 2`, and the report file never appeared — the step ended as WA_GUEST_TEST_TIMEOUT from the
- * outer harness 90s later. The reason is structural: `await state.guest.executeJavaScript(...)` on a renderer that
- * is gone never settles, so the catch and the persist in the finally were never reached. A step that cannot die is
- * a step that cannot report, so every surface that answers through a renderer goes through `bounded` and the crash
- * event keeps its own reason and exit code.
+/* Run 46516052978 then run 46520964203, macOS step 13, twice the same silence: the gate answered, six guests were
+ * created, a guest renderer died with `killed, exit code 2`, and the artifact had `wa-guest-startup.log` but no
+ * `wa-guest-startup.json` at all. Bounding the awaits was necessary and not sufficient — the report lives in the
+ * `finally`, and the step can also end by scripts/wa-guest-native-check.cjs sending SIGTERM at its 90 s ceiling, or
+ * by Electron taking the process down with the renderer. So the verdict is now written as it is learned. The
+ * fixture's own prelude is sliced out of the shipped file and driven here: a persistence rule that only exists in a
+ * comment is exactly how this step stayed blind for three runs.
  */
-test('the fixture bounds every renderer await, so a dead guest leaves a report instead of a timeout',()=>{
+test('the fixture writes its verdict as it learns it, and keeps inside the launcher ceiling that killed it',async()=>{
   const fixture=fs.readFileSync(js('haituo-wa-guest-fixture.js'),'utf8');
-  const began=fixture.indexOf('const bounded=');
-  const line=fixture.slice(began,fixture.indexOf('\n',began));
-  assert.ok(began>0&&line.includes('Promise.race'),'the helper has to race the renderer, not wrap it: '+line);
-  const never=new Promise(()=>{});
-  const raced=new Function('never',`${line};return bounded(never,'guest 5 page read',20)`)(never);
-  return raced.then(()=>assert.fail('a promise that never settles must not settle the step'),error=>{
-    assert.match(String(error.message),/^guest 5 page read did not answer in 20ms$/u,'the sentence names the read and the budget: '+error.message);
-    /* The scan is what keeps the next edit honest: an unwrapped await on a renderer is the exact bug that lost the
-     * report, and it would otherwise read as a passing suite because nothing in here re-creates a dead guest. */
-    const renderer=/\bawait\b[^\n]*(executeJavaScript\(|\.loadURL\()/gu;
-    const unwrapped=[];
-    for(const [index,text] of fixture.split('\n').entries()){
-      if(renderer.test(text)&&!text.includes('bounded('))unwrapped.push(`${index+1}: ${text.trim().slice(0,80)}`);
-      renderer.lastIndex=0;
-    }
-    assert.deepEqual(unwrapped,[],'every renderer await in the fixture is a bounded one: '+unwrapped.join(' | '));
-    assert.match(fixture,/guest\.on\('render-process-gone',[^\n]*reason[^\n]*exitCode/u,'a killed renderer has to say why it died, not just that it did');
-    assert.match(fixture,/await until\(\(\)=>guests\.size===6[^\n]*slotState/u,'and a wait that times out names the slots it was still waiting for');
-  });
+  const from=fixture.indexOf('const report={scope:');
+  const to=fixture.indexOf('\n',fixture.indexOf('const bounded=',from));
+  assert.ok(from>0&&to>from,'the prelude has to stay sliceable: '+{from,to});
+  const prelude=fixture.slice(from,to);
+  const writes=[];
+  const fakeFs={mkdirSync(){},writeFileSync:(file,data)=>writes.push({file,data})};
+  const api=new Function('fs','path','reportPath','process','wait',prelude+';return {report,check,stage,persist,bounded,requireBudget,left,DEADLINE_MS,until}')(
+    fakeFs,require('node:path'),'C:\\out\\wa-guest-startup.json',{versions:{node:'x'}},ms=>new Promise(r=>setTimeout(r,ms)));
+  assert.deepEqual(writes,[],'nothing is written before anything is known');
+  api.check('GUEST-0-SANDBOX-PRELOAD',true,{page:{url:'u'}});
+  assert.equal(writes.length,1,'a check lands on disk immediately, not at the end of the step: '+writes.length);
+  assert.match(writes[0].data,/"id": "GUEST-0-SANDBOX-PRELOAD"/u,'the written bytes are the verdict itself: '+writes[0].data.slice(0,120));
+  assert.throws(()=>api.check('SLOW-RESOURCE-NO-STARTUP-OVERLAY',false,{loads:1}),/failed: \{"loads":1\}/u);
+  assert.equal(writes.length,2,'and a failing check is written before its throw unwinds, because the throw may be the last thing this process does: '+writes.length);
+  api.stage('six-initialized');
+  assert.equal(writes.length,3,'phase markers persist too');
+  /* The written bytes are pretty-printed JSON, so the shape is read back rather than matched at an offset: an earlier
+   * draft of this assertion keyed on `"stages": [ {"label"` and passed nothing but its own whitespace. What has to be
+   * true is that a killed step still leaves a readable answer — the checks learned so far and the phase it reached.
+   */
+  const onDisk=JSON.parse(writes[2].data);
+  assert.deepEqual(onDisk.stages.map(x=>x.label),['six-initialized'],'the report says how far the run got: '+JSON.stringify(onDisk.stages));
+  assert.deepEqual(onDisk.checks.map(x=>[x.id,x.ok]),[['GUEST-0-SANDBOX-PRELOAD',true],['SLOW-RESOURCE-NO-STARTUP-OVERLAY',false]],
+    'both verdicts, including the one whose throw unwound the step: '+JSON.stringify(onDisk.checks.map(x=>[x.id,x.ok])));
+  assert.equal(typeof onDisk.elapsedMs,'number','and the write is stamped, so a later run can tell a stale tail from a fresh one');
+  const began=Date.now();
+  await api.bounded(new Promise(()=>{}),'guest 5 page read',20).then(
+    ()=>assert.fail('a renderer that never answers must not park the step'),
+    error=>{
+      assert.match(String(error.message),/^guest 5 page read did not answer in \d+ms$/u,'the sentence names the read and the budget it used: '+error.message);
+      assert.ok(Date.now()-began<4000,'the race really fires, on a floor long enough for a healthy read: '+String(Date.now()-began)+'ms');
+    });
+  const waited=Date.now()-began;
+  assert.ok(waited>=1000,'a clamped budget never falls under the floor that would fail a live renderer: '+waited+'ms');
+  assert.throws(()=>api.requireBudget(99999,'the crash-recovery round'),/fixture budget exhausted before the crash-recovery round/u);
+  assert.match(api.report.scope,/SIX_WEBVIEWS/u,'the slice is the real fixture prelude, not a stub');
+  // The numbers have to agree across the two files, because the launcher's kill is what has been eating the report.
+  const launcher=fs.readFileSync(path.join(root,'scripts','wa-guest-native-check.cjs'),'utf8');
+  const kill=Number(launcher.match(/child\.kill\(\);[^\n]*?,(\d{4,7})\)/u)[1]);
+  assert.ok(api.DEADLINE_MS+25000<=kill,'fixture budget '+api.DEADLINE_MS+'ms plus launch and teardown has to fit under the '+kill+'ms kill: '+{deadline:api.DEADLINE_MS,kill});
+  /* An unwrapped renderer await is the same bug in a new place, so the whole file is scanned, not just this prelude. */
+  const renderer=/\bawait\b[^\n]*(executeJavaScript\(|\.loadURL\()/gu;
+  const unwrapped=[];
+  for(const [index,text] of fixture.split('\n').entries()){
+    if(renderer.test(text)&&!text.includes('bounded('))unwrapped.push(`${index+1}: ${text.trim().slice(0,80)}`);
+    renderer.lastIndex=0;
+  }
+  assert.deepEqual(unwrapped,[],'every renderer await in the fixture is a bounded one: '+unwrapped.join(' | '));
+  assert.match(fixture,/guest\.on\('render-process-gone',[^\n]*reason[^\n]*exitCode[^\n]*persist\(\)/u,'a killed renderer says why it died and writes it down at once');
+  assert.match(fixture,/const heartbeat=setInterval\(persist,2000\)/u,'a SIGTERM between two checks still leaves a report');
+  assert.match(fixture,/if\(heartbeat\.unref\)heartbeat\.unref\(\)/u,'and the heartbeat cannot keep a finished process alive');
+  assert.match(fixture,/clearInterval\(heartbeat\)/u,'the finally stops it before writing the authoritative verdict');
+  assert.match(fixture,/await until\(\(\)=>guests\.size===6[^\n]*slotState/u,'a wait that times out names the slots it was still waiting for');
 });
