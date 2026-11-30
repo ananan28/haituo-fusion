@@ -174,7 +174,9 @@ function makeSetHandlerHarness({ initialVersion = 0, inprocess = false } = {}) {
     webContents: contentsEvent(name), contentView: { addChildView: () => {}, removeChildView: () => {} }, once: () => {}, on: () => {},
   });
   const viewsCreated = [];
-  const WebContentsView = function View(options) { viewsCreated.push(options); this.options = options; this.webContents = contentsEvent('view'); this.setBounds = () => {}; this.setVisible = () => {}; };
+  // The instances too, not only their options: R3 checks a property the port sets on the view itself.
+  const createdViews = [];
+  const WebContentsView = function View(options) { viewsCreated.push(options); createdViews.push(this); this.options = options; this.webContents = contentsEvent('view'); this.setBounds = () => {}; this.setVisible = () => {}; };
   const ipcHandlers = new Map();
   const electron = {
     app: Object.assign(new EventEmitter(), { isReady: () => true, getPath: () => tmp, quit: () => {}, exit: () => {}, whenReady: () => Promise.resolve(), setBadgeCount: () => {} }),
@@ -227,7 +229,7 @@ function makeSetHandlerHarness({ initialVersion = 0, inprocess = false } = {}) {
   // The live stamp guard is installMain's own counter, seeded from this instance above; a rejected frame leaves it
   // untouched and only a frame accepted through the real relay advances it. settings.apply() also proves the file
   // was writable for this session, which is what makes an unstamped legacy patch admissible at all.
-  return { settings, sent, fakeChild, cleanup: restore, log, state: installed.state, channels: installed.channels, electron, ipcHandlers, publishedVersion, spawns, viewsCreated, tmp };
+  return { settings, sent, fakeChild, cleanup: restore, log, state: installed.state, channels: installed.channels, electron, ipcHandlers, publishedVersion, spawns, viewsCreated, createdViews, tmp };
 }
 
 async function askChildToSave(harness, config) {
@@ -616,13 +618,19 @@ test('1.5.9: Escape still closes settings from Haituo; child windows forward the
 });
 
 /* ------------------------------------------- the child's own data directory (1.6.9's isolation, restated)
- * A launched account is a second Electron process running the same bundle. Official 8.36.0 already understands
- * --storage-path= (measured in src/app/bundles/main.js: r.t.has(`storagePath`) → mkdirSync(cd,{recursive:!0}) →
- * app.setPath(`userData`, cd)), so the upgrade needs the argument, not a splice. Without it both accounts open
- * the same config.json and the same SQLCipher file, which is one account with a lock fight and the reason
- * CHILD-VIEW-BOOTSTRAP-AND-SQL could not reach an initialised renderer.
+ * A launched account is a second Electron process running the same bundle. Without its own user data directory it
+ * opens the main account's config.json and the main account's SQLCipher file — one account with a lock fight,
+ * which is what made CHILD-VIEW-BOOTSTRAP-AND-SQL unable to reach an initialised renderer.
+ *
+ * The port used to try to get that from a command-line argument, and run 46402442363 measured the cost of the
+ * mistake: the child logged `userData: C:\Users\runneradmin\AppData\Roaming\Signal`, the same directory the main
+ * account owns, and the gate found no `Haituo/SignalProfiles/<id>` folder at all. The reason is proved below from
+ * the publisher's own bytes: `--storage-path` is not a switch Signal reads (its `storagePath` is a node-config
+ * key, code unit 445710, and the literal string `storage-path` appears nowhere in bundles/main.js). The redirect
+ * is owned-layer work, and js/haituo-boot.js does it before requiring the bundle — scripts/injection-layer.test
+ * .cjs executes boot and proves the directory really appears, which is the half this suite cannot.
  */
-test('R3: a launched account is spawned with its own SignalProfiles directory, not the main one', async () => {
+test('R3: a launched account is spawned as its own profile and the core is proved not to take a storage switch', async () => {
   const harness = makeSetHandlerHarness();
   try {
     const launch = harness.ipcHandlers.get('caisheng:launch-signal-profile');
@@ -630,20 +638,21 @@ test('R3: a launched account is spawned with its own SignalProfiles directory, n
     await launch({}, 'signal-1');
     const spawned = harness.spawns.at(-1);
     assert.ok(spawned, 'launching an account must spawn a process, saw ' + harness.spawns.length + ' spawns');
-    assert.ok(spawned.args.includes('--caisheng-profile=signal-1'), 'the child still has to know which account it owns: ' + JSON.stringify(spawned.args));
-    const storage = spawned.args.find(arg => arg.startsWith('--storage-path='));
-    assert.ok(storage, 'the child was launched with no --storage-path, so it opens the main account\'s config.json: ' + JSON.stringify(spawned.args));
-    assert.equal(storage, '--storage-path=' + path.join(harness.tmp, 'Haituo', 'SignalProfiles', 'signal-1'),
-      '1.6.9 kept every account under appData/Haituo/SignalProfiles/<id>, and the packaged regression reads the database back from there');
+    assert.ok(spawned.args.includes('--caisheng-profile=signal-1'), 'the child has to be told which account it owns: ' + JSON.stringify(spawned.args));
+    const main = fs.readFileSync(path.join(__dirname, '..', 'src', 'app', 'bundles', 'main.js'), 'utf8');
+    assert.ok(!main.includes('storage-path'), 'if the publisher ever does read a --storage-path switch, this comment is stale and the owned redirect should defer to it');
+    assert.ok(main.includes('storagePath'), 'the harness must actually be reading the file that holds the storagePath config key, not an empty string');
+    const boot = fs.readFileSync(path.join(__dirname, '..', 'src', 'app', 'js', 'haituo-boot.js'), 'utf8');
+    assert.match(boot, /app\.setPath\("userData", dir\)/u, 'the child directory comes from boot, which runs before Signal resolves its paths');
+    assert.match(boot, /"Haituo", "SignalProfiles", profile/u, 'and it is the same 1.6.9 location the packaged regression reads the database back from');
     await launch({}, 'signal-2');
-    const second = harness.spawns.at(-1).args.find(arg => arg.startsWith('--storage-path='));
-    assert.ok(second && second !== storage, 'a second account must not share the first one\'s directory: ' + second);
-    // A refused id may not reach a path at all, and may never be interpolated into one.
+    assert.ok(harness.spawns.at(-1).args.includes('--caisheng-profile=signal-2'), 'a second account is a second profile, not the first one again');
+    // An refused id may not reach a path at all, and may never be interpolated into one.
     const before = harness.spawns.length;
     let refused = null;
     try { await launch({}, '../evil'); } catch (error) { refused = String(error.message); }
     assert.equal(harness.spawns.length, before, 'an id the route rejects must not spawn a process');
-    assert.ok(!refused || !refused.includes('storage-path'), 'the rejection message must not echo a path: ' + refused);
+    assert.ok(!refused || !refused.includes('SignalProfiles'), 'the rejection message must not echo a path: ' + refused);
     assert.ok(!JSON.stringify(harness.spawns).includes('..'), 'no spawn argument may climb out of the profile root');
   } finally { harness.cleanup(); }
 });
@@ -670,7 +679,8 @@ test('R3: an embedded account view is created with the owned preload that opens 
     assert.equal(prefs.partition, 'persist:haituo-signal-signal-1', 'one storage partition per account stays');
     assert.deepEqual(prefs.additionalArguments, ['--caisheng-inprocess', '--caisheng-renderer-profile=signal-1'],
       'and the flags haituo-page-preload.js reads to decide whether to relay ipc');
-    const storage = harness.spawns.at(-1).args.find(arg => arg.startsWith('--storage-path='));
-    assert.ok(storage, 'the view and its backend must point at the same account directory');
+    const storage = harness.createdViews[0].__haituoData;
+    assert.equal(storage, path.join(harness.tmp, 'Haituo', 'SignalProfiles', 'signal-1'),
+      'the view and the process behind it must point at the same account directory, or the pane opens an empty profile');
   } finally { harness.cleanup(); }
 });

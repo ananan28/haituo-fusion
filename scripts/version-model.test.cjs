@@ -53,6 +53,27 @@ test('the staged app keeps Signal\'s version and carries ours beside it',t=>{
   assert.match(fs.readFileSync(path.join(app,'js/caisheng-webview-preload.js'),'utf8'),new RegExp('海拓 '+project.versions.windows+' ','u'),'settings badge shows the release version');
 });
 
+/* ======================================= the app must open the data directory 1.6.9 already filled
+ * Run 46402442363's packaged log shows the candidate running as `C:\Users\runneradmin\AppData\Roaming\Signal`.
+ * That is not a cosmetic label: Electron builds the userData path from app.getName(), which is package.json's
+ * productName (or name), and src/app/package.json had been taken from the publisher whole. 1.6.9 shipped
+ * name "haituo" / productName "海拓", so every account he registered lives under %APPDATA%\海拓. A release whose
+ * whole purpose is "1.6.9 with a newer protocol" must not answer him with an empty profile list on first
+ * launch, so the identity fields are pinned here — while pkg.version stays Signal's, because Signal reads
+ * that one out of this file to build its registration user agent (see build.py's stamp_versions).
+ */
+test('the app is named Haituo, so an upgraded install opens 1.6.9’s own data directory',()=>{
+  const pkg=JSON.parse(fs.readFileSync(path.join(root,'src/app/package.json'),'utf8'));
+  assert.equal(pkg.name,'haituo','package.json name is the app id, not the publisher’s');
+  assert.equal(pkg.productName,'海拓','app.getName() prefers productName, and that names the userData folder');
+  assert.equal(pkg.desktopName,'haituo.desktop');
+  assert.doesNotMatch(String(pkg.author?.name||''),/Signal/u,'the shipped metadata must not claim Signal authorship');
+  assert.equal(pkg.version,upstream.signalVersion,'except the version: Signal turns it into its registration user agent');
+  const buildSrc=fs.readFileSync(path.join(root,'scripts/build.py'),'utf8');
+  const builderProduct=(buildSrc.match(/'productName'\s*:\s*'([^']+)'/u)||[])[1];
+  assert.equal(builderProduct,pkg.productName,'the installer and the running app must be the same product');
+});
+
 test('stamping refuses an app directory whose badge is missing',t=>{
   const {tmp,app}=stage();t.after(()=>fs.rmSync(tmp,{recursive:true,force:true}));
   const file=path.join(app,'js/caisheng-webview-preload.js');

@@ -1,16 +1,15 @@
 {
   "$schema": "./package.schema.json",
   "private": true,
-  "name": "signal-desktop",
-  "productName": "Signal",
-  "description": "Private messaging from your desktop",
-  "desktopName": "signal.desktop",
-  "repository": "https://github.com/signalapp/Signal-Desktop.git",
+  "name": "haituo",
+  "productName": "海拓",
+  "description": "海拓多账号翻译工作台",
+  "desktopName": "haituo.desktop",
+  "repository": "https://github.com/ananan28/haituo-fusion",
   "version": "8.36.0",
   "license": "AGPL-3.0-only",
   "author": {
-    "name": "Signal Messenger, LLC",
-    "email": "support@signal.org"
+    "name": "Haituo"
   },
   "browserslist": "last 1 chrome versions",
   "main": "js/haituo-boot.js",

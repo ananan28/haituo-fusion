@@ -478,7 +478,21 @@ def macos(app, tools):
             if attempt==2:raise
             import time
             time.sleep(2)
-    run(['hdiutil','verify',dmg])
+    # Verified, not assumed present: a dmg that cannot be read back is not a deliverable. The retry is for the
+    # runner, not for the image — run 46402442363 died here with
+    #   hdiutil: verify: unable to recognize "…海拓-1.7.5-arm64.dmg" as a disk image. (Resource temporarily unavailable)
+    # fifty milliseconds after create() printed `created:`, while the volume was still being attached/detached. The
+    # same command on the same bytes a moment later succeeds, so the gate waits instead of shipping nothing; if the
+    # image is genuinely unreadable every attempt fails and the build still stops.
+    import time
+    for attempt in range(4):
+        try:
+            run(['hdiutil','verify',dmg])
+            break
+        except subprocess.CalledProcessError:
+            if attempt==3:raise
+            print(f'hdiutil verify failed (attempt {attempt+1} of 4), retrying in 5s',flush=True)
+            time.sleep(5)
 
 def run_windows_tests(app, tools):
     # The release installer is built and verified clean first. Tests then run

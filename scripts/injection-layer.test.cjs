@@ -463,8 +463,47 @@ test('the main profile claims the single-instance lock and a child profile never
   const {electron:childElectron}=makeElectron();
   let childClaims=0;
   childElectron.app.requestSingleInstanceLock=()=>{childClaims++;return false};
-  loadBootWith(childElectron,['--caisheng-profile=caisheng-3']);
+  // signal-3, not an invented name: js/haituo-child-routes.js only ever launches ids matching PROFILE_ID
+  // (^signal-[a-zA-Z0-9_-]{1,64}$) and boot now applies the same shape, so the suite launches what the product does.
+  loadBootWith(childElectron,['--caisheng-profile=signal-3']);
   assert.equal(childElectron.app.requestSingleInstanceLock(),true,'a child profile must never hear "no": official 8.36.0 answers "no" with app.exit() and the account window is gone before it draws');
   assert.equal(childClaims,0,'and it must reach that answer without asking, because asking is what would take the lock away from the main profile');
 
+});
+
+/*
+ * A child profile is a second Electron process running the same install. If it keeps the default user data
+ * directory it opens the main account's config.json and the main account's SQLCipher file, which is one account
+ * with a lock fight rather than two accounts. 1.6.9 did the redirect inside its splice; run 46402442363 measured
+ * the port without it — the child logged `userData: C:\Users\runneradmin\AppData\Roaming\Signal` and the packaged
+ * gate found no `Haituo/SignalProfiles/<id>` folder at all, so no child had a database of its own.
+ */
+test('a child profile gets its own user data directory before Signal’s bundle is required',()=>{
+  const appData=fs.mkdtempSync(path.join(os.tmpdir(),'haituo-userdata-'));
+  const {electron}=makeElectron();
+  const paths=[];
+  let hardwareOff=0;
+  electron.app.getPath=key=>key==='appData'?appData:os.tmpdir();
+  electron.app.setPath=(key,value)=>{paths.push([key,value])};
+  electron.app.disableHardwareAcceleration=()=>{hardwareOff++};
+  loadBootWith(electron,['--caisheng-profile=signal-9']);
+  const expected=path.join(appData,'Haituo','SignalProfiles','signal-9');
+  assert.deepEqual(paths,[['userData',expected]],'the child must be told exactly one userData, its own profile directory');
+  // Self-proving, not string-matching: the directory has to really exist, because app.setPath to a missing folder
+  // is what makes Signal fail to create its database.
+  assert.equal(fs.existsSync(expected),true,'boot must create the directory it redirects to');
+  assert.equal(process.env.HAITUO_PROFILE,'signal-9','and the process must know which account it owns');
+  assert.equal(hardwareOff,process.platform==='darwin'?0:1,'1.6.9 turned the GPU off for every non-mac child; a child sharing the shell’s GPU context is what made embedded accounts stutter');
+
+  // An identifier that is not a profile is not a path: 1.6.9 fell back to the main profile rather than honouring
+  // argv, and the fallback is what stops a stray --caisheng-profile= from minting data directories.
+  const stray=fs.mkdtempSync(path.join(os.tmpdir(),'haituo-userdata-'));
+  const {electron:strayElectron}=makeElectron();
+  const strayPaths=[];
+  strayElectron.app.getPath=key=>key==='appData'?stray:os.tmpdir();
+  strayElectron.app.setPath=(key,value)=>{strayPaths.push([key,value])};
+  loadBootWith(strayElectron,['--caisheng-profile=../../escape']);
+  assert.deepEqual(strayPaths,[],'an unusable identifier must not redirect anything');
+  assert.equal(fs.existsSync(path.join(stray,'Haituo')),false,'and it must not create a directory outside the profile set');
+  assert.equal(process.env.HAITUO_PROFILE,'signal-main','an unusable identifier is the main profile, exactly as 1.6.9 treated it');
 });

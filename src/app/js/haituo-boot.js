@@ -31,8 +31,16 @@ function note(message) {
  * what the multi-account window set needs. This has to run before Signal's module resolves its paths.
  */
 const PREFIX = "--caisheng-profile=";
+// The same shape js/haituo-child-routes.js:PROFILE_ID accepts, and the same reason: this string reaches a
+// filesystem path below, so nothing looser than a fixed prefix plus a safe identifier may be honoured.
+const PROFILE_ID = /^signal-[a-zA-Z0-9_-]{1,64}$/u;
 const profileArg = process.argv.find(arg => arg.startsWith(PREFIX));
-const profile = profileArg ? profileArg.slice(PREFIX.length) : "signal-main";
+// An unusable identifier is not a profile: 1.6.9's splice fell back to the main profile rather than trusting it
+// (`Qu && /^signal-[a-zA-Z0-9_-]{1,64}$/u.test(Qu) ? Qu : 'signal-main'`), and the fallback is what keeps a
+// mistyped argument from creating a stray data directory.
+const profile = profileArg && PROFILE_ID.test(profileArg.slice(PREFIX.length))
+  ? profileArg.slice(PREFIX.length)
+  : "signal-main";
 
 if (process.argv.includes("--haituo-legacy-windows")) process.env.HAITUO_INPROCESS = "0";
 else if (process.env.HAITUO_INPROCESS !== "0" || process.argv.includes("--haituo-inprocess")) {
@@ -83,6 +91,41 @@ Module._load = function haituoElectronSeam(request, parent, isMain) {
 
 const electron = require("electron");
 note("electron module view installed, exports=" + Object.keys(electron).length);
+
+/* ---------------------------------------------------------------------- the child's own user data
+ * A child account is a second Electron process running the same bundle. If it keeps the default user data
+ * directory it opens the SAME config.json and the SAME SQLCipher file as the main account: not two accounts but
+ * one account with a lock fight, and the second profile either fails to initialise or writes over the first.
+ * 1.6.9 prevented that with six lines spliced at the top of bundles/main.js (old code unit, byte 20444):
+ *   if ($u !== `signal-main`) { process.platform !== `darwin` && app.disableHardwareAcceleration();
+ *     let e = path.join(app.getPath(`appData`), `Haituo`, `SignalProfiles`, $u);
+ *     fs.mkdirSync(e, {recursive: !0}); app.setPath(`userData`, e) }
+ * bundles/** is byte-frozen here, so the same six lines live in front of the require instead of inside it — and
+ * they have to be in front, because app.setPath("userData") is ignored once the app is ready and Signal resolves
+ * its paths at module scope.
+ *
+ * That this was missing was measured, not guessed: run 46402442363's child process printed
+ *   userData: C:\Users\runneradmin\AppData\Roaming\Signal
+ * — the main account's directory — and the same run's packaged gate reported
+ *   childDatabases: [Haituo/SignalProfiles/signal-ci-inprocess exists:false, … exists:false]
+ * so no child ever had a database of its own. js/haituo-child-routes.js's `childStorageDir()` computes the same
+ * path for the parent's side; the two must stay in step, and scripts/injection-layer.test.cjs proves both halves
+ * from one launch.
+ */
+if (profile !== "signal-main") {
+  try {
+    // 1.6.9's own condition: a hidden backend window does not need the GPU process, and on Windows/Linux a second
+    // GPU context competing with the shell's is what made embedded accounts stutter.
+    if (process.platform !== "darwin") electron.app.disableHardwareAcceleration();
+    const dir = path.join(electron.app.getPath("appData"), "Haituo", "SignalProfiles", profile);
+    fs.mkdirSync(dir, { recursive: true });
+    electron.app.setPath("userData", dir);
+    note("child profile " + profile + " owns " + dir);
+  } catch (error) {
+    // Saying nothing here is how a child silently ends up sharing the main account's database.
+    console.warn("[haituo-boot] child profile " + profile + " could not get its own user data directory: " + error.message);
+  }
+}
 
 /* Signal's own bundle calls registerSchemesAsPrivileged for {asset, attachment} at its top level (verified in
  * the 8.36.0 bytes), and it runs after this file. Whether a second call adds to or replaces the first is an

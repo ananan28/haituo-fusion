@@ -13,11 +13,12 @@ transport=ipc, door=contextBridge, Signal's own preload loaded, badge "海拓 1.
 child process sends `{type:'haituo-bridge-ready'}` over its pipe. Nothing in 1.7.5 ever sent that frame: 1.6.9
 spliced it into Signal's own `ready` handler immediately after `await Vv` (sql.initialize), using bundle-internal
 `haituoBuildRendererConfig()` and `Q().messages`. `bundles/**` is byte-frozen now, so installChildSide() rebuilds
-the frame by reading the publisher's own public channels (get-config, locale-data, …) when that same core tells
-the main process it loaded. The same splice also retargeted the core's `ipcRenderer.sendSync('get-config'|…)`,
-which is how an embedded page learns its own account's config and translations; installMain() rebuilds that by
-registering our listener immediately after each of the publisher's, since Electron runs listeners in registration
-order and the last `event.returnValue` write is the one sendSync returns.
+the frame by reading the publisher's own public channels (get-config, locale-data, …) at the same moment the splice
+used — this process' own SQLCipher file existing. The same splice also retargeted the core's
+`ipcRenderer.sendSync('get-config'|…)`, which is how an embedded page learns its own account's config and
+translations; installMain() rebuilds that by registering our listener immediately after each of the publisher's,
+since Electron runs listeners in registration order and the last `event.returnValue` write is the one sendSync
+returns.
 
 So the two halves below are the whole handshake, and this file is the only place it is asserted. The fake
 ipcMain is a real EventEmitter with Electron's sendSync semantics, and the first test proves that shape before
@@ -27,6 +28,7 @@ anything relies on it — a harness that does not demonstrate its own assumption
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
+const path = require('node:path');
 const childRoutes = require('../src/app/js/haituo-child-routes.js');
 
 const CHANNELS = ['get-config', 'locale-data', 'locale-display-names', 'country-display-names', 'OS.getClassName', 'get-user-data-path'];
@@ -83,7 +85,7 @@ test('the fake ipcMain has the ordering semantics the port now depends on', () =
 });
 
 /* --------------------------------------------------------------------- child side: the announce frame */
-function makeChildHarness({ config, configDelay = false, handlers = {} } = {}) {
+function makeChildHarness({ config, configDelay = false, handlers = {}, registerConfig = true, userDataPath = '', existsSync = null, timers = null } = {}) {
   const log = makeLog();
   const ipcMain = makeIpcMain();
   const sent = [];
@@ -110,7 +112,15 @@ function makeChildHarness({ config, configDelay = false, handlers = {} } = {}) {
     publishers.set(channel, listener);
     ipcMain.on(channel, listener);
   };
-  register('get-config', config === undefined ? { userDataPath: '/userdata/signal-child', developer: { caishengEnabled: true } } : config);
+  const defaultConfig = config === undefined ? { userDataPath: '/userdata/signal-child', developer: { caishengEnabled: true } } : config;
+  register('get-config', defaultConfig);
+  if (!registerConfig) {
+    // The state a real child is in for the first seconds of its life: the publisher has not reached the line that
+    // registers its handlers yet, so an embedded page asking now would get the shell's answer.
+    const listener = publishers.get('get-config');
+    listener && ipcMain.removeListener('get-config', listener);
+    publishers.delete('get-config');
+  }
   register('locale-data', { messages: { hello: '你好' }, locale: 'zh-CN' });
   register('country-display-names', { US: '美国' });
   register('OS.getClassName', 'Haituo');
@@ -118,14 +128,42 @@ function makeChildHarness({ config, configDelay = false, handlers = {} } = {}) {
   for (const [channel, value] of Object.entries(handlers)) register(channel, value);
   const ctx = {
     profile: 'signal-child',
-    electron: { ipcMain, app: { exit() {}, quit() {} } },
+    electron: { ipcMain, app: { exit() {}, quit() {}, getPath: key => key === 'userData' ? userDataPath : '' } },
     mainWindow: () => ({ webContents: { id: 9, getURL: () => 'file:///background.html', send() {} } }),
     settings: { read: () => ({}), childSnapshot: () => ({}) },
     log,
   };
-  const timers = { setTimeout: () => ({ unref() {} }), clearTimeout() {} };
-  const relay = childRoutes.installChildSide({ process: proc, ctx, backend: null, log, timers });
-  return { ipcMain, proc, sent, emits, log, ctx, relay, register };
+  // Two clocks on purpose. The default one is inert: the announce tests below drive the channels directly, and a
+  // live 250ms poll would let an unrelated frame arrive between assertions. A suite that wants the readiness watcher
+  // passes makeTimerQueue() and ticks it, so the watcher is the thing under test rather than the machine's clock.
+  const timerQueue = timers ?? { setTimeout: () => ({ unref() {} }), clearTimeout() {} };
+  const fsStub = { existsSync: existsSync ?? (() => false) };
+  const relay = childRoutes.installChildSide({ process: proc, ctx, backend: null, log, timers: timerQueue, fs: fsStub });
+  return { ipcMain, proc, sent, emits, log, ctx, relay, register, defaultConfig, publishers };
+}
+
+// A clock the test winds by hand: every armed callback in order, which is exactly what the real timer does.
+function makeTimerQueue() {
+  const armed = [];
+  return {
+    armed,
+    setTimeout(fn) {
+      const item = { fn, cancelled: false };
+      armed.push(item);
+      return { unref() { return this }, cancel() { item.cancelled = true } };
+    },
+    clearTimeout(handle) { handle && (handle.cancelled = true) },
+    tick(times = 1) {
+      let ran = 0;
+      for (let index = 0; index < times; index += 1) {
+        const item = armed.shift();
+        if (!item) return ran;
+        if (!item.cancelled) item.fn();
+        ran += 1;
+      }
+      return ran;
+    },
+  };
 }
 
 test('the child announces its own backend when Signal reports the app loaded', async () => {
@@ -204,6 +242,74 @@ test('a child whose process has no ipcMain still watches its pipe and sends noth
   assert.equal(sent.length, 0, 'nothing is announced that the parent cannot act on');
   proc.emit('disconnect');
   assert.equal(exits, 1, 'the orphan guard from the same region is untouched by the new handshake');
+});
+
+/* ------------------------------------------- the readiness authority: this account's own database file
+ * Run 46402442363 is why these tests exist. The port waited for the renderer's `signal-app-loaded`, and in 8.36.0
+ * that frame is sent from inside onEmpty (bundles/preload/main.js code unit 6767004) after
+ * waitForEmptyEventQueue() — an authenticated socket and a drained message queue. A child profile that was just
+ * created has neither, so nothing ever arrived:
+ *   [haituo-boot] layer: haituo: signal-ci-inprocess never reported signal-app-loaded in 20s
+ *   [haituo-boot] layer: inprocess view (signal-ci-inprocess) is still empty after 25s
+ * 1.6.9's splice, by contrast, sat directly after `await Vv` (sql.initialize) and its error check, so its moment
+ * was "the database opened". The file that await produces is what the port now watches for, and the four tests
+ * below are that condition: it fires without any renderer frame, it waits for the publisher's own handler, a
+ * database that never appears says so, and two triggers still send one frame.
+ */
+test('the child announces when its own SQLCipher file appears, with no renderer frame at all', async () => {
+  const dir = '/userdata/signal-child';
+  const timers = makeTimerQueue();
+  const harness = makeChildHarness({
+    userDataPath: dir,
+    existsSync: target => target === path.join(dir, 'sql', 'db.sqlite'),
+    timers,
+  });
+  assert.equal(harness.sent.length, 0, 'installing the relay alone announces nothing');
+  assert.equal(timers.armed.length, 1, 'the watcher arms one poll, not a listener per channel');
+  timers.tick(1);
+  assert.equal(await until(() => harness.sent.length === 1), true, `the database file alone must be enough to announce:\n${harness.log.text()}`);
+  const frame = harness.sent[0];
+  assert.equal(frame.type, 'haituo-bridge-ready', 'and the frame the parent acts on is the same one as always');
+  assert.equal(frame.config.userDataPath, '/userdata/signal-child', 'the config comes from this process, so it carries this account’s directory');
+  assert.match(harness.log.text(), /inprocess backend SQL ready; renderer config prepared for signal-child \(sql[/\\]db\.sqlite\)/u,
+    'the log names the file that proved readiness, so a future release that changes the moment says which one it used');
+});
+
+test('the database file alone is not enough: the publisher must have registered get-config', async () => {
+  const dir = '/userdata/signal-child';
+  const timers = makeTimerQueue();
+  const harness = makeChildHarness({ userDataPath: dir, existsSync: () => true, registerConfig: false, timers });
+  assert.equal(harness.ipcMain.listenerCount('get-config'), 0, 'the harness really removed the handler this state is missing');
+  timers.tick(3);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(harness.sent.length, 0, 'a frame with no config would be refused by bridge.ready(), so announcing now wastes the account’s only load');
+  assert.equal(harness.relay.ready.sent, false, 'and the readiness report says it has not sent');
+  harness.register('get-config', harness.defaultConfig);
+  timers.tick(1);
+  assert.equal(await until(() => harness.sent.length === 1), true, `once the handler exists the next poll must announce:\n${harness.log.text()}`);
+});
+
+test('a child whose database never opens says which file it waited for', () => {
+  const timers = makeTimerQueue();
+  const harness = makeChildHarness({ userDataPath: '/userdata/signal-child', existsSync: () => false, timers });
+  // 120s at 250ms per poll: wind past the limit rather than waiting on it.
+  const ran = timers.tick(600);
+  assert.ok(ran >= 480, 'the watcher must keep polling to its stated limit, ticked ' + ran);
+  assert.equal(harness.sent.length, 0, 'no frame may be built on a database that does not exist');
+  assert.match(harness.log.text(), /never opened sql[/\\]db\.sqlite/u, 'the child says in words what it was waiting for, which is the sentence run 46402442363 did not have');
+  assert.match(harness.relay.ready.error, /no sql[/\\]db\.sqlite within 120s/u, 'the diagnostics report carries the same reason for the packaged gate to print');
+});
+
+test('both triggers together still send exactly one frame', async () => {
+  const dir = '/userdata/signal-child';
+  const timers = makeTimerQueue();
+  const harness = makeChildHarness({ userDataPath: dir, existsSync: () => true, timers });
+  timers.tick(1);
+  assert.equal(await until(() => harness.sent.length === 1), true, `the file trigger announces:\n${harness.log.text()}`);
+  harness.ipcMain.emit('signal-app-loaded', { sender: harness.ctx.mainWindow().webContents, reply() {} });
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(harness.sent.length, 1, 'a busy account reaches both moments; the pane still loads exactly once');
+  assert.equal(harness.emits['get-config'], 1, 'the second trigger must not read the publisher’s channels again');
 });
 
 /* ---------------------------------------------------------------------- parent side: sendSync answers */

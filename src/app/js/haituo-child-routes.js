@@ -423,6 +423,20 @@ function askSync(ipcMain, channel, sender, timeoutMs = 8000) {
   });
 }
 
+/* --------------------------------------------------------------------------- this process' own data root
+ * app.getPath('userData') is the directory js/haituo-boot.js redirects for a child profile, and the one answer
+ * both the readiness probe below and the diagnostics report need to agree on. Every read is optional-chained and
+ * wrapped: this release has already been measured missing an Electron accessor the layer assumed (webContents.is-
+ * Sandboxed, see js/haituo-contents.js), so a missing or throwing getPath must cost a log line, not the install.
+ */
+function ownUserData(ctx) {
+  try {
+    return String(ctx?.electron?.app?.getPath?.("userData") || "");
+  } catch {
+    return "";
+  }
+}
+
 /* ============================================================================ child-side half */
 /* 28591-28659, the `$u !== signal-main` message listener. Runs in every child main process. */
 function installChildSide(deps) {
@@ -430,6 +444,7 @@ function installChildSide(deps) {
   const ctx = deps.ctx;
   const backend = deps.backend;
   const log = deps.log;
+  const fs = deps.fs ?? require("node:fs");
   const timers = deps.timers ?? { setTimeout, clearTimeout };
   // installChildSide() is idempotent per process: the relay, its state and its stamp guard are created once, so a
   // re-install (boot re-entry, or a suite that captures the live pipe listener) keeps writing into — and reading
@@ -532,16 +547,49 @@ function installChildSide(deps) {
   });
 
   /* ------------------------------------------------------- the "backend is up" frame the parent waits for
-   * 1.6.9 spliced six lines into Signal's own `ready` handler, immediately after `await Vv` (sql.initialize):
-   *   if(HAITUO_INPROCESS===`1` && $u!==`signal-main`){const config=await haituoBuildRendererConfig();
+   * 1.6.9 spliced six lines into Signal's own `ready` handler, immediately after `await Vv` (sql.initialize) and
+   * its error check, in the same statement that ends with the core's own fsync list:
+   *   let {error: f} = await Vv; if (f) { X.error(`sql.initialize was unsuccessful; returning early`); … return }
+   *   … if(HAITUO_INPROCESS===`1` && $u!==`signal-main`){const config=await haituoBuildRendererConfig();
    *     process.send?.({type:`haituo-bridge-ready`,config,sync:{'locale-data':Q().messages,…}})}
-   * `bundles/main.js` is byte-frozen now, so the same facts are read through the publisher's own public channels
-   * (see syncEvent above) and the moment is taken from `signal-app-loaded`, which the renderer only sends once SQL
-   * opened and the app connected. Without this frame the parent never calls `view.webContents.loadURL`, so the
-   * embedded account is a blank pane: run 46397524964 measured exactly that after its bridge door started working
-   * ("Child profile never reached an initialized renderer. Embedded pages seen: []").
+   *   … await ry([`config.json`,`sql/db.sqlite`,`sql/db.sqlite-wal`,`sql/db.sqlite-shm`])
+   * So the moment 1.6.9 used was "this process' own SQLCipher file exists". `bundles/main.js` is byte-frozen now,
+   * so the same facts are read through the publisher's public channels (see syncEvent above) and the same moment
+   * is observed from the outside: `<userData>/sql/db.sqlite` is what that await produces, and it cannot exist
+   * before the core's sql.initialize resolves without error.
+   *
+   * Choosing a different moment is what killed the embedded pane. The first port triggered on the renderer's
+   * `signal-app-loaded`, on the assumption the renderer only sends it once SQL opened. Measured against this
+   * release's bytes that assumption is wrong twice over: the sender is `bundles/preload/main.js` code unit
+   * 4055348 (`logAppLoadedEvent:({processedCount:e})=>u.ipcRenderer.send('signal-app-loaded',…)`), it is called
+   * from code unit 6767004 — inside `onEmpty`, which first waits on `waitForEmptyEventQueue()`, i.e. an
+   * authenticated socket and a drained MessageReceiver — and nothing outside that function sends the frame.
+   * A freshly created child profile has no socket and no queue, so it never reaches it: run 46402442363 printed
+   * only "signal-ci-inprocess never reported signal-app-loaded in 20s", the parent's view stayed blank
+   * ("Embedded pages seen: []"), and the pane's own 25s line named the missing announce.
    */
   const READY_CHANNELS = [ "get-config", "locale-data", "locale-display-names", "country-display-names", "OS.getClassName", "get-user-data-path" ];
+  // The file the core's own fsync list names right after sql.initialize: proof the database opened, not a guess
+  // that it will. It is relative to the userData this process was given — which is the child's own directory,
+  // because js/haituo-boot.js redirects it before the bundle resolves its paths.
+  const SQL_FILE = path.join("sql", "db.sqlite");
+  // Checked every 250ms for up to two minutes: a first launch has to create the schema, and a slow disk on the
+  // Windows runner measured 4-6s from process start to the ready handler finishing. The limit only exists so the
+  // failure gets a sentence instead of silence.
+  const SQL_WATCH_STEP = 250;
+  const SQL_WATCH_LIMIT = 120000;
+  function sqlBackendIsUp() {
+    const dir = ownUserData(ctx);
+    if (!dir) return false;
+    try {
+      // The publisher registers `ipcMain.on('get-config')` while initialising, and the embedded page needs that
+      // answer, so both halves have to be true before the parent is told it may load a view.
+      if (!ctx.electron?.ipcMain?.listenerCount?.("get-config")) return false;
+      return fs.existsSync(path.join(dir, SQL_FILE));
+    } catch {
+      return false;
+    }
+  }
   async function announceBackendReady(trigger) {
     if (state.readySent) return false;
     const ipcMain = ctx.electron?.ipcMain;
@@ -588,22 +636,37 @@ function installChildSide(deps) {
     log.info(`inprocess backend SQL ready; renderer config prepared for ${ctx.profile} (${trigger})`);
     return true;
   }
+  // The publisher registers its own `ipcMain.once('signal-app-loaded', …)` for its timing log; an extra `on`
+  // listener is allowed and sees the same frame. Kept because for a busy account it is the better proof — it
+  // means the whole app connected — but it is not the proof this process can rely on, so it is not the only one.
   try {
-    // The publisher registers its own `ipcMain.once('signal-app-loaded', …)` for its timing log; an extra
-    // `on` listener is allowed and sees the same frame.
     ctx.electron?.ipcMain?.on?.("signal-app-loaded", () => {
       announceBackendReady("signal-app-loaded").catch(error => log.warn(`haituo: child backend announce failed: ${String(error?.message || error)}`));
     });
   } catch (error) {
     log.warn(`haituo: child cannot watch signal-app-loaded: ${String(error?.message || error)}`);
   }
-  // Measured, not worked around: if that frame never arrives the parent's gate times out on a blank pane, so say
-  // here in words what the child is waiting for.
-  timers.setTimeout(() => {
+  // The authority, then: look for the database the core's own `await sql.initialize()` produces and announce when
+  // it is there. Polling rather than a filesystem watch because the file is created inside a directory this
+  // process made at startup, and fs.watch on Windows has been measured to miss the create.
+  let sqlWaited = 0;
+  const watchForSql = () => {
     if (state.readySent) return;
-    state.readyError = state.readyError || "no signal-app-loaded frame within 20s";
-    log.warn(`haituo: ${ctx.profile} never reported signal-app-loaded in 20s: an embedded account stays blank until its own window boots`);
-  }, 20000).unref?.();
+    if (sqlBackendIsUp()) {
+      announceBackendReady(SQL_FILE).catch(error => log.warn(`haituo: child backend announce failed: ${String(error?.message || error)}`));
+      return;
+    }
+    sqlWaited += SQL_WATCH_STEP;
+    // Measured, not worked around: run 46402442363 let the parent's gate time out on a blank pane with nothing to
+    // say about the child, so a child that never opens its database has to name what it waited for.
+    if (sqlWaited >= SQL_WATCH_LIMIT) {
+      state.readyError = state.readyError || `no ${SQL_FILE} within ${SQL_WATCH_LIMIT / 1000}s`;
+      log.warn(`haituo: ${ctx.profile} never opened ${SQL_FILE}: its own SQLCipher database did not initialise, so no embedded view can load`);
+      return;
+    }
+    timers.setTimeout(watchForSql, SQL_WATCH_STEP).unref?.();
+  };
+  timers.setTimeout(watchForSql, SQL_WATCH_STEP).unref?.();
 
   proc.on("disconnect", () => {
     // 28656: the parent owns this process; if the pipe dies, leave rather than orphan a Signal backend.
@@ -619,6 +682,17 @@ function installChildSide(deps) {
   Object.defineProperty(relay, 'version', { get: () => state.version, enumerable: true });
   Object.defineProperty(relay, 'heartbeat', { get: () => state.heartbeat, enumerable: true });
   Object.defineProperty(relay, 'dispatches', { get: () => state.dispatches, enumerable: true });
+  // The announce's own outcome, read live: a packaged run that shows a blank embedded pane has to be able to say
+  // whether the child never decided it was ready, decided and could not read the channels, or sent and lost it.
+  Object.defineProperty(relay, 'ready', {
+    get: () => ({
+      sent: state.readySent,
+      trigger: state.readyTrigger,
+      error: state.readyError,
+      database: ownUserData(ctx) ? path.join(ownUserData(ctx), SQL_FILE) : "",
+    }),
+    enumerable: true,
+  });
   state.relay = relay;
   ctx.childSideState = state;
   return relay;
@@ -992,10 +1066,16 @@ function installMain(ctx) {
    * A launched account is a second Electron process running the same bundle. Without a directory of its own it
    * opens the SAME config.json and the SAME SQLCipher file as the main account, which is not two accounts but
    * one account with a lock fight: the second profile either fails to initialise or writes over the first.
-   * 1.6.9 gave every child `Haituo/SignalProfiles/<id>`; official 8.36.0 already understands `--storage-path=`
-   * (measured in bundles/main.js: `r.t.has("storagePath") ? cd = String(...) : … ; mkdirSync(cd,{recursive:!0});
-   * app.setPath("userData", cd)`), so the upgrade needs no splice — it needs the argument. The identifier is
-   * already confined to PROFILE_ID, so nothing user-supplied reaches the path as a separator.
+   * 1.6.9 did the redirect inside its splice; bundles/** is byte-frozen here, so js/haituo-boot.js performs it in
+   * the child process before requiring the bundle (`app.setPath("userData", …Haituo/SignalProfiles/<id>)`), and
+   * this function only computes the same path so the parent can report and inspect it.
+   *
+   * It used to also pass `--storage-path=<dir>` on the strength of a reading of the bundle that was wrong: the
+   * core's `storagePath` is a node-config key (`r.t.has('storagePath')`, code unit 445710), not a command-line
+   * switch — `storage-path` appears nowhere in bundles/main.js — so the argument was ignored and the child silently
+   * kept the main account's directory. Run 46402442363 measured exactly that: the child logged
+   * `userData: C:\Users\runneradmin\AppData\Roaming\Signal` and the gate found no profile folder at all.
+   * The identifier is confined to PROFILE_ID, so nothing user-supplied reaches the path as a separator.
    */
   function childStorageDir(id) {
     if (!PROFILE_ID.test(String(id || ""))) return "";
@@ -1040,8 +1120,9 @@ function installMain(ctx) {
       env: inprocess ? { ...process.env, HAITUO_INPROCESS: "1" } : process.env,
     };
     const storage = childStorageDir(id);
-    const launchArgs = [ `--caisheng-profile=${id}`, ...(storage ? [ `--storage-path=${storage}` ] : []) ];
-    child = require("node:child_process").spawn(process.execPath, launchArgs, spawnOptions);
+    // One argument, and it is the one the child reads for itself: js/haituo-boot.js turns
+    // --caisheng-profile=<id> into that process' own userData before Signal's bundle resolves any path.
+    const launchArgs = [ `--caisheng-profile=${id}` ];    child = require("node:child_process").spawn(process.execPath, launchArgs, spawnOptions);
     if (inprocess) {
       try {
         const Z = mainWindow();
@@ -1060,6 +1141,9 @@ function installMain(ctx) {
             spellcheck: false,
           },
         });
+        // Carried on the view object so a diagnostics reader (and scripts/startup-settings-sync.test.cjs R3) can
+        // check the pane and the process behind it were pointed at the same account directory.
+        view.__haituoData = storage;
         viewSecurity.install(view.webContents, backgroundUrl(), url => electron.shell.openExternal(url).catch(() => {}));
         require("./haituo-context-menu.js").install({ electron, contents: view.webContents, getWindow: () => Z, log: message => log.warn(message) });
         bridge.register(id, view);
@@ -1078,7 +1162,7 @@ function installMain(ctx) {
         // Recorded because this single line separates the two ways an embedded account can be blank: no view at
         // all (this line never prints) versus a view waiting for the child's haituo-bridge-ready frame, which is
         // the only thing that calls loadURL (bridge.ready below).
-        log.info(`inprocess view created (${id}): shell=${Z ? "yes" : "no"}, attached=${Z?.contentView ? "yes" : "no"}, preload=${preload ? path.basename(preload) : "MISSING"}, partition=persist:haituo-signal-${id}`);
+        log.info(`inprocess view created (${id}): shell=${Z ? "yes" : "no"}, attached=${Z?.contentView ? "yes" : "no"}, preload=${preload ? path.basename(preload) : "MISSING"}, partition=persist:haituo-signal-${id}, data=${storage || "MISSING"}`);
         setTimeout(() => {
           if (view.webContents.isDestroyed?.() || view.webContents.getURL?.()) return;
           log.warn(`inprocess view (${id}) is still empty after 25s: ${id} never announced its own SQL/database, so nothing told this page to load`);
@@ -1471,6 +1555,9 @@ function installChild(ctx) {
       ],
       inprocess,
       child: childSide,
+      // What the announce decided, read live: `{sent:false, error:""}` means the child is still waiting for its
+      // own database file, which is the state a blank embedded pane is in when the parent's gate times out.
+      ready: childSide.ready,
     }),
     // installedState is the object the relay's own listeners close over, so tests and later readers see the
     // live snapshot/version instead of the copy `{...state}` would have frozen at install time.
