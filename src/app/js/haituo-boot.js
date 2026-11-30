@@ -270,6 +270,39 @@ function inject(contents) {
 
 const NativeWindow = electron.BrowserWindow;
 
+/* ------------------------------------------------------------------ the page's door to the main process
+ * background.html declares connect-src 'self' https: wss: attachment: bundles: blob: (src/app/background.html:19)
+ * and that file is byte-frozen by scripts/check-signal-frozen.py — its hash is pinned and it is scanned for
+ * Haituo markers — so the injected layer cannot be granted a fetch route. Run 46394220306 measured the result in
+ * the packaged app: 12 refusals ("Connecting to 'haituo-bridge://launch-signal-profile/' violates the following
+ * Content Security Policy directive"), a badge reading 海拓注入层未连上主程序：Failed to fetch, and zero child
+ * accounts, because launch-signal-profile was one of the blocked calls.
+ *
+ * 1.6.9 never needed a network route: its layer ran inside bundles/preload/main.js and used ipcRenderer, which no
+ * page policy governs. So every window this boot layer creates gets an owned preload — js/haituo-page-preload.js,
+ * which chains the publisher's wrapper.js and then hands the page haituoPageBridge.call. Replacing webPreferences
+ * is the only part of Signal's window options this file touches besides webviewTag.
+ */
+const OWNED_PRELOAD = path.join(__dirname, "haituo-page-preload.js");
+const PUBLISHER_PRELOAD = "bundles/preload/wrapper.js";
+
+function ownedPreload(requested) {
+  if (typeof requested !== "string" || !requested) return "";
+  const normalized = requested.replace(/\\/g, "/");
+  // A store build asks for ts/windows/main/tsx.preload.js (measured in src/app/bundles/main.js). Displacing it
+  // would take Signal's own window API away, so it is left as asked and said out loud instead.
+  if (!normalized.endsWith(PUBLISHER_PRELOAD)) {
+    note("preload kept as Signal asked (" + normalized + "), so the bridge stays CSP-blocked for this window");
+    return "";
+  }
+  if (!fs.existsSync(OWNED_PRELOAD)) {
+    note("owned preload missing at " + OWNED_PRELOAD + ", so the bridge stays CSP-blocked for this window");
+    return "";
+  }
+  if (requested !== OWNED_PRELOAD) note("window preload -> haituo-page-preload.js, chaining " + normalized);
+  return OWNED_PRELOAD;
+}
+
 class HaituoWindow extends NativeWindow {
   constructor(options) {
     // WhatsApp and Telegram accounts live in <webview> guests, which is 1.6.9's own hosting model, and a guest
@@ -277,15 +310,20 @@ class HaituoWindow extends NativeWindow {
     // off, so the main profile's windows say so here; a child account window is bare Signal and keeps whatever
     // the bundle asked for. Without this, js/haituo-child-routes.js's will-attach-webview handler never fires
     // and adding an account produces an empty rectangle instead of a login page.
-    if (profile === "signal-main" && options && typeof options === "object") {
+    if (options && typeof options === "object") {
       try {
         const prefs = options.webPreferences && typeof options.webPreferences === "object" ? options.webPreferences : {};
-        prefs.webviewTag = true;
-        // Nothing else is touched: nodeIntegration and contextIsolation stay exactly as Signal asked, and
-        // js/haituo-child-routes.js re-asserts sandbox per guest at will-attach-webview.
+        if (profile === "signal-main") prefs.webviewTag = true;
+        const owned = ownedPreload(prefs.preload);
+        if (owned) prefs.preload = owned;
+        // A preload that require()s its own file needs the unsandboxed world. Signal asks for sandbox:false
+        // already; if a release ever asks otherwise the door is noted as dead rather than flipped silently.
+        if (owned && prefs.sandbox === true) {
+          note("window asked sandbox:true, so haituo-page-preload.js cannot load — the bridge stays CSP-blocked");
+        }
         options.webPreferences = prefs;
       } catch (error) {
-        note("webviewTag override failed: " + error.message);
+        note("window options override failed: " + error.message);
       }
     }
     super(options);

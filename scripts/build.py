@@ -133,7 +133,11 @@ def prepare(target):
     # is an installer whose main process dies before a window exists (CI run 46383524639, Windows).
     run(['node','scripts/staged-native-load.cjs',app])
     stamp_versions(app, target)
-    run(['node','--check',app/'js/caisheng-webview-preload.js'])
+    # Both preloads Electron loads at page level, syntax-checked inside the staged tree: a missing
+    # js/haituo-page-preload.js is not a cosmetic loss — it is the window of a release whose page cannot reach the
+    # main process at all, because background.html's CSP refuses the protocol route (run 46394220306).
+    for rel in ['js/caisheng-webview-preload.js', 'js/haituo-page-preload.js']:
+        run(['node', '--check', app / rel])
     check_official_bundles(app)
     return app, tools
 

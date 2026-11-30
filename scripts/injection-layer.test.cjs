@@ -336,6 +336,39 @@ test('boot survives Signal\'s own scheme registration and wraps every window it 
   assert.ok(channels.size>=20,'boot must wire the feature channels before the bundle runs: '+channels.size);
 });
 
+/* A bridge the page is not allowed to reach is not a bridge. src/app/background.html:19 declares
+ * connect-src 'self' https: wss: attachment: bundles: blob:, and that file is byte-frozen by
+ * scripts/check-signal-frozen.py (hashed in scripts/signal-upstream.json and scanned for Haituo markers), so the
+ * policy cannot name haituo-bridge://. Run 46394220306 measured the consequence in the packaged app: 12 CSP
+ * refusals, the badge reading 海拓注入层未连上主程序：Failed to fetch, and no child account because
+ * launch-signal-profile was one of the refused calls. The transport therefore moves into the preload, which is what
+ * 1.6.9 used (CSP governs requests, not ipc) — and a preload only runs if the window asks for it.
+ */
+test('boot gives every Signal window the owned preload instead of the publisher wrapper',()=>{
+  const {electron}=makeElectron();
+  const view=loadBootWith(electron);
+  const publisher=path.join(root,'src','app','bundles','preload','wrapper.js');
+  const owned=path.join(root,'src','app','js','haituo-page-preload.js');
+  const logs=[];const log=console.log;const bootLog=process.env.HAITUO_BOOT_LOG;
+  process.env.HAITUO_BOOT_LOG='1';console.log=message=>logs.push(String(message));
+  try{
+    const main=new view.BrowserWindow({width:1200,webPreferences:{preload:publisher,sandbox:false}});
+    assert.equal(main.options.webPreferences.preload,owned,
+      'the window must load the file that publishes haituoPageBridge.call; it chains wrapper.js itself');
+    assert.ok(fs.existsSync(owned),'and that file has to be one this package ships');
+    assert.equal(main.options.webPreferences.sandbox,false,'chaining a preload needs the unsandboxed world Signal asks for, and boot must not flip it');
+    assert.equal(main.options.webPreferences.webviewTag,true,'the override does not cancel the guest tag');
+    assert.equal(main.options.width,1200,'and touches nothing else in the options');
+    assert.ok(logs.some(line=>/window preload -> haituo-page-preload\.js/u.test(line)),
+      'the swap is printed, because a silent one cannot be read back from a packaged log: '+logs.join(' | '));
+    // A Windows Store build asks for ts/windows/main/tsx.preload.js (measured in src/app/bundles/main.js). That
+    // file is not the one haituo-page-preload.js chains, so displacing it would take Signal's window API away.
+    const store=new view.BrowserWindow({webPreferences:{preload:path.join(root,'src','app','bundles','ts','windows','main','tsx.preload.js')}});
+    assert.match(String(store.options.webPreferences.preload),/tsx\.preload\.js/u,'a preload we do not chain is left exactly as Signal asked');
+    assert.ok(logs.some(line=>/preload kept as Signal asked/u.test(line)),'and the fact that this window has no door is said out loud');
+  }finally{console.log=log;if(bootLog===undefined)delete process.env.HAITUO_BOOT_LOG;else process.env.HAITUO_BOOT_LOG=bootLog;}
+});
+
 // Why boot does not simply write electron.BrowserWindow = …: on the runtime this release ships the export is a
 // getter with configurable:false — measured with a probe against the same Electron 44.1.0 the builder downloads
 // (bootprobe/electron-read.json, kept in the evidence folder of the run that found the failure), where

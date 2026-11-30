@@ -124,7 +124,7 @@ test('P0-02: post-ready keychain denial keeps the file untouched and unwritable'
 // surface launchProfile uses — so the REAL registration and the REAL stale-stamp rejection execute.
 const { EventEmitter } = require('node:events');
 
-function makeSetHandlerHarness({ initialVersion = 0 } = {}) {
+function makeSetHandlerHarness({ initialVersion = 0, inprocess = false } = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'haituo-r3-'));
   const log = recorder();
   const sent = [];
@@ -173,7 +173,8 @@ function makeSetHandlerHarness({ initialVersion = 0 } = {}) {
     getContentBounds: () => ({ x: 0, y: 0, width: 800, height: 600 }), setBounds: () => {}, isVisible: () => false, isMinimized: () => false, moveTop: () => {},
     webContents: contentsEvent(name), contentView: { addChildView: () => {}, removeChildView: () => {} }, once: () => {}, on: () => {},
   });
-  const WebContentsView = function View() { this.webContents = contentsEvent('view'); this.setBounds = () => {}; this.setVisible = () => {}; };
+  const viewsCreated = [];
+  const WebContentsView = function View(options) { viewsCreated.push(options); this.options = options; this.webContents = contentsEvent('view'); this.setBounds = () => {}; this.setVisible = () => {}; };
   const ipcHandlers = new Map();
   const electron = {
     app: Object.assign(new EventEmitter(), { isReady: () => true, getPath: () => tmp, quit: () => {}, exit: () => {}, whenReady: () => Promise.resolve(), setBadgeCount: () => {} }),
@@ -197,26 +198,36 @@ function makeSetHandlerHarness({ initialVersion = 0 } = {}) {
   const ctx = { profile: 'signal-main', settings, protectedStore: store, electron, mainWindow: () => makeWindow('background.html'), windows: [], release: '1.7.5', protocol: '8.36.0', pkg: {}, log, pushConfig: () => {}, pushConfigEverywhere: () => {}, configVersion };
   const childProcess = require('node:child_process');
   const originalSpawn = childProcess.spawn;
+  const spawns = [];
   const previousWindowTest = process.env.HAITUO_WINDOW_TEST;
   process.env.HAITUO_WINDOW_TEST = '1';
+  // install() reads HAITUO_INPROCESS once, at line 518, and it decides whether a launched account also gets an
+  // embedded WebContentsView — the window whose preload this suite has to check.
+  const previousInprocess = process.env.HAITUO_INPROCESS;
+  if (inprocess) process.env.HAITUO_INPROCESS = '1';
   let installed = null;
-  childProcess.spawn = () => fakeChild;
+  // Every spawn argument is recorded, because the thing that makes a second account a second account is the
+  // directory it is launched with: two profiles sharing one config.json/SQLCipher file is one account with a
+  // lock fight, not two accounts.
+  childProcess.spawn = (binary, args, options) => { spawns.push({ binary, args: args || [], options }); return fakeChild; };
   try {
     installed = childRoutes.install(Object.assign({ bridge: { addRoute: () => {}, removeRoute: () => {} } }, ctx));
   } catch (error) {
     childProcess.spawn = originalSpawn;
     if (previousWindowTest === undefined) delete process.env.HAITUO_WINDOW_TEST; else process.env.HAITUO_WINDOW_TEST = previousWindowTest;
+    if (previousInprocess === undefined) delete process.env.HAITUO_INPROCESS; else process.env.HAITUO_INPROCESS = previousInprocess;
     throw error;
   }
   const restore = () => {
     childProcess.spawn = originalSpawn;
     if (previousWindowTest === undefined) delete process.env.HAITUO_WINDOW_TEST; else process.env.HAITUO_WINDOW_TEST = previousWindowTest;
+    if (previousInprocess === undefined) delete process.env.HAITUO_INPROCESS; else process.env.HAITUO_INPROCESS = previousInprocess;
     fs.rmSync(tmp, { recursive: true, force: true });
   };
   // The live stamp guard is installMain's own counter, seeded from this instance above; a rejected frame leaves it
   // untouched and only a frame accepted through the real relay advances it. settings.apply() also proves the file
   // was writable for this session, which is what makes an unstamped legacy patch admissible at all.
-  return { settings, sent, fakeChild, cleanup: restore, log, state: installed.state, channels: installed.channels, electron, ipcHandlers, publishedVersion };
+  return { settings, sent, fakeChild, cleanup: restore, log, state: installed.state, channels: installed.channels, electron, ipcHandlers, publishedVersion, spawns, viewsCreated, tmp };
 }
 
 async function askChildToSave(harness, config) {
@@ -602,4 +613,64 @@ test('1.5.9: Escape still closes settings from Haituo; child windows forward the
     'the main process forwards the settings close to every child instead of registering globally');
   assert.doesNotMatch(fs.readFileSync(path.join(__dirname, '..', 'src', 'app', 'js', 'caisheng-webview-preload.js'), 'utf8'), /globalShortcut/u,
     'the child page layer never touches global accelerators');
+});
+
+/* ------------------------------------------- the child's own data directory (1.6.9's isolation, restated)
+ * A launched account is a second Electron process running the same bundle. Official 8.36.0 already understands
+ * --storage-path= (measured in src/app/bundles/main.js: r.t.has(`storagePath`) → mkdirSync(cd,{recursive:!0}) →
+ * app.setPath(`userData`, cd)), so the upgrade needs the argument, not a splice. Without it both accounts open
+ * the same config.json and the same SQLCipher file, which is one account with a lock fight and the reason
+ * CHILD-VIEW-BOOTSTRAP-AND-SQL could not reach an initialised renderer.
+ */
+test('R3: a launched account is spawned with its own SignalProfiles directory, not the main one', async () => {
+  const harness = makeSetHandlerHarness();
+  try {
+    const launch = harness.ipcHandlers.get('caisheng:launch-signal-profile');
+    assert.equal(typeof launch, 'function', 'installMain must register the ported launch handler');
+    await launch({}, 'signal-1');
+    const spawned = harness.spawns.at(-1);
+    assert.ok(spawned, 'launching an account must spawn a process, saw ' + harness.spawns.length + ' spawns');
+    assert.ok(spawned.args.includes('--caisheng-profile=signal-1'), 'the child still has to know which account it owns: ' + JSON.stringify(spawned.args));
+    const storage = spawned.args.find(arg => arg.startsWith('--storage-path='));
+    assert.ok(storage, 'the child was launched with no --storage-path, so it opens the main account\'s config.json: ' + JSON.stringify(spawned.args));
+    assert.equal(storage, '--storage-path=' + path.join(harness.tmp, 'Haituo', 'SignalProfiles', 'signal-1'),
+      '1.6.9 kept every account under appData/Haituo/SignalProfiles/<id>, and the packaged regression reads the database back from there');
+    await launch({}, 'signal-2');
+    const second = harness.spawns.at(-1).args.find(arg => arg.startsWith('--storage-path='));
+    assert.ok(second && second !== storage, 'a second account must not share the first one\'s directory: ' + second);
+    // A refused id may not reach a path at all, and may never be interpolated into one.
+    const before = harness.spawns.length;
+    let refused = null;
+    try { await launch({}, '../evil'); } catch (error) { refused = String(error.message); }
+    assert.equal(harness.spawns.length, before, 'an id the route rejects must not spawn a process');
+    assert.ok(!refused || !refused.includes('storage-path'), 'the rejection message must not echo a path: ' + refused);
+    assert.ok(!JSON.stringify(harness.spawns).includes('..'), 'no spawn argument may climb out of the profile root');
+  } finally { harness.cleanup(); }
+});
+
+/* The embedded view is the other half of the same bug. Its page is background.html, so it carries the same CSP
+ * that refused every haituo-bridge:// fetch on run 46394220306, and until this change it was created with no
+ * preload at all — no Signal preload, so never an initialised renderer (CHILD-VIEW-BOOTSTRAP-AND-SQL:
+ * "Embedded pages seen: []"), and no door of ours either. js/haituo-page-preload.js supplies both, and the view
+ * options are what decide whether it can: sandbox must stay false for require() to work and contextIsolation must
+ * stay true for contextBridge to have a page to publish into.
+ */
+test('R3: an embedded account view is created with the owned preload that opens the bridge door', async () => {
+  const harness = makeSetHandlerHarness({ inprocess: true });
+  try {
+    const launch = harness.ipcHandlers.get('caisheng:launch-signal-profile');
+    await launch({}, 'signal-1');
+    assert.ok(harness.viewsCreated.length >= 1, 'in-process launch must create an embedded view, saw ' + harness.viewsCreated.length);
+    const prefs = harness.viewsCreated[0].webPreferences;
+    assert.equal(prefs.preload, path.join(__dirname, '..', 'src', 'app', 'js', 'haituo-page-preload.js'),
+      'the view needs the preload that chains Signal\'s wrapper.js and publishes haituoPageBridge');
+    assert.ok(fs.existsSync(prefs.preload), 'and the file must ship, or the account renders an empty rectangle again');
+    assert.equal(prefs.sandbox, false, 'a preload that require()s its own file cannot run sandboxed');
+    assert.equal(prefs.contextIsolation, true, 'the door is published with contextBridge, which needs isolation on');
+    assert.equal(prefs.partition, 'persist:haituo-signal-signal-1', 'one storage partition per account stays');
+    assert.deepEqual(prefs.additionalArguments, ['--caisheng-inprocess', '--caisheng-renderer-profile=signal-1'],
+      'and the flags haituo-page-preload.js reads to decide whether to relay ipc');
+    const storage = harness.spawns.at(-1).args.find(arg => arg.startsWith('--storage-path='));
+    assert.ok(storage, 'the view and its backend must point at the same account directory');
+  } finally { harness.cleanup(); }
 });

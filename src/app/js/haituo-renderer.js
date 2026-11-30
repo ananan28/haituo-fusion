@@ -4,8 +4,10 @@ Renderer layer: the source we hand to webContents.executeJavaScript.
 The 1.6.x line patched bundles/preload/main.js at 489 lines, of which 220 sit inside Signal's own React
 closures — those are the lines that cannot be re-anchored onto a new build (7 of 77 such sites survived into
 8.36.0). Everything here finds the UI from the outside instead: query the rendered DOM, mount our own nodes,
-and reach the main process through the haituo-bridge protocol. That gives up some of the polish a
-compile-time splice can reach, and buys the upgrade path.
+and reach the main process with it. The door is js/haituo-page-preload.js (window.haituoPageBridge.call, over the
+caisheng:bridge ipc channel) because the page's own CSP refuses a fetch to haituo-bridge://; the protocol route is
+kept as a fallback for a page that has no preload. Nothing here depends on the bundle's internals, so it keeps
+working across Signal releases.
 
 source() returns a string because the injected world has no require(). Keeping the generator in a plain module
 means the same code can be unit tested in node and asserted for the markers the regression suite looks for.
@@ -17,7 +19,26 @@ function source(profile) {
   return "(" + function (bootProfile, bridge) {
     const haituo = {
       profile: bootProfile,
+      /* Which door the last call used: "ipc" is js/haituo-page-preload.js handing the request to the main process
+       * over the caisheng:bridge channel, "protocol" is the haituo-bridge:/// fetch. The second one is what the
+       * packaged app tried before this file existed and Signal's own policy refused it — src/app/background.html:19
+       * declares connect-src 'self' https: wss: attachment: bundles: blob:, and that file is byte-frozen, so the
+       * preload is the only way the page can reach the main process. The field is printed in the failure badge, so
+       * "no translation" and "the page has no door" are never the same report again.
+       */
+      transport: "none",
       call(name, payload) {
+        const door = window.haituoPageBridge;
+        if (door && typeof door.call === "function") {
+          haituo.transport = "ipc";
+          // A rejected invoke is a route that threw in the main process. Every caller already reads
+          // {ok:false,error}, so say it in that shape instead of leaving an unhandled rejection behind.
+          return Promise.resolve(door.call(name, payload === undefined ? null : payload)).then(
+            value => value,
+            error => ({ok: false, error: "主程序拒绝了 " + name + "：" + String((error && error.message) || error)})
+          );
+        }
+        haituo.transport = "protocol";
         return fetch(bridge + encodeURIComponent(name), {
           method: "POST",
           headers: { "content-type": "application/json" },
@@ -549,7 +570,7 @@ function source(profile) {
       const asked = new Promise(resolve => {
         let settled = false;
         const once = value => { if (!settled) { settled = true; resolve(value); } };
-        setTimeout(() => once({ ok: false, error: "主程序在 8 秒内没有回应 haituo-bridge://boot-info（协议处理器可能没有挂上）" }), 8000);
+        setTimeout(() => once({ ok: false, error: "主程序在 8 秒内没有回应 boot-info（通道：" + haituo.transport + "）" }), 8000);
         Promise.resolve().then(() => haituo.call("boot-info")).then(value => once(value), error => once({ ok: false, error: (error && error.message) || String(error) }));
       });
       asked.then(info => {
@@ -580,7 +601,7 @@ function source(profile) {
         const badge = document.createElement("button");
         badge.setAttribute("id", "haituo-boot-badge");
         badge.dataset.bridge = "failed";
-        badge.textContent = "海拓注入层未连上主程序：" + message;
+        badge.textContent = "海拓注入层未连上主程序（通道：" + haituo.transport + "）：" + message;
         badge.title = "点击重试连接主程序";
         badge.addEventListener("click", () => {
           badge.remove();

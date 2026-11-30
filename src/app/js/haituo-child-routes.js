@@ -780,6 +780,43 @@ function installMain(ctx) {
     });
   }
 
+  /* ------------------------------------------------------------- the child's own data directory
+   * A launched account is a second Electron process running the same bundle. Without a directory of its own it
+   * opens the SAME config.json and the SAME SQLCipher file as the main account, which is not two accounts but
+   * one account with a lock fight: the second profile either fails to initialise or writes over the first.
+   * 1.6.9 gave every child `Haituo/SignalProfiles/<id>`; official 8.36.0 already understands `--storage-path=`
+   * (measured in bundles/main.js: `r.t.has("storagePath") ? cd = String(...) : … ; mkdirSync(cd,{recursive:!0});
+   * app.setPath("userData", cd)`), so the upgrade needs no splice — it needs the argument. The identifier is
+   * already confined to PROFILE_ID, so nothing user-supplied reaches the path as a separator.
+   */
+  function childStorageDir(id) {
+    if (!PROFILE_ID.test(String(id || ""))) return "";
+    try {
+      return path.join(app.getPath("appData"), "Haituo", "SignalProfiles", String(id));
+    } catch (error) {
+      log.warn(`child storage path unavailable: ${error && error.message}`);
+      return "";
+    }
+  }
+
+  /* ------------------------------------------------- the embedded view's own preload (1.6.9's splice slot)
+   * A WebContentsView renders the same background.html as the shell window, so it inherits the same CSP: with no
+   * preload of its own the account had no way to reach the main process, and the only route that could start its
+   * backend was one of the fetches run 46394220306 measured as refused. js/haituo-page-preload.js is the entry
+   * point 1.6.9 used its spliced preload for — it chains bundles/preload/wrapper.js, applies
+   * wrapRenderer(ipcRenderer) under --caisheng-inprocess, then publishes haituoPageBridge.call over the
+   * caisheng:bridge channel that js/haituo-bridge.js:120 already answers. scripts/page-preload.test.cjs proves
+   * all three halves, including that Signal's own captured ipc bindings are the relayed ones.
+   */
+  function ownedPreload() {
+    const file = path.join(__dirname, "haituo-page-preload.js");
+    if (!require("node:fs").existsSync(file)) {
+      log.warn(`owned preload missing at ${file}: an embedded account cannot reach the main process`);
+      return undefined;
+    }
+    return file;
+  }
+
   /* ------------------------------------------------------------- 29749 caisheng:launch-signal-profile */
   async function launchProfile(eventOrId, maybeId) {
     const id = typeof eventOrId === "string" ? eventOrId : maybeId;
@@ -794,7 +831,9 @@ function installMain(ctx) {
       windowsHide: false,
       env: inprocess ? { ...process.env, HAITUO_INPROCESS: "1" } : process.env,
     };
-    child = require("node:child_process").spawn(process.execPath, [ `--caisheng-profile=${id}` ], spawnOptions);
+    const storage = childStorageDir(id);
+    const launchArgs = [ `--caisheng-profile=${id}`, ...(storage ? [ `--storage-path=${storage}` ] : []) ];
+    child = require("node:child_process").spawn(process.execPath, launchArgs, spawnOptions);
     if (inprocess) {
       try {
         const Z = mainWindow();
@@ -808,6 +847,7 @@ function installMain(ctx) {
             webviewTag: false,
             partition: `persist:haituo-signal-${id}`,
             additionalArguments: [ "--caisheng-inprocess", `--caisheng-renderer-profile=${id}` ],
+            preload: ownedPreload(),
             spellcheck: false,
           },
         });
@@ -1133,7 +1173,9 @@ function installMain(ctx) {
       ],
       // Honest holes — a release gate should assert these are empty before 1.7.5 ships.
       missing: [
-        `preload wrapper hook: bundles/preload/wrapper.js needs wrapRenderer(ipcRenderer) from an owned injection-layer preload (publisher file, cannot be edited here)`,
+        // Closed: js/haituo-page-preload.js is the owned injection-layer preload that applies
+        // wrapRenderer(ipcRenderer), and it is the preload of both the shell window (js/haituo-boot.js) and this
+        // view. bundles/preload/wrapper.js itself is still untouched, which was the point of doing it this way.
         `child save forwarder: haituo-settings.js builds its hooks object at create() time, so hooks.requestGlobalSettings is wired only if the instance exposes it (installed=${settingsForwarding.installed})`,
         `signal-main soft refresh: caishengSoftRefreshWindow(28564) belongs to the window layer`,
         `fatal-error dialog: reportFatal stands in for Signal's own startup dialog (oe)`,

@@ -92,3 +92,45 @@ shape rather than different behaviour, and both are asserted rather than hidden:
   chaining a second pass over words the user typed himself would put a request on the provider that 1.6.9 never
   made. `scripts/signal-attachments.dom.cjs` test 11 and `scripts/back-translation.test.cjs` tests 11-12 pin it.
 
+
+## The door the page uses: preload ipc, not `haituo-bridge://`
+
+Run 46394220306 was the first packaged run whose failure could be read instead of argued about. The injection layer
+came up (`handler=true when=on-ready scheme=haituo-bridge routes=44`, `renderer layer injected (panel=yes,
+workbench=yes, profile=signal-main)`) and the page still said, on screen:
+
+```
+海拓注入层未连上主程序：Failed to fetch
+```
+
+with 12 matching page errors behind it — `Connecting to 'haituo-bridge://boot-info/' violates the following Content
+Security Policy directive: "connect-src 'self' https: wss: attachment: bundles: blob:". One cause, five failing
+checks: the badge, `BRIDGE-BOOT-INFO-ROUNDTRIP`, and `launch/refresh/stop-signal-profile`, which is why
+`childDatabases` reported `exists:false` and `CHILD-VIEW-BOOTSTRAP-AND-SQL` saw no embedded page at all.
+
+The policy is a `<meta http-equiv>` in `src/app/background.html:16-28`. That file is in
+`scripts/check-signal-frozen.py`'s `CHECKED_FILES` — hashed against `scripts/signal-upstream.json` **and** scanned
+for the `haituo|caisheng` marker — so naming our scheme there would end the "core stays official" rule that makes
+the next Signal upgrade a file copy. The route was therefore moved, not the policy:
+
+| | 1.6.9 splice | 1.7.5 before this change | 1.7.5 now |
+| --- | --- | --- | --- |
+| where the page-side code ran | inside `bundles/preload/main.js` (node world) | `executeJavaScript` in the page world | same page world |
+| how it reached main | `ipcRenderer`, invisible to CSP | `fetch('haituo-bridge:///…')` → refused | `window.haituoPageBridge.call` → `ipcRenderer.invoke('caisheng:bridge')` |
+| who exposed it | the spliced preload | nobody | `src/app/js/haituo-page-preload.js` |
+
+`haituo-page-preload.js` is an owned preload — never a publisher file — that chains `bundles/preload/wrapper.js`
+so `window.SignalContext` keeps coming up, and it is installed in two places: `haituo-boot.js` replaces
+`webPreferences.preload` for every window whose requested preload ends in `bundles/preload/wrapper.js` (a store
+build's `tsx.preload.js` is left alone and the fact is printed, because for that window the bridge stays blocked),
+and `haituo-child-routes.js` puts it on the embedded `WebContentsView` that previously had no preload at all.
+
+Ordering inside the preload is load-bearing and is asserted by `scripts/page-preload.test.cjs`, not commented:
+capture `ipcRenderer.invoke` → `wrapRenderer(ipcRenderer)` (in-process accounts only) → `require(wrapper.js)` →
+publish. A preload binds ipc methods at load time (`ipc.invoke.bind(ipc)`), so a wrapper applied after
+`wrapper.js` would be invisible to everything Signal already captured — which was the claim the earlier draft of
+this file made, and the test now contradicts it.
+
+What a packaged run prints back: `transport` (`ipc` or `protocol`) and `door` (`contextBridge`/`window`) on the
+badge and in `INPROCESS_NATIVE_SUMMARY`, and `BRIDGE-BOOT-INFO-ROUNDTRIP` fails if any page error is a CSP
+refusal of `haituo-bridge://` or if the page answered over the fallback instead of the door.
