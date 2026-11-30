@@ -923,6 +923,38 @@ never runs on the lane that needs it. The log is in the artifact regardless, so 
 summary line is — and moving that gate into the `finally` is a harness change to make when there is a Windows
 failure whose interpretation actually depends on it.
 
+## The comparison that decides whether this is a port regression: 1.6.9's own green run
+
+The claim this section rests on — that the 1.6.9 line passed the Windows five-account gate — was checked against CI
+history rather than assumed, and it holds with three independent runs. The branch names are not written here because
+one of them carries the other brand's word, and the whole line has to scan clean (`scripts/version-model.test.cjs`
+reads every root `*.md`): run 41876952833 and run 41877843976 both ran on `fix/1.6.9-backtranslation-switches`, the
+1.6.9 baseline this port started from, and run 46312185731 ran the same workflow on the other 1.6.9-line branch the
+day before this port began. All three are `success`, and in all three the Windows job's step 12 —
+"Five simultaneous Windows Signal accounts and rapid switching" — reports success.
+
+The comparison is fair in the two ways it has to be. First, the gate is the same measurement: the baseline branch's
+`scripts/windows-multi-signal-check.cjs` throws on `state.visibility!=='visible'` over the same field list (marker,
+size, text length, body visibility, hit-testing, loading screen), and neither line rewrites the property —
+`git grep visibilityState` over that branch's `src/app/js`, `src/app/bundles/main.js` and preload returns nothing,
+while 1.7.5's only occurrences are the journal and this harness. A green there therefore means a real
+`document.visibilityState === "visible"`, not a patched readout. Second, the runtime did not move:
+`project.json`'s `tools.electron` reads 44.1.0 on all three branches and has been unchanged since `638b07e` (the
+1.4.5 snapshot), so 1.6.9 and 1.7.5 put five `WebContentsView` panes into the same Electron 44.1.0 on the same
+`windows-2022` image.
+
+What that leaves is the layer. 1.6.9 built its panes inside the spliced bundle (`src/app/bundles/main.js:29765-29775`:
+`new WebContentsView({... backgroundThrottling:!1, partition:persist:haituo-signal-<id>, preload:bundles/preload/wrapper.js})`,
+then `addChildView` → `setBounds(full content box)` → `setVisible(false)` → a `did-finish-load` hook that calls
+`syncVisibility(Zg?.id)`); 1.7.5 builds them in `js/haituo-child-routes.js` with the same keys and the same order
+(restored in `eef48c2`), plus two things 1.6.9 does not have: a `haituo-window-layout.js` attach at create time and
+`parkHiddenPane`, which moves a hidden pane to `x:-width` where 1.6.9 left hidden panes on the selected rectangle.
+Both are 1.7.5-only writes to the geometry of a pane that is not shown, and neither has been excluded yet. The
+`frame` reading decides which half of the space to search in: `painted>0` means Chromium draws the pane and only the
+visibility notification is missing (a push-path question, where `parkHiddenPane` and the create-time layout attach
+live), and `painted:0` with `stopped:true` means it does not draw at all (a compositor question, where the
+off-screen rectangle is the only measured difference from a line that passed).
+
 ## Non-negotiables
 
 1. Never edit `src/app/bundles/**`, `background.html`, `stylesheets/manifest.css`, or `src/app/package.json`'s
