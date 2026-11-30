@@ -1,10 +1,10 @@
 {
   "name": "Haituo portable development project",
   "versions": {
-    "windows": "1.6.9",
-    "macos": "1.6.9"
+    "windows": "1.7.5",
+    "macos": "1.7.5"
   },
-  "signalProtocolVersion": "8.29.0-alpha.1",
+  "signalProtocolVersion": "8.36.0",
   "tools": {
     "electron": "44.1.0",
     "electron-builder": "26.0.12",

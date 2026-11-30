@@ -1,0 +1,96 @@
+/*
+The bridge: how injected page code reaches the main process, without touching Signal's bundle or preload.
+
+The code we inject runs in the web page, where there is no require() and no ipcRenderer — Signal runs with
+context isolation and hands the page only window.SignalContext. A custom protocol closes that gap: the page
+fetches haituo-bridge:///call/<name>, the main process answers JSON, and the CORS headers are ours because we
+own the scheme. Nothing here depends on the bundle's internals, so it keeps working across Signal releases.
+
+addRoute(name, fn) is the extension point. Every Haituo feature that used to be a splice inside
+bundles/main.js becomes a route here plus a call from js/haituo-renderer.js, and registers itself from its own
+module instead of from the publisher's file.
+*/
+const routes = new Map();
+const BRIDGE_SCHEME = "haituo-bridge";
+
+function addRoute(name, fn) {
+  if (typeof fn !== "function") throw new Error("route " + name + " needs a function");
+  routes.set(name, fn);
+  return true;
+}
+
+function register(electron, ctx) {
+  const report = [];
+  const { ipcMain, protocol, app } = electron;
+
+  const call = async (name, payload, event) => {
+    const route = routes.get(name);
+    if (!route) throw new Error("unknown bridge route: " + name);
+    return route(payload, event, ctx);
+  };
+
+  addRoute("boot-info", () => ({
+    ok: true,
+    profile: ctx.profile,
+    windows: ctx.windows.length,
+    electron: process.versions.electron,
+    chrome: process.versions.chrome,
+    node: process.versions.node,
+  }));
+
+  const handle = (channel, fn) => {
+    try {
+      ipcMain.handle(channel, fn);
+      return true;
+    } catch (error) {
+      report.push(channel + ": " + error.message);
+      return false;
+    }
+  };
+
+  handle("caisheng:bridge", (event, payload) => call(payload && payload.name, payload && payload.payload, event));
+
+  const json = (body, status) =>
+    new electron.net.Response(JSON.stringify(body), {
+      status: status || 200,
+      headers: {
+        "Content-Type": "application/json",
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Headers": "content-type",
+        "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
+      },
+    });
+
+  // protocol.handle only accepts registrations after app is ready; the scheme itself was declared earlier, in
+  // js/haituo-boot.js, which is the reason a privileged scheme needs the boot layer at all.
+  app.once("ready", () => {
+    try {
+      protocol.handle(BRIDGE_SCHEME, async request => {
+        if (request.method === "OPTIONS") return json({ ok: true });
+        const name = decodeURIComponent(new URL(request.url).pathname.replace(/^\//, "") || "boot-info");
+        let payload = null;
+        if (request.method === "POST") {
+          const text = await request.text();
+          try {
+            payload = text ? JSON.parse(text) : null;
+          } catch (error) {
+            return json({ ok: false, error: "body is not json" }, 400);
+          }
+        }
+        try {
+          return json(await call(name, payload, null));
+        } catch (error) {
+          return json({ ok: false, error: String(error && error.message ? error.message : error) }, 500);
+        }
+      });
+      report.push(BRIDGE_SCHEME + ":// handler attached");
+    } catch (error) {
+      report.push(BRIDGE_SCHEME + " handler failed: " + error.message);
+    }
+  });
+
+  if (process.env.HAITUO_BOOT_LOG === "1") console.log("[haituo-bridge] " + report.join(" | "));
+  return report;
+}
+
+module.exports = { register, addRoute, routes, BRIDGE_SCHEME };

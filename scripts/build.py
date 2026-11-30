@@ -97,26 +97,41 @@ def prepare(target):
         run(['swiftc','-O',app/'native/haituo-ocr.swift','-o',app/'native/haituo-ocr'])
         run(['swiftc','-parse-as-library','-O','-target','arm64-apple-macos13.0',app/'native/haituo-screen-capture.swift','-o',app/'native/haituo-screen-capture'])
     if target == 'windows':
-        # Always stage a clean bundle; the runtime test hook is injected later
-        # into a separate test build, never into the release package.
-        run([sys.executable,'scripts/prepare-windows.py'])
+        # Windows used to stage a re-spliced bundle here (scripts/prepare-windows.py). The core is official
+        # bytes now, so staging is just the copy above plus the natives fetched below; scripts/test-project.py
+        # and the runtime hook still exercise the same packaging path.
+        pass
     run(['node','scripts/test-native-ocr.cjs',app])
-    pkgpath=app/'package.json'
-    pkg=json.loads(pkgpath.read_text(encoding='utf-8'))
-    pkg['signalProtocolVersion']=CFG['signalProtocolVersion']
-    pkg['version']=CFG['versions'][target]
-    pkgpath.write_text(json.dumps(pkg,ensure_ascii=False,indent=2),encoding='utf-8')
-    if target=='macos':
-        run([sys.executable,'scripts/patch-network.py'])
-    import re
-    for rel in ['bundles/preload/main.js','js/caisheng-webview-preload.js']:
-        target_file=app/rel
-        text=target_file.read_text(encoding='utf-8')
-        text=re.sub(r'(当前版本 |海拓 )\d+\.\d+\.\d+',lambda m:m.group(1)+CFG['versions'][target],text)
-        target_file.write_text(text,encoding='utf-8')
+    stamp_versions(app, target)
     for file in ['bundles/main.js','bundles/preload/main.js','js/caisheng-webview-preload.js']:
         run(['node','--check',app/file])
     return app, tools
+
+def stamp_versions(app, target):
+    """Give a staged app directory its release identity. Split out of prepare() so a test can run the real
+    stamping code instead of re-deriving it; scripts/capture-ui-electron.cjs then checks the same result
+    inside the shipped asar."""
+    import re
+    release = CFG['versions'][target]
+    pkgpath = app/'package.json'
+    pkg = json.loads(pkgpath.read_text(encoding='utf-8'))
+    # Signal reads its own version out of this file for the registration UA, so pkg['version'] stays the
+    # publisher's number; haituoVersion is what the installer metadata and the settings badge carry.
+    pkg['signalProtocolVersion'] = CFG['signalProtocolVersion']
+    pkg['haituoVersion'] = release
+    pkgpath.write_text(json.dumps(pkg, ensure_ascii=False, indent=2), encoding='utf-8')
+    # The badge lives in our own preload (its header reads "海拓 X.Y.Z 翻译设置"). bundles/** are official bytes
+    # and must stay that way, so only js/ is rewritten — and the substitution is asserted, because a silent
+    # no-op would ship a stale version and nothing else would notice.
+    for rel in ['js/caisheng-webview-preload.js']:
+        target_file = app/rel
+        text = target_file.read_text(encoding='utf-8')
+        text = re.sub(r'(当前版本 |海拓 )\d+\.\d+\.\d+', lambda m: m.group(1) + release, text)
+        if release not in text:
+            # ASCII only: this fires on a Windows runner where a non-ASCII SystemExit message arrives as mojibake.
+            raise SystemExit(f'{rel} lost its "Haituo <version>" settings badge text, cannot stamp {release}')
+        target_file.write_text(text, encoding='utf-8')
+    return release
 
 # Marker unique to the injected windows/runtime-test-hook.js. The release
 # check must NOT scan for HAITUO_MESSAGE_TEST: that env var is read by
@@ -179,6 +194,10 @@ def windows(app, tools):
     run(['powershell.exe','-NoProfile','-ExecutionPolicy','Bypass','-File','scripts/test-uninstall.ps1'])
     builder = {
         'appId':'com.haituo.desktop','productName':'海拓',
+        # electron-builder takes the artifact/exe version metadata from this key, so the installer and the
+        # FileVersion report Haituo's release number while the packaged package.json keeps Signal's own
+        # version for the registration UA.
+        'version':CFG['versions']['windows'],
         'protocols':[{'name':'Haituo Signal verification','schemes':['sgnl','signalcaptcha']}],
         'directories':{'app':str(app),'output':'windows/out','buildResources':str(ROOT/'windows/installer')},
         'electronVersion':CFG['tools']['electron'],'electronDist':str(ensure_electron_dist()),'npmRebuild':False,
@@ -211,7 +230,7 @@ def macos(app, tools):
     if isinstance(binary, dict): binary = next(iter(binary.values()))
     run(['node',packager/binary,app,'海拓',
          '--platform=darwin','--arch=arm64','--electron-version='+CFG['tools']['electron'],
-         '--app-version='+version,'--build-version='+version,'--icon='+str(icon),
+         '--build-version='+version,'--icon='+str(icon),
          '--app-bundle-id=com.haituo.desktop','--out=macos/out','--overwrite',
          '--asar.unpack={**/*.node,native/haituo-ocr,native/haituo-screen-capture}','--extend-info=macos/Info.plist'])
     bundle = ROOT/'macos/out/海拓-darwin-arm64/海拓.app'
@@ -224,6 +243,9 @@ def macos(app, tools):
     capture_dest.chmod(0o755)
     p = bundle/'Contents/Info.plist'
     info = plistlib.loads(p.read_bytes());info['LSUIElement']=False;info.pop('LSBackgroundOnly',None)
+    # Finder's "版本" and app.getVersion()-adjacent metadata carry the Haituo release number; the packaged
+    # package.json keeps Signal's protocol version, which scripts/capture-ui-electron.cjs verifies.
+    info['CFBundleShortVersionString']=version;info['CFBundleVersion']=version
     info['CFBundleURLTypes']=[{'CFBundleURLName':'Haituo Signal verification','CFBundleURLSchemes':['sgnl','signalcaptcha']}]
     p.write_bytes(plistlib.dumps(info))
     run(['codesign','--force','--deep','--sign','-','--entitlements','macos/entitlements.plist',bundle])
@@ -274,11 +296,17 @@ def run_windows_tests(app, tools):
         shutil.rmtree(release_dir, ignore_errors=True)
 
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('--target',choices=['windows','macos'],required=True)
+    parser=argparse.ArgumentParser();parser.add_argument('--target',choices=['windows','macos'])
+    parser.add_argument('--stamp-versions',metavar='APPDIR',help='apply the release/protocol version stamp to a staged app directory and exit')
     parser.add_argument('--test',action='store_true')
     parser.add_argument('--runtime-tests-only',action='store_true',
         help='skip prepare/build; run the runtime test phase against the staged app from a prior build')
     args=parser.parse_args()
+    if args.stamp_versions:
+        print('stamped', stamp_versions(pathlib.Path(args.stamp_versions), args.target or 'windows'))
+        return
+    if not args.target:
+        raise SystemExit('--target windows|macos is required (or use --stamp-versions).')
     if (args.target=='windows' and sys.platform!='win32') or (args.target=='macos' and sys.platform!='darwin'):
         raise SystemExit('Use a matching Windows x64 or macOS ARM64 machine.')
     if args.target=='macos' and platform.machine()!='arm64':
