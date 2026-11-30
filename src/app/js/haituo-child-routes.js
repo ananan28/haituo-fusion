@@ -983,8 +983,15 @@ function installMain(ctx) {
       configs.set(workspaceId, config);
       syncData.set(workspaceId, sync || {});
       if (!view.__haituoMedia) {
-        view.__haituoMedia = mediaModule.install(view.webContents.session, children.get(workspaceId));
-        view.webContents.once("destroyed", () => view.__haituoMedia?.dispose());
+        // Wrapped on purpose: this runs inside child.on("message"), so an exception here would escape the pipe
+        // listener and take the main window down, and it would do it after the account was otherwise ready to
+        // show. Media attach is an enhancement; the embedded page loading is not.
+        try {
+          view.__haituoMedia = mediaModule.install(view.webContents.session, children.get(workspaceId));
+          view.webContents.once("destroyed", () => view.__haituoMedia?.dispose());
+        } catch (error) {
+          log.warn(`inprocess media backend for ${workspaceId} could not attach: ${error?.message ?? error}`);
+        }
       }
       view.webContents.loadURL(backgroundUrl()).catch(error => log.error(`inprocess view load failed: ${error.message}`));
     },

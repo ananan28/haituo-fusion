@@ -231,6 +231,11 @@ test('the delivered Windows file name carries the release the app reports',()=>{
   assert.ok(!name.includes('${version}'),'${version} is appInfo.version = '+project.signalProtocolVersion+': the installer would be named for the protocol core while the badge says '+release);
   assert.match(name,/\$\{arch\}/u,'the architecture is still the builder\'s to fill in');
   assert.match(name,/\$\{ext\}$/u,'and so is the extension');
+  // The same number has to be what Control panel says, or the release is named three ways on one machine.
+  // electron-builder's default is `${productName} ${version}`, and ${version} is deliberately Signal's here.
+  assert.equal(cfg.nsis.uninstallDisplayName,'海拓 '+release,
+    'Add/Remove Programs must show '+release+', not the protocol core: '+String(cfg.nsis.uninstallDisplayName));
+  assert.equal(cfg.productName,'海拓','and the document must survive the pipe with its text intact (ensure_ascii in build.py)');
 });
 
 /* ============================================================ the Windows archive has to carry node_modules

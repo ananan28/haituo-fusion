@@ -409,6 +409,11 @@ def windows_builder_config(app, dist):
                'icon':str(app/'build/icons/win/icon.ico'),'signAndEditExecutable':False},
         'nsis':{'include':str(ROOT/'windows/installer/installer.nsh'),'deleteAppDataOnUninstall':False,'oneClick':False,'perMachine':False,'allowToChangeInstallationDirectory':True,
                 'createDesktopShortcut':True,
+                # Control-panel entry. Its default is `${productName} ${version}`, and ${version} is the version in
+                # the staged package.json — deliberately Signal's, because Signal builds its registration user
+                # agent from that field. Left alone, Add/Remove Programs would read 海拓 8.36.0 while the file name,
+                # the FileVersion and the settings badge all say 1.7.5.
+                'uninstallDisplayName':'海拓 '+release,
                 # Literal, not ${version}: see the docstring. ${arch} and ${ext} are still electron-builder's macros.
                 'artifactName':'Haituo-'+release+'-Windows-${arch}-Setup.${ext}'}
     }
@@ -538,8 +543,10 @@ def main():
     if args.windows_config_json:
         # The only thing on stdout, so scripts/version-model.test.cjs can JSON.parse it. The app directory and
         # the electron cache path are inputs, never measured: the test is about the document's keys and names.
+        # ensure_ascii=True is not decoration: a Windows console answers a pipe in the active code page, so the
+        # product name arrived at the suite as mojibake and any assertion about its text could not be made.
         print(json.dumps(windows_builder_config(pathlib.Path(args.windows_config_json),'.build/electron-dist'),
-                         ensure_ascii=False))
+                         ensure_ascii=True))
         return
     if args.stamp_versions:
         print('stamped', stamp_versions(pathlib.Path(args.stamp_versions), args.target or 'windows'))
