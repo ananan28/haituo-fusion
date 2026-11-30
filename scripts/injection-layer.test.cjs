@@ -198,6 +198,50 @@ test('a page that appears after boot is injected with the settings panel in the 
   assert.ok(window,'the wrapped BrowserWindow still constructs');
 });
 
+/* An embedded account is a page inside the shell window, not a window of its own profile, so it must not be
+ * injected the way the shell is: its window.Haituo.profile has to name the account (1.6.9's child renderer knew
+ * which account it was), it must not draw a second account rail inside the account it is supposed to switch, and
+ * the shell's settings push must not paint the main account's 回译 switches over it — an embedded page resolves
+ * its own config through sender.get(contentsId) in js/haituo-child-routes.js. registerView() writes the label, so
+ * this test sets the same one and does not invent a second way to say it.
+ */
+test('a page labelled as an embedded account is injected as that account, not as the shell',async()=>{
+  const {electron,contents}=makeElectron();
+  const injected=[];const handlers=[];
+  contents.on=(event,fn)=>{handlers.push([event,fn]);return contents;};
+  contents.once=(event,fn)=>{handlers.push([event,fn]);return contents;};
+  contents.executeJavaScript=src=>{injected.push(String(src));return Promise.resolve();};
+  contents.getURL=()=>'file:///resources/app/background.html';
+  contents.__haituoInjected=false;
+  const view=loadBootWith(electron);
+  const fire=(event,...args)=>handlers.filter(([name])=>name===event).forEach(([,fn])=>fn({},...args));
+  new view.BrowserWindow({webPreferences:{}});
+  // Control: an unlabelled page still gets the full shell payload, rail and settings push included. Without this
+  // half the assertions below would also pass if inject() simply stopped injecting anything.
+  fire('did-start-navigation','file:///resources/app/background.html',false,true);
+  injected.length=0;
+  // The push is a second executeJavaScript whose script starts at window.Haituo — the injected payload itself
+  // defines policy.refresh, so searching for that name anywhere would report a push that never happened.
+  const pushes=()=>injected.filter(src=>/^window\.Haituo\s*&&\s*window\.Haituo\.policy/u.test(src));
+  fire('did-finish-load');
+  assert.equal(injected.length>=1,true,'the shell page received no payload at all');
+  assert.match(injected[0],/window\.Haituo\.workbench\s*=/u,'the shell keeps its account rail');
+  await new Promise(resolve=>setTimeout(resolve,0));
+  assert.equal(pushes().length,1,'the shell page is pushed the settings snapshot');
+  // Now the same contents as an embedded account, exactly as launchProfile leaves it before bridge.ready loads it.
+  contents.__haituoChildProfile='signal-7';
+  fire('did-start-navigation','file:///resources/app/background.html',false,true);
+  injected.length=0;
+  fire('did-finish-load');
+  assert.equal(injected.length,1,'an embedded page is mounted once, like any other: '+injected.length+' payloads');
+  const payload=injected[0];
+  assert.match(payload,/"signal-7"/u,'the injected world must be told which account it is, saw '+payload.slice(0,120));
+  assert.ok(!/window\.Haituo\.workbench\s*=/u.test(payload),'no second account rail inside the account it is meant to switch');
+  await new Promise(resolve=>setTimeout(resolve,0));
+  assert.deepEqual(pushes(),[],'the shell must not push its switches onto an embedded account');
+  assert.ok(!payload.includes('require("./haituo-workbench'),'the rail is skipped in the main process, not by a page-side condition');
+});
+
 test('a reload tears the page down and the layer comes back with the new one',()=>{
   const {electron,contents}=makeElectron();
   const injected=[];const handlers=[];

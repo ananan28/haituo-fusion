@@ -358,6 +358,71 @@ function installCrashIsolation(deps) {
   return counts;
 }
 
+/* ------------------------------------------------------------------------ reading the core's own answers
+ * Ask this process' own publisher handlers for the answer a renderer would get from `ipcRenderer.sendSync`,
+ * without a renderer. Electron's ipcMain is an EventEmitter whose event only needs a writable `returnValue`, so
+ * emitting with a stand-in event reads the same values Signal hands its own window — the only way owned code can
+ * reach the renderer config and the i18n tables, which live inside the bundle's module scope.
+ *
+ * `askSync` waits for the answer (8.36.0's `get-config` handler is `async`); `readSync` answers immediately and
+ * reports whether the handler settled, for a sendSync path that gets no second chance to reply. Each emits once,
+ * and askSync settles on the first write — the core registers each of these channels exactly once, so there is no
+ * later write to wait for, and waiting for one is impossible for a handler that answers on a microtask.
+ */
+function syncEvent(sender) {
+  let value;
+  let settled = false;
+  return {
+    event: {
+      sender,
+      senderFrame: { url: String(sender?.getURL?.() || backgroundUrl()) },
+      reply: () => {},
+      get returnValue() { return value },
+      set returnValue(next) { value = next; settled = true },
+    },
+    get settled() { return settled },
+    get value() { return value },
+  };
+}
+
+function readSync(ipcMain, channel, sender) {
+  const probe = syncEvent(sender);
+  try {
+    ipcMain.emit(channel, probe.event);
+  } catch (error) {
+    return { ok: false, error, value: undefined };
+  }
+  return { ok: probe.settled, value: probe.value };
+}
+
+function askSync(ipcMain, channel, sender, timeoutMs = 8000) {
+  return new Promise((resolve, reject) => {
+    let done = false;
+    let timer;
+    const finish = (settle, value) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      settle(value);
+    };
+    const probe = syncEvent(sender);
+    // Swap the plain accessor for one that resolves the promise, then emit: a handler that sets returnValue
+    // synchronously and one that awaits first both land here, which is what replaces the splice's
+    // `const config = await haituoBuildRendererConfig()`.
+    Object.defineProperty(probe.event, "returnValue", {
+      configurable: true,
+      get: () => undefined,
+      set: next => finish(resolve, next),
+    });
+    timer = setTimeout(() => finish(reject, Error(`no answer within ${timeoutMs}ms`)), timeoutMs);
+    try {
+      ipcMain.emit(channel, probe.event);
+    } catch (error) {
+      finish(reject, error);
+    }
+  });
+}
+
 /* ============================================================================ child-side half */
 /* 28591-28659, the `$u !== signal-main` message listener. Runs in every child main process. */
 function installChildSide(deps) {
@@ -371,6 +436,7 @@ function installChildSide(deps) {
   // freshness from — the very object the attached listener closes over.
   const state = ctx.childSideState ?? {
     heartbeat: Date.now(), snapshot: null, version: 0, orphanExitStarted: false, dispatches: 0,
+    readySent: false, readyTrigger: "", readyError: "",
   };
   if (state.relay) {
     // Same process, same pipe listener: keep the relay and its guard, adopt only the newest ctx so the frame
@@ -465,6 +531,80 @@ function installChildSide(deps) {
     if (value.type === `caisheng-soft-refresh` || value.type === `caisheng-heartbeat`) { state.heartbeat = Date.now(); return; }
   });
 
+  /* ------------------------------------------------------- the "backend is up" frame the parent waits for
+   * 1.6.9 spliced six lines into Signal's own `ready` handler, immediately after `await Vv` (sql.initialize):
+   *   if(HAITUO_INPROCESS===`1` && $u!==`signal-main`){const config=await haituoBuildRendererConfig();
+   *     process.send?.({type:`haituo-bridge-ready`,config,sync:{'locale-data':Q().messages,…}})}
+   * `bundles/main.js` is byte-frozen now, so the same facts are read through the publisher's own public channels
+   * (see syncEvent above) and the moment is taken from `signal-app-loaded`, which the renderer only sends once SQL
+   * opened and the app connected. Without this frame the parent never calls `view.webContents.loadURL`, so the
+   * embedded account is a blank pane: run 46397524964 measured exactly that after its bridge door started working
+   * ("Child profile never reached an initialized renderer. Embedded pages seen: []").
+   */
+  const READY_CHANNELS = [ "get-config", "locale-data", "locale-display-names", "country-display-names", "OS.getClassName", "get-user-data-path" ];
+  async function announceBackendReady(trigger) {
+    if (state.readySent) return false;
+    const ipcMain = ctx.electron?.ipcMain;
+    if (!ipcMain) { state.readyError = "no ipcMain"; log.warn(`haituo: child cannot announce its backend: this process has no ipcMain`); return false }
+    const contents = current().mainWindow()?.webContents;
+    const sync = {};
+    let config;
+    // Read at once rather than in sequence: the channels are independent reads of the same backend, and a child
+    // that answered them one by one would hold the embedded view blank for as long as the slowest handler is cold.
+    const outcomes = await Promise.allSettled(READY_CHANNELS.map(channel => {
+      // A channel this release does not register is not an error — 8.36.0's own preload never asks for
+      // `locale-display-names`, for example — so don't spend the timeout or a warning line on it. It is recorded,
+      // because the embedded page will not have that table and the log should say which ones were skipped.
+      if (!ipcMain.listenerCount?.(channel)) return Promise.resolve({ skipped: true });
+      return askSync(ipcMain, channel, contents).then(value => ({ value }));
+    }));
+    const skipped = [];
+    outcomes.forEach((outcome, index) => {
+      const channel = READY_CHANNELS[index];
+      if (outcome.status === "rejected") {
+        state.readyError = `${channel}: ${String(outcome.reason?.message || outcome.reason)}`;
+        log.warn(`haituo: child could not read ${channel} for its embedded view: ${String(outcome.reason?.message || outcome.reason)}`);
+        return;
+      }
+      if (outcome.value?.skipped) { skipped.push(channel); return }
+      if (channel === "get-config") config = outcome.value.value;
+      else sync[channel] = outcome.value.value;
+    });
+    if (skipped.length) log.info(`haituo: ${ctx.profile} has no ${skipped.join(", ")} handler in this build, so its embedded view loads without it`);
+    if (!config || typeof config.userDataPath !== "string") {
+      // Leave readySent false: the renderer can load later (a slow first start), and a second attempt is the only
+      // way the account ever opens. bridge.ready() rejects a config without a userDataPath for the same reason.
+      state.readyError = "get-config answered with no userDataPath";
+      log.warn(`haituo: inprocess backend not announced for ${ctx.profile}: get-config gave no userDataPath, so no embedded view can load`);
+      return false;
+    }
+    state.readySent = true;
+    state.readyTrigger = trigger;
+    if (!sendToChild(proc, { type: "haituo-bridge-ready", config, sync }, log)) {
+      state.readyError = "the pipe to the main window is closed";
+      log.warn(`haituo: inprocess backend ready for ${ctx.profile} but the frame did not reach the main process`);
+      return false;
+    }
+    log.info(`inprocess backend SQL ready; renderer config prepared for ${ctx.profile} (${trigger})`);
+    return true;
+  }
+  try {
+    // The publisher registers its own `ipcMain.once('signal-app-loaded', …)` for its timing log; an extra
+    // `on` listener is allowed and sees the same frame.
+    ctx.electron?.ipcMain?.on?.("signal-app-loaded", () => {
+      announceBackendReady("signal-app-loaded").catch(error => log.warn(`haituo: child backend announce failed: ${String(error?.message || error)}`));
+    });
+  } catch (error) {
+    log.warn(`haituo: child cannot watch signal-app-loaded: ${String(error?.message || error)}`);
+  }
+  // Measured, not worked around: if that frame never arrives the parent's gate times out on a blank pane, so say
+  // here in words what the child is waiting for.
+  timers.setTimeout(() => {
+    if (state.readySent) return;
+    state.readyError = state.readyError || "no signal-app-loaded frame within 20s";
+    log.warn(`haituo: ${ctx.profile} never reported signal-app-loaded in 20s: an embedded account stays blank until its own window boots`);
+  }, 20000).unref?.();
+
   proc.on("disconnect", () => {
     // 28656: the parent owns this process; if the pipe dies, leave rather than orphan a Signal backend.
     if (state.orphanExitStarted) return;
@@ -538,6 +678,69 @@ function installMain(ctx) {
   const configs = new Map;
   const syncData = new Map;
   const workspaceBySession = new WeakMap();
+
+  /* --------------------------------------------------- the core's sendSync answers, retargeted per account
+   * 1.6.9 spliced `const profile=globalThis.caishengBridge?.configFor?.(e); e.returnValue=profile || await …` into
+   * the publisher's own handlers for the channels its preload reads with sendSync (old-main.js:1170759), so a page
+   * embedded in this process got its own account's config and translations instead of the shell's.
+   * `bundles/main.js` is byte-frozen now, so the same authority is taken from outside: Signal registers those
+   * handlers when its bundle loads, which happens after boot installs this layer, so wrapping ipcMain.on lets our
+   * listener be registered immediately after each of the publisher's. Electron runs listeners in registration
+   * order, so ours gets the last word on `event.returnValue` — and only for a sender that is one of our views.
+   * The shell window and every other page keep Signal's own answer.
+   */
+  const SYNC_CHANNELS = new Set([ "get-config", "locale-data", "locale-display-names", "country-display-names", "OS.getClassName", "get-user-data-path" ]);
+  const syncListeners = new Map();
+  function embeddedSyncAnswer(event, channel) {
+    // Same three maps bridge.configFor/bridge.syncFor read below (29697), reached through the contents id the
+    // sender map records in registerView — so an embedded page and a bridge route can never disagree.
+    const account = sender.get(event?.sender?.id);
+    if (!account) return;
+    const config = configs.get(account);
+    const sync = syncData.get(account) || {};
+    const answer = channel === "get-config" ? config
+      : channel === "get-user-data-path" ? config?.userDataPath
+      : sync[channel];
+    if (answer === undefined) {
+      // bridge.ready() is what fills both maps and it is the only thing that loads a view's URL, so asking before
+      // it means the invariant broke. Signal's own answer then stands — the shell's config — which is a wrong
+      // account on screen rather than a blank one, and it has to be written down somewhere a person can read.
+      log.warn(`embedded account ${account} asked ${channel} before its backend answered: it is being served the shell's own ${channel}`);
+      return;
+    }
+    event.returnValue = answer;
+  }
+  try {
+    const realOn = ipcMain.on.bind(ipcMain);
+    const realRemove = (channel, fn) => {
+      try {
+        typeof ipcMain.removeListener === "function" && ipcMain.removeListener(channel, fn);
+      } catch {}
+    };
+    ipcMain.on = (channel, fn) => {
+      const result = realOn(channel, fn);
+      if (SYNC_CHANNELS.has(channel)) {
+        // Re-append on every registration: if the core registers the channel twice, ours must still be last.
+        const previous = syncListeners.get(channel);
+        previous && realRemove(channel, previous);
+        const ours = event => embeddedSyncAnswer(event, channel);
+        syncListeners.set(channel, ours);
+        realOn(channel, ours);
+      }
+      return result;
+    };
+    // Two load orders are possible and the port must work in both: this layer installed before the bundle
+    // registers its handlers (the wrapper above catches it) or after (nothing will ever call ipcMain.on again for
+    // that channel). For a channel the core already owns, append ours now so it is last and still answers.
+    for (const channel of SYNC_CHANNELS) {
+      if (syncListeners.has(channel) || !ipcMain.listenerCount?.(channel)) continue;
+      const ours = event => embeddedSyncAnswer(event, channel);
+      syncListeners.set(channel, ours);
+      realOn(channel, ours);
+    }
+  } catch (error) {
+    notes.push(`sendSync retarget: ${error.message}`);
+  }
   let selectedAccount = null;
   let seq = 0;
   let settingsSeq = 0;
@@ -691,6 +894,11 @@ function installMain(ctx) {
     const contentsId = view.webContents.id;
     views.set(workspaceId, view);
     sender.set(contentsId, workspaceId);
+    // Tell the injector (js/haituo-boot.js:inject) that this page is an embedded account rather than the shell.
+    // Without it a child view got the shell's payload: window.Haituo.profile named the wrong account, a second
+    // account rail was drawn inside the account it was supposed to switch, and pushConfig painted the main
+    // account's 回译 switches over an account whose own settings resolve through sender.get(contentsId) below.
+    view.webContents.__haituoChildProfile = workspaceId;
     view.webContents.once("destroyed", () => {
       sender.delete(contentsId);
       if (views.get(workspaceId) === view) {
@@ -837,6 +1045,7 @@ function installMain(ctx) {
     if (inprocess) {
       try {
         const Z = mainWindow();
+        const preload = ownedPreload();
         const view = new electron.WebContentsView({
           webPreferences: {
             nodeIntegration: false,
@@ -847,7 +1056,7 @@ function installMain(ctx) {
             webviewTag: false,
             partition: `persist:haituo-signal-${id}`,
             additionalArguments: [ "--caisheng-inprocess", `--caisheng-renderer-profile=${id}` ],
-            preload: ownedPreload(),
+            preload,
             spellcheck: false,
           },
         });
@@ -865,6 +1074,15 @@ function installMain(ctx) {
           bridge.syncVisibility(selectedAccount?.id);
         });
         view.webContents.on("preload-error", (_event, _file, error) => log.error(`inprocess preload failed (${id}): ${error.message}`));
+        view.webContents.on("did-fail-load", (_event, code, description) => log.warn(`inprocess view (${id}) could not load its page: ${code} ${description}`));
+        // Recorded because this single line separates the two ways an embedded account can be blank: no view at
+        // all (this line never prints) versus a view waiting for the child's haituo-bridge-ready frame, which is
+        // the only thing that calls loadURL (bridge.ready below).
+        log.info(`inprocess view created (${id}): shell=${Z ? "yes" : "no"}, attached=${Z?.contentView ? "yes" : "no"}, preload=${preload ? path.basename(preload) : "MISSING"}, partition=persist:haituo-signal-${id}`);
+        setTimeout(() => {
+          if (view.webContents.isDestroyed?.() || view.webContents.getURL?.()) return;
+          log.warn(`inprocess view (${id}) is still empty after 25s: ${id} never announced its own SQL/database, so nothing told this page to load`);
+        }, 25000).unref?.();
       } catch (error) {
         log.warn(`inprocess child view failed: ${error?.message ?? error}`);
       }
@@ -1170,6 +1388,9 @@ function installMain(ctx) {
         `child-process-spawn(29749)`, `graceful-stop(25463)`, `embedded-quit-gate(25479)`, `inprocess-bridge(29697)`,
         `child-invoke-send(29723)`, `refresh(29847)`, `sync(29890)`, `stop(29904)`, `crash-isolation(639)`,
         `settings-forwarding(31648/28225)`, `wa-attach(29055)`, `native-appearance(31402)`,
+        // 1.6.9 patched the publisher's own `ipcMain.on('get-config'|'locale-data'|…)` to answer
+        // globalThis.caishengBridge.configFor(e) first; installMain rebuilds that as an ipcMain.on wrapper.
+        `sendSync-retarget(1170759)`,
       ],
       // Honest holes — a release gate should assert these are empty before 1.7.5 ships.
       missing: [
@@ -1230,9 +1451,20 @@ function installChild(ctx) {
     bridgeRoutes: [],
     notes,
     describe: () => ({
-      regions: [ `child-message-relay(28591)`, `orphan-exit(28656)`, `pushed-settings-snapshot(31684)`, `inprocess-backend-capture(21)` ],
+      regions: [
+        `child-message-relay(28591)`, `orphan-exit(28656)`, `pushed-settings-snapshot(31684)`,
+        `inprocess-backend-capture(21)`,
+        // 1.6.9 spliced the announce into Signal's own `ready` handler right after `await Vv` (sql.initialize),
+        // using bundle-internal helpers; announceBackendReady() rebuilds it from the publisher's public channels.
+        `bridge-ready-announce(1159198)`,
+      ],
       missing: [
-        `renderer-side wrapRenderer(ipcRenderer) requires an owned preload entry point (see module header note 1)`,
+        // Closed for the pages this module creates: js/haituo-page-preload.js is the owned preload that applies
+        // wrapRenderer(ipcRenderer) when the page carries --caisheng-inprocess, and bundles/preload/wrapper.js is
+        // still untouched. What remains true is narrower — a window that keeps the publisher's preload and does NOT
+        // carry that flag (the child's own hidden window) has no relay, which is correct: that renderer already
+        // resolves against its own process's ipcMain.
+        ...(inprocess ? [] : [ `this child was started without HAITUO_INPROCESS=1, so it has no pipe to the shell and cannot announce its backend to an embedded view` ]),
         // acceptPushedSettings() hands the accepted frame to ctx.pushedSettings() — the seam boot installs so
         // ctx.settings.read()/childSnapshot() answers with the push. Until that seam exists this stays true.
         ...(ctx.pushedSettings ? [] : [ `the pushed snapshot is held here, not in haituo-settings.js: childSnapshot() returns a fresh object per call, so ctx.settings.read() still answers with defaults until that module exposes a setter for it` ]),
@@ -1265,4 +1497,11 @@ module.exports = {
   sendToChild,
   terminateChild,
   createConfigVersion,
+  // The bridge-ready handshake, both halves, driven from a suite instead of re-implemented: the child's announce
+  // (installChildSide reading its own backend) and the single-emit probe it uses (askSync must never emit a
+  // publisher channel twice — 'signal-app-loaded' and the locale handlers have real side effects).
+  installChildSide,
+  askSync,
+  readSync,
+  syncEvent,
 };

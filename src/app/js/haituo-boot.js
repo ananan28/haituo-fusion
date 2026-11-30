@@ -179,7 +179,18 @@ function rearmOnNavigation(contents) {
   }
 }
 
-function inject(contents) {
+/* options exists because a WebContentsView is not a window of its own profile:
+ *   {profile}    whose account this page is, published as window.Haituo.profile (an embedded view is a child
+ *                account, and the shell's own profile would label its translations with the wrong account);
+ *   {workbench}  false for a page that lives inside the shell — the account rail belongs to the shell, and a
+ *                second one inside the account would be a switcher for a window that cannot switch;
+ *   {config}     false for a page whose switches come from its own backend. Pushing settings.snapshot() here would
+ *                paint the main account's three回译 switches onto another account; the child page reads its own
+ *                through caisheng.get-translation-config, which resolves the sender's workspace
+ *                (configs.get(sender.get(contentsId)) in js/haituo-child-routes.js:637).
+ */
+function inject(contents, options) {
+  const given = options && typeof options === "object" ? options : {};
   try {
     if (!contents || contents.isDestroyed() || !isMainFrameContents(contents, note)) return;
   } catch (error) {
@@ -195,6 +206,17 @@ function inject(contents) {
   if (contents.__haituoInjected) return;
   contents.__haituoInjected = true;
   rearmOnNavigation(contents);
+  /* js/haituo-child-routes.js:registerView labels the view it embeds, because the page itself cannot answer whose
+   * account it is: the shell and every embedded account load the same background.html, from the same-looking file
+   * URL. The label is read here rather than passed from haituo-child-routes.js because the injection that actually
+   * wins is the one the web-contents-created hook subscribes — it fires when Electron makes the view, long before
+   * any caller could hand over options, and the __haituoInjected guard below lets only the first one through.
+   * An explicit argument still wins, so a test can inject a labelled contents as a shell window.
+   */
+  const label = typeof contents.__haituoChildProfile === "string" && contents.__haituoChildProfile
+    ? { profile: contents.__haituoChildProfile, workbench: false, config: false }
+    : {};
+  const opts = { ...label, ...given };
   const css = path.join(APP, "stylesheets", "haituo-layout.css");
   try {
     if (fs.existsSync(css)) contents.insertCSS(fs.readFileSync(css, "utf-8"));
@@ -202,7 +224,7 @@ function inject(contents) {
     note("insertCSS failed: " + error.message);
   }
   try {
-    let source = require("./haituo-renderer.js").source(profile);
+    let source = require("./haituo-renderer.js").source(opts.profile || profile);
     // Which window this page is. A bridge call arrives with no IpcRendererEvent, so the two routes that guard an
     // origin (clear-workspace-data, reload-web-contents) can only be reached if the page names itself and the
     // main process recognises the signature. The token is minted per injection and handed to exactly one window.
@@ -247,7 +269,7 @@ function inject(contents) {
     if (panelSource) source += panelSource;
     // The account rail goes last, because it reads window.Haituo.policy (renderer) and window.Haituo.settings
     // (panel) to wire the ⚙ button and absorb config pushes. Same reason as the panel: its generator needs ctx.
-    const shellSource = (() => {
+    const shellSource = opts.workbench === false ? "" : (() => {
       try {
         return ctx.haituoWorkbench && ctx.haituoWorkbench.source ? ctx.haituoWorkbench.source() : "";
       } catch {
@@ -257,9 +279,12 @@ function inject(contents) {
     if (shellSource) source += shellSource;
     contents.executeJavaScript(source, true).then(() => {
       note("renderer layer injected (panel=" + (panelSource ? "yes" : "no")
-        + ", workbench=" + (shellSource ? "yes" : "no") + ", profile=" + profile + ")");
-      // A window that appears between two saves still needs the switches it was configured with.
-      pushConfig(contents, settings.snapshot());
+        + ", workbench=" + (opts.workbench === false ? "off" : shellSource ? "yes" : "no")
+        + ", profile=" + (opts.profile || profile) + ")");
+      // A window that appears between two saves still needs the switches it was configured with — but a page that
+      // was asked not to take main-process switches (opts.config === false) must not receive them: an embedded
+      // account's settings live in its own backend, and pushConfig would write the main profile's choices into it.
+      if (opts.config !== false) pushConfig(contents, settings.snapshot());
     }).catch(error => {
       note("renderer injection failed: " + error.message);
     });
