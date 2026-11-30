@@ -5,7 +5,7 @@ const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),cp=r
 if(process.platform!=='darwin'||process.env.GITHUB_ACTIONS!=='true')throw Error('This test requires the isolated macOS CI runner');
 const app=path.resolve('macos/out/海拓-darwin-arm64/海拓.app'),out=path.resolve('audit-results'),profile=path.join(process.env.RUNNER_TEMP||os.tmpdir(),'haituo-multisignal-ci');
 fs.mkdirSync(out,{recursive:true});fs.mkdirSync(profile,{recursive:true});
-const ids=Array.from({length:5},(_,i)=>`signal-ci-multi-${i+1}`),report={platform:process.platform,realAccounts:'UNTESTED',profiles:ids.length,checks:[],events:[],launches:[],externalFocus:{status:'UNTESTED'},screenCapture:{status:'UNTESTED',files:[]},nativeInput:{status:'UNTESTED'}};
+const ids=Array.from({length:5},(_,i)=>`signal-ci-multi-${i+1}`),report={platform:process.platform,realAccounts:'UNTESTED',profiles:ids.length,checks:[],events:[],launches:[],startup:[],externalFocus:{status:'UNTESTED'},screenCapture:{status:'UNTESTED',files:[]},nativeInput:{status:'UNTESTED'}};
 const pause=ms=>new Promise(r=>setTimeout(r,ms));let root,proc,log;const clients=new Map(),panes=new Map();
 // Same bounded /json/list read as the other harnesses (scripts/cdp-read.cjs): an unbounded fetch here can only hang.
 const {cdpList,pageTargets}=require('./cdp-read.cjs');
@@ -23,11 +23,39 @@ async function evaluate(client,expression,contextId){const r=await client.call('
  * end to end in run 46408720227.
  */
 async function api(name,payload){for(const id of root.contexts){try{if(await evaluate(root,"typeof window.Haituo?.call==='function'",id))return await evaluate(root,`window.Haituo.call(${JSON.stringify(name)},${JSON.stringify(payload===undefined?null:payload)})`,id)}catch(error){if(!/context|destroyed/i.test(String(error)))throw error}}throw Error('TEST_BLOCKED: the shell window has no injected Haituo world, so nothing can be asked of it')}
-async function rootReady(){const began=Date.now(),deadline=began+45000;let silent=0,silentMs=0,seen='endpoint never listed a page';
- // Bounded + counted, same reason as scripts/inprocess-native-check.cjs: a /json/list that never returns turns this
- // 45s wait into a step killed by GitHub's budget, and 'Root CDP page unavailable' cannot then be read as "no app".
- while(Date.now()<deadline){const read=await cdpList(19343,4000);if(!read.ok){silent+=1;silentMs+=read.ms;seen='endpoint did not answer ('+read.error+')'}else{const target=pageTargets(read.rows)[0];if(target){root=await attach(target);await root.call('Runtime.enable');break}seen='no background.html among '+read.rows.map(x=>String(x.type)).join(',')}await pause(300)}
- if(!root)throw Error('Root CDP page unavailable — '+seen+' | '+silent+' reads gave up, '+silentMs+'ms of them, after '+((Date.now()-began)/1000).toFixed(1)+'s');
+async function awaitCdpPage(ms){
+ const deadline=Date.now()+ms;let silent=0,silentMs=0,seen='endpoint never listed a page';
+ // Bounded + counted, same reason as scripts/inprocess-native-check.cjs: an unbounded fetch here can only hang, and
+ // a step killed by GitHub's budget with no log reads as "the app never started".
+ while(Date.now()<deadline){const read=await cdpList(19343,4000);if(!read.ok){silent+=1;silentMs+=read.ms;seen='endpoint did not answer ('+read.error+')'}else{const target=pageTargets(read.rows)[0];if(target)return{target};seen='no background.html among '+read.rows.map(x=>String(x.type)).join(',')}await pause(300)}
+ return{last:Error(seen+' | '+silent+' reads gave up, '+silentMs+'ms of them')}
+}
+function macExecutable(){const dir=path.join(app,'Contents/MacOS');try{const[name]=fs.readdirSync(dir).filter(n=>!n.startsWith('.'));if(name)return path.join(dir,name)}catch{}return null}
+/* Every run of this branch wrote a 0-byte multi-signal-startup.log, because /usr/bin/open starts the bundle through
+ * launchd: the app inherits neither this process's environment (so HAITUO_BOOT_LOG never reached js/haituo-boot.js:25)
+ * nor its stdout (so nothing had anywhere to be written to). scripts/inprocess-native-check.cjs proved the fix in
+ * run 46408720227 — execute the bundle's own binary first and keep LaunchServices as the fallback — and the order is
+ * recorded in report.startup so a failure says which launcher was reached.
+ */
+async function startApp(){
+ const args=['--user-data-dir='+profile,'--remote-debugging-address=127.0.0.1','--remote-debugging-port=19343'];
+ const attempts=[{mode:'direct-exec',binary:macExecutable()},{mode:'launchservices-open',binary:'/usr/bin/open'}].filter(item=>item.binary);
+ let last;
+ for(const attempt of attempts){
+  const argv=attempt.mode==='launchservices-open'?['-n','-a',app,'--args',...args]:[...args,'--enable-logging=stderr'];
+  proc=cp.spawn(attempt.binary,argv,{stdio:['ignore',log,log],env:{...process.env,HAITUO_BOOT_LOG:'1'}});
+  const item={mode:attempt.mode,binary:attempt.binary,pid:proc.pid,page:false};
+  proc.on('exit',(code,signal)=>{item.exitCode=code;item.signal=signal;if(attempt.mode==='launchservices-open')item.note='exit code belongs to /usr/bin/open, which returns once launchd accepts the bundle: 0 says nothing about the app'});
+  report.startup.push(item);
+  const wait=await awaitCdpPage(attempt.mode==='launchservices-open'?15000:30000);last=wait.last;
+  if(wait.target){item.page=true;root=await attach(wait.target);await root.call('Runtime.enable');return}
+  item.fetchError=String(wait&&wait.last||'no page target').slice(0,200);
+  try{proc.kill('SIGKILL')}catch{}
+  await pause(1500);
+ }
+ throw Error('Root CDP page unavailable — '+last+' | startup='+JSON.stringify(report.startup));
+}
+async function rootReady(){const deadline=Date.now()+45000;
  while(Date.now()<deadline){try{if(await evaluate(root,"!!document.querySelector('.CaishengPlatformShell') && ![...document.querySelectorAll('.app-loading-screen')].some(e=>e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden')"))return}catch{}await pause(400)}throw Error('Main shell did not start')}
 async function select(id){await evaluate(root,`document.querySelector(${JSON.stringify('button[data-caisheng-tab-workspace="'+id+'"]')})?.click()`);const deadline=Date.now()+15000;while(Date.now()<deadline){if(await evaluate(root,`document.querySelector(${JSON.stringify('button[data-caisheng-tab-workspace="'+id+'"]')})?.getAttribute('aria-pressed')==='true'`))return;await pause(150)}throw Error('Tab did not select: '+id)}
 async function findChild(id){
@@ -97,7 +125,7 @@ async function nativePointerTest(id){
  report.nativeInput={status:'PASS',event:'mousedown'};
 }
 (async()=>{try{
- log=fs.openSync(path.join(out,'multi-signal-startup.log'),'w');proc=cp.spawn('/usr/bin/open',['-n','-a',app,'--args','--user-data-dir='+profile,'--remote-debugging-address=127.0.0.1','--remote-debugging-port=19343'],{stdio:['ignore',log,log]});await rootReady();
+ log=fs.openSync(path.join(out,'multi-signal-startup.log'),'w');await startApp();await rootReady();
  await evaluate(root,`(()=>{const list=JSON.parse(localStorage.getItem('caisheng.workspaces.v3')||'[]').filter(x=>!${JSON.stringify(ids)}.includes(x.id));for(const [i,id] of ${JSON.stringify(ids)}.entries())list.push({id,platformId:'signal',label:'CI Signal '+(i+1),createdAt:Date.now()});localStorage.setItem('caisheng.workspaces.v3',JSON.stringify(list));localStorage.setItem('caisheng.lastWorkspace','signal-main')})()`);
  await root.call('Page.reload');let deadline=Date.now()+30000;while(Date.now()<deadline){try{if(await evaluate(root,`!!document.querySelector(${JSON.stringify('button[data-caisheng-tab-workspace="'+ids[4]+'"]')})`))break}catch{}await pause(300)}
  for(const id of ids){const launch=await api('launch-signal-profile',{id}).catch(error=>({ok:false,error:String(error&&error.message||error)}));report.launches.push({id,launch});await select(id);const c=await findChild(id);clients.set(id,c);await evaluate(c,`document.body.dataset.haituoMultiSignalMarker=${JSON.stringify(id)}`);await pause(350);await inspect(id,'initial',true)}
@@ -112,8 +140,23 @@ async function nativePointerTest(id){
  const current=ids[ids.length-1];await select(current);await pause(300);
  await evaluate(root,"document.querySelector('.CaishengPlatformShell__settingsButton').click()");await pause(450);await evaluate(root,"document.querySelector('.CaishengPlatformShell__settingsButton').click()");await pause(600);await inspect(current,'settings-return',true);report.checks.push({id:'OPEN-CLOSE-SETTINGS',ok:true});
  await externalFocusTest(current);await nativePointerTest(current);
+ /* The harness proving it left evidence: four runs of this step reported a clean five-account pass with a 0-byte
+  * startup log, which is the same as saying nothing when a pane later reads hidden. The check is on the bytes, not
+  * on the launcher's exit code, because /usr/bin/open exits 0 for a bundle that never printed a line. Same shape as
+  * scripts/windows-multi-signal-check.cjs so the two platforms' artifacts read the same way.
+  */
+ const logFile=path.join(out,'multi-signal-startup.log');const logBytes=fs.statSync(logFile).size;
+ const logFd=fs.openSync(logFile,'r');const head=Buffer.alloc(Math.min(logBytes,400000));fs.readSync(logFd,head,0,head.length,0);fs.closeSync(logFd);
+ const read=head.toString('utf8');const grab=(pattern,limit=5)=>(read.match(pattern)||[]).slice(0,limit).map(line=>line.slice(0,300));
+ const bootLines=(read.match(/\[haituo-boot\]/gu)||[]).length;
+ report.checks.push({id:'STARTUP-EVIDENCE-WRITTEN',
+  ok:logBytes>1000&&bootLines>20&&/renderer layer injected/u.test(read),
+  bytes:logBytes,bootLines,
+  attachLines:grab(/will-attach-webview handler attached to window[^\n]*/gu,8),
+  visibleRepairs:grab(/inprocess pane \([^)\n]*\) became visible after[^\n]*/gu),
+  stuckPanes:grab(/inprocess pane \([^)\n]*\) is declared visible but[^\n]*/gu)});
 }catch(error){report.fatal=String(error.stack||error)}finally{
  if(root){for(const id of ids)try{await api('stop-signal-profile',{id})}catch{}try{await root.call('Browser.close')}catch{}try{root.ws.close()}catch{}}
  for(const c of clients.values())try{c.ws.close()}catch{}if(log!==undefined)fs.closeSync(log);
- report.ok=!report.fatal&&report.checks.length===3&&report.checks.every(c=>c.ok);fs.writeFileSync(path.join(out,'multi-signal-report.json'),JSON.stringify(report,null,2));console.log('MULTI_SIGNAL_SUMMARY',JSON.stringify(report));process.exitCode=report.ok?0:1;
+ report.ok=!report.fatal&&report.checks.length===4&&report.checks.every(c=>c.ok);fs.writeFileSync(path.join(out,'multi-signal-report.json'),JSON.stringify(report,null,2));console.log('MULTI_SIGNAL_SUMMARY',JSON.stringify(report));process.exitCode=report.ok?0:1;
 }})();

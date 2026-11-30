@@ -154,8 +154,23 @@ async function nativePointerTest(id){
  const current=ids[ids.length-1];await select(current);await pause(300);
  await evaluate(root,"document.querySelector('.CaishengPlatformShell__settingsButton').click()");await pause(450);await evaluate(root,"document.querySelector('.CaishengPlatformShell__settingsButton').click()");await pause(600);await inspect(current,'settings-return',true);report.checks.push({id:'OPEN-CLOSE-SETTINGS',ok:true});
  report.externalFocus={status:'UNTESTED',reason:'Windows native focus test not implemented'};report.nativeInput={status:'UNTESTED',reason:'Windows system-level pointer not tested'};
+ /* The harness proving it left evidence. A five-account pass over a log nobody can read is not evidence, and on
+  * Windows this file is also the only place the repair ladder's own words land (`became visible after N repair(s)` /
+  * `declared visible but its own page still reads hidden [flag > resize > re-attach(…)]`), which is the difference
+  * between a fixed bug and a run that merely stopped printing.
+  */
+ const logFile=path.join(out,'multi-signal-startup.log');const logBytes=fs.statSync(logFile).size;
+ const logFd=fs.openSync(logFile,'r');const head=Buffer.alloc(Math.min(logBytes,400000));fs.readSync(logFd,head,0,head.length,0);fs.closeSync(logFd);
+ const read=head.toString('utf8');const grab=(pattern,limit=5)=>(read.match(pattern)||[]).slice(0,limit).map(line=>line.slice(0,300));
+ const bootLines=(read.match(/\[haituo-boot\]/gu)||[]).length;
+ report.checks.push({id:'STARTUP-EVIDENCE-WRITTEN',
+  ok:logBytes>1000&&bootLines>20&&/renderer layer injected/u.test(read),
+  bytes:logBytes,bootLines,
+  attachLines:grab(/will-attach-webview handler attached to window[^\n]*/gu,8),
+  visibleRepairs:grab(/inprocess pane \([^)\n]*\) became visible after[^\n]*/gu),
+  stuckPanes:grab(/inprocess pane \([^)\n]*\) is declared visible but[^\n]*/gu)});
 }catch(error){report.fatal=String(error.stack||error)}finally{
  if(root){for(const id of ids)try{await api('stop-signal-profile',{id})}catch{}try{await root.call('Browser.close')}catch{}try{root.ws.close()}catch{}}
  for(const c of clients.values())try{c.ws.close()}catch{}if(log!==undefined)fs.closeSync(log);
- report.ok=!report.fatal&&report.checks.length===3&&report.checks.every(c=>c.ok);fs.writeFileSync(path.join(out,'multi-signal-report.json'),JSON.stringify(report,null,2));console.log('MULTI_SIGNAL_SUMMARY',JSON.stringify(report));process.exitCode=report.ok?0:1;
+ report.ok=!report.fatal&&report.checks.length===4&&report.checks.every(c=>c.ok);fs.writeFileSync(path.join(out,'multi-signal-report.json'),JSON.stringify(report,null,2));console.log('MULTI_SIGNAL_SUMMARY',JSON.stringify(report));process.exitCode=report.ok?0:1;
 }})();

@@ -770,6 +770,38 @@ if (process.env.HAITUO_WA_GUEST_TEST === "1" && profile === "signal-main") {
       return null;
     }
   };
+  /* Run 46512013351 settled which side of the seam was lying. Its fatal read
+   * {"count":0,"rows":[],"contents":{"window":2},"ready":true,"quitRequested":"unsupported",
+   *  "tracked":{"windows":4,"mainWindow":"held"}}
+   * — two live window-type webContents, this module holding four windows and its own main window not destroyed, and
+   * `electron.BrowserWindow.getAllWindows()` answering with an empty list. The windows were there; that one accessor
+   * could not see them on the frozen core, and the fixture host made through this same seam was invisible to it too,
+   * which is why the fallback added in b263f4b did not fire. So every window this process knows about is scanned:
+   * Electron's list, the list this file keeps, and the main window it holds. A window that is destroyed is skipped,
+   * because reading its webContents is how a diagnostic used to become a crash.
+   */
+  const knownWindows = () => {
+    const seen = new Set();
+    const out = [];
+    const add = win => {
+      if (!win || seen.has(win)) return;
+      seen.add(win);
+      try {
+        if (typeof win.isDestroyed === "function" && win.isDestroyed()) return;
+      } catch {
+        return;
+      }
+      out.push(win);
+    };
+    try {
+      for (const win of electron.BrowserWindow.getAllWindows() || []) add(win);
+    } catch {
+      // Said in the witness below: the seam's own list is only one of the three sources.
+    }
+    for (const win of windows) add(win);
+    add(mainWindow);
+    return out;
+  };
   /* Two passes, and which one answered is said out loud. The app's own window is the stronger witness — it is the
    * window a user actually opens WhatsApp in — and that is what 1.6.9 proved. The fixture's disposable host is the
    * fallback, and it proves the other half of the same guarantee: every window Electron creates carries the door,
@@ -778,17 +810,11 @@ if (process.env.HAITUO_WA_GUEST_TEST === "1" && profile === "signal-main") {
    *
    * The fallback exists because run 46508587299 measured `{"count":0,"rows":[]}` on macOS after 45 s: the layer had
    * armed a window (its own log says `will-attach-webview handler attached to window 1:(no url yet)` minutes
-   * earlier) and by the time the gate gave up `BrowserWindow.getAllWindows()` listed nothing. Binding the fixture's
-   * verdict to the shell's lifetime would make step 13 a window-survival test wearing a hardening test's name, and
-   * the surviving sentence said nothing about the door either way.
+   * earlier) and by the time the gate gave up the scan found nothing. Binding the fixture's verdict to that accessor's
+   * lifetime would make step 13 a window-survival test wearing a hardening test's name.
    */
   const productionHandler = () => {
-    let wins = [];
-    try {
-      wins = electron.BrowserWindow.getAllWindows() || [];
-    } catch {
-      return null;
-    }
+    const wins = knownWindows();
     for (const win of wins.filter(item => !item?.__haituoFixtureHost)) {
       const found = doorOn(win);
       if (found) return { fn: found, source: "the app's own window" };
@@ -818,12 +844,16 @@ if (process.env.HAITUO_WA_GUEST_TEST === "1" && profile === "signal-main") {
         // therefore written out with the names it actually holds. Ids and URLs only: no credentials, no paths.
         const windowWitness = () => {
           const rows = [];
-          let wins = [];
+          // `listed` is Electron's own answer and `count` is what this process can actually reach: run 46512013351
+          // needed both, because count 0 next to four tracked windows is the finding, not an empty row list.
+          let listed = [];
+          let listedError = null;
           try {
-            wins = electron.BrowserWindow.getAllWindows() || [];
+            listed = electron.BrowserWindow.getAllWindows() || [];
           } catch (error) {
-            return { windows: "unreadable", error: String(error?.message ?? error).slice(0, 120) };
+            listedError = String(error?.message ?? error).slice(0, 120);
           }
+          const wins = knownWindows();
           for (const win of wins.slice(0, 6)) {
             const row = { id: null, url: "(unreadable)", listeners: "(unreadable)" };
             try {
@@ -832,13 +862,15 @@ if (process.env.HAITUO_WA_GUEST_TEST === "1" && profile === "signal-main") {
               row.listeners = (win.webContents?.listeners?.("will-attach-webview") || [])
                 .map(fn => fn?.name || "(anonymous)");
               row.marked = Boolean(win.__haituoAttachWebview);
+              row.trackedOnly = !listed.includes(win);
             } catch (error) {
               row.error = String(error?.message ?? error).slice(0, 90);
             }
             rows.push(row);
           }
           return {
-            count: wins.length, rows,
+            count: wins.length,
+            listed: listedError ? "unreadable: " + listedError : listed.length, rows,
             /* The three readings that tell "the window was destroyed" apart from "getAllWindows is not listing a
              * window that is alive": every webContents Electron still holds, whether the app is on its way out, and
              * what this file's own window list says. Run 46508587299 showed count 0 for the whole 45 s on macOS

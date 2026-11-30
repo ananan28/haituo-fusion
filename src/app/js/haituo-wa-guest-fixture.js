@@ -11,13 +11,16 @@ async function run({electron,bootstrap,preloadPath,reportPath,waitForAppReady,sh
  async function until(work,label,timeout=25000){const end=Date.now()+timeout;while(Date.now()<end){if(await work())return;await wait(50)}throw Error(label+' timeout')}
  try{
   /* The host exists before the gate is asked for the production door, and it says so on itself.
-   * js/haituo-boot.js looks for a live window carrying the layer's will-attach-webview listener — on 1.6.9 the app's
-   * own window was always there to be read, and run 46508587299 measured macOS returning no window at all for 45 s
-   * while its own startup log had armed one minutes earlier. Making the fixture's verdict depend on the shell's
-   * lifetime would turn this step into a window-survival test; instead the gate prefers the app's window and falls
-   * back to this one, and the boot log says which it used. The fallback is not a weaker claim about the door: this
-   * window is a real BrowserWindow, and it carries the production listener only because the layer attaches it to
-   * every window Electron creates.
+   * js/haituo-boot.js looks for a live window carrying the layer's will-attach-webview listener, so the fixture must
+   * own a window before it can be answered. Run 46508587299 measured the door asking while the shell was still there;
+   * runs 46508587299 and 46512013351 then measured this accessor's list coming back empty for a window the same
+   * process had created a minute earlier (the witness said count:0, rows:[], with the boot log's own tracked window
+   * list at 4 and mainWindow still held) — so the fallback alone could not fire: the host is invisible to the same
+   * read as the shell. Making the fixture's verdict depend on the shell's lifetime would turn this step into a
+   * window-survival test; instead the gate scans every window boot knows, prefers the app's own window over this one,
+   * and the boot log says which it used. The fallback is not a weaker claim about the door: this window is a real
+   * BrowserWindow, and it carries the production listener only because the layer attaches it to every window Electron
+   * creates.
    */
   host=new BrowserWindow({show:true,width:900,height:700,webPreferences:{partition:'persist:haituo-wa-fixture-host-'+Date.now(),webviewTag:true,sandbox:true,contextIsolation:true,nodeIntegration:false}});
   host.__haituoFixtureHost=true;

@@ -713,6 +713,85 @@ The same run died earlier on Windows, at step 8, before any of this: `scripts/ru
 not this branch's code — steps 9–14 therefore never ran on Windows in that attempt. It needs a re-dispatch, and a
 green Windows run is what will read out the pane ladder.
 
+## Run 46512013351: both platforms answered, and each answer named a different seam
+
+This is the first attempt where Windows got past step 8 — the `@electron/get` failure was the runner's network, and
+the re-dispatch proved it — so both halves of the branch could be read at once.
+
+### Windows, step 12: the pane paints, holds focus, and is still called hidden
+
+```
+Selected child not usable: {"id":"signal-ci-multi-2","stage":"initial","waitedMs":6067,"failedFields":["visibility"],
+ "screenshot":{"bytes":62373},"visibility":"hidden","width":784,"height":419,"textLength":191,"bodyVisible":true,
+ "hitElement":true,"loading":false,
+ "witness":{"geometry":{"x":0,"y":126,"width":784,"height":419,"rightGap":0,"bottomGap":0},
+   "root":{"visible":true,"minimized":false,"focused":true,"destroyed":false},
+   "panes":[{"id":"…-1","widget":"hidden","bounds":{"x":-784,…},"repair":null},
+            {"id":"…-2","declared":true,"widget":"shown","bounds":{"x":0,"y":126,…},"repair":"flag > resize > re-attach(done)"},
+            {"id":"…-3"…"…-5","widget":"hidden","bounds":{"x":-784,…},"repair":null}],
+   "page":{"focusFlag":"true","focusActive":true,"door":"function"}}}
+```
+
+Every field the gate needs except one is on screen: 62,373 bytes of pixels, `bodyVisible`, `hitElement`, 191 characters
+of text, the window focused with correct geometry and `rightGap:0`, the other four accounts parked off-screen at
+`x:-784` exactly as designed, and the page itself reporting focus. `failedFields` is `["visibility"]` and nothing else,
+and the repair ladder had already spent itself — `flag > resize > re-attach(done)` with `widget:"shown"`.
+
+That signature is Chromium's, not the app's: `views::View::SetVisible` returns early when the flag already matches, so a
+view hidden *before it is added to a view hierarchy* never receives the show notification when it is later made visible.
+The widget paints, hit-tests and takes focus while `document.visibilityState` stays `"hidden"` forever.
+
+The order is the thing 1.7.5 changed. Run 46312185731 — the only green Windows step 12 on this line — passed the
+identical gate, and the bytes it passed with are still readable: `addChildView(view)` → `setBounds(full)` →
+`setVisible(false)` (`port204/tmpsyn/old-main.js:29769-29771`, the 1.6.9 splice). 1.7.5 hid the view first and attached
+it afterwards. The parked suites recorded the same lesson in the splice's own words when 1.6.x hit it:
+「要先 addChildView 再 setVisible（隐藏时加 view 会保持 hidden）」.
+
+`src/app/js/haituo-child-routes.js` is back to the 1.6.9 order: attach, place, then hide. The hide cannot flash —
+attach, `setBounds` and `setVisible` run inside one synchronous main-process task, so nothing is composited between
+them. `scripts/pane-visibility.test.cjs` pins the order as a byte fact on the shipped module (its 20th test): the create
+block must attach before it hides, must not contain a `view.setVisible(false)` above the attach, and must hide exactly
+once. Stated honestly: that suite proves the order, not the outcome. Whether Windows now reads `visible` is only
+answerable by the next run, which is why this section names the run it was measured on.
+
+### macOS, step 13: `getAllWindows()` was the thing that was blind
+
+```
+Production webview attach handler unavailable: … What was on screen after 45s:
+{"count":0,"rows":[],"contents":{"window":2},"ready":true,"quitRequested":"unsupported",
+ "tracked":{"windows":4,"mainWindow":"held"}}
+    at waitForAppReady (…/app.asar/js/haituo-boot.js:878:17)
+    at async Object.run (…/app.asar/js/haituo-wa-guest-fixture.js:24:23)
+```
+
+The witness did its job, and the answer is not "the shell died". Two webContents were alive, the app was ready and not
+quitting, and this module itself held four windows plus the main window — while Electron's own list returned zero. So
+the run-46508587299 reading recorded above as "a window that left the list" was never a lifetime problem:
+`BrowserWindow.getAllWindows()` on the byte-frozen 8.36.0 core does not list the windows this layer hands over. It also
+explains why the fixture-host fallback added in b263f4b never fired — the host is built through that same wrapper and is
+invisible to the same call, so the fallback was unreachable by construction.
+
+`productionHandler()` and `windowWitness()` now read `knownWindows()`: Electron's list, this module's own `windows[]`,
+and `mainWindow`, deduplicated with destroyed windows skipped. The witness prints `count` (what the scan could actually
+reach) next to `listed` (Electron's answer) and flags every row `trackedOnly`, so a future run states the discrepancy
+instead of hiding it behind an empty row list. Two tests in `scripts/wa-guest-boot.test.cjs` hold this: a window that
+`getAllWindows()` refuses to list is still found, and the boot log still calls it `the app's own window`; and when the
+door really is missing, the sentence must carry `"count":1,"listed":0` with `"trackedOnly":true` next to the listener it
+found instead.
+
+### Steps 11 and 12 now have to show their own evidence
+
+Four runs of the multi-account suites reported a clean pass next to a 0-byte `multi-signal-startup.log`, because
+`/usr/bin/open` starts the bundle through launchd: the app inherits neither `HAITUO_BOOT_LOG` nor this process's stdout,
+so the boot log had no environment and nowhere to write. macOS now executes the bundle's own binary first
+(`Contents/MacOS/<name>`), keeps `open` as the fallback, and records which launcher was reached in `report.startup` —
+including the note that `open`'s exit code 0 says nothing about the app. Both platforms gained a fourth gate,
+`STARTUP-EVIDENCE-WRITTEN`: the log must exceed 1,000 bytes, carry more than 20 `[haituo-boot]` lines and the layer's own
+`renderer layer injected`, and it reports the attach-door lines, the visibility repairs and the stuck panes it found
+inside. `scripts/multi-harness-evidence.test.cjs` keeps the two platforms' gate byte-identical and checks each grabbed
+pattern against the strings the product really writes, because a gate that can only ever match nothing is exactly how
+this stayed invisible for four runs.
+
 ## Non-negotiables
 
 1. Never edit `src/app/bundles/**`, `background.html`, `stylesheets/manifest.css`, or `src/app/package.json`'s

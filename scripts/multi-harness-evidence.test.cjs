@@ -1,0 +1,45 @@
+'use strict';
+const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+/* Steps 11 and 12 printed a clean five-account pass for four runs while `multi-signal-startup.log` in the artifact
+ * was 0 bytes: macOS launched through /usr/bin/open, which hands the bundle neither this shell's environment (so
+ * HAITUO_BOOT_LOG never reached js/haituo-boot.js:25) nor its stdout (so there was nowhere to print). A harness that
+ * cannot be read afterwards is not evidence, and the difference between "the pane never painted" and "the pane
+ * painted and its own document lied" lives in exactly those bytes. These assertions keep the two platforms' harnesses
+ * honest about the evidence they collect, because the only way to notice otherwise is a run you cannot interpret.
+ */
+const mac=fs.readFileSync(path.join(__dirname,'..','scripts','macos-multi-signal-check.cjs'),'utf8');
+const win=fs.readFileSync(path.join(__dirname,'..','scripts','windows-multi-signal-check.cjs'),'utf8');
+
+test('macOS launches the bundle directly so the app inherits the boot log and the pipe',()=>{
+  const direct=mac.indexOf(`mode:'direct-exec'`);
+  const opened=mac.indexOf(`mode:'launchservices-open'`);
+  assert.ok(direct>0&&opened>direct,'direct-exec has to be tried before LaunchServices: '+{direct,opened});
+  assert.match(mac,/cp\.spawn\(attempt\.binary,argv,\{stdio:\['ignore',log,log\],env:\{\.\.\.process\.env,HAITUO_BOOT_LOG:'1'\}\}\)/u,
+    'the launch that writes the log must pass both the pipe and the flag that turns the notes on');
+  assert.match(mac,/macExecutable\(\)/u,'and it must resolve the binary inside the bundle rather than assume a name');
+  assert.match(mac,/exit code belongs to \/usr\/bin\/open/u,
+    'a zero from /usr/bin/open says launchd took the bundle, so the report has to say whose code it is');
+});
+
+test('both platforms hand the report the same evidence fields, and count the same checks',()=>{
+  for(const [name,source] of [['macOS',mac],['Windows',win]]){
+    assert.match(source,/id:'STARTUP-EVIDENCE-WRITTEN'/u,name+' has to prove it wrote its own log');
+    for(const field of ['bytes:logBytes','bootLines,','attachLines:','visibleRepairs:','stuckPanes:']){
+      assert.ok(source.includes(field),name+' must report '+field+' so a later run can be read without re-running it');
+    }
+    assert.match(source,/ok:logBytes>1000&&bootLines>20&&\/renderer layer injected\/u\.test\(read\)/u,
+      name+' gates on lines actually written, not on the launcher exiting cleanly');
+    assert.match(source,/report\.checks\.length===4/u,name+' counts the evidence check as one of its own results');
+  }
+  const fields=source=>source.match(/id:'STARTUP-EVIDENCE-WRITTEN',[\s\S]*?\)\);/u)[0].split('\n').map(line=>line.trim()).filter(Boolean);
+  assert.deepEqual(fields(win),fields(mac),'the two artifacts have to be readable by the same recipe');
+});
+
+test('the recorded lines are the ones the repair ladder actually writes',()=>{
+  // A grab() pattern that no product line matches would report an empty array forever and look like a passing check.
+  const routes=fs.readFileSync(path.join(__dirname,'..','src','app','js','haituo-child-routes.js'),'utf8');
+  assert.match(routes,/will-attach-webview handler attached to window/u,'attachLines: grabs a sentence the layer writes');
+  assert.match(routes,/inprocess pane \(\$\{id\}\) became visible after/u,'visibleRepairs: grabs the ladder success line');
+  assert.match(routes,/inprocess pane \(\$\{id\}\) is declared visible but/u,'stuckPanes: grabs the ladder failure line');
+  assert.match(win,/slice\(0,300\)/u,'a matched line is capped, because the failure line carries a witness JSON');
+});

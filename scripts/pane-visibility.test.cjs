@@ -22,7 +22,7 @@ Everything here drives the real install(): no re-implementation of syncVisibilit
 views and the window are stubs because Electron's WebContentsView cannot exist outside Electron, and each stub only
 answers what the module actually asks (setVisible/setBounds/getBounds and isDestroyed/send/getURL/focus/isFocused).
 */
-const {test}=require('node:test'),assert=require('node:assert/strict'),{EventEmitter}=require('node:events');
+const {test}=require('node:test'),assert=require('node:assert/strict'),{EventEmitter}=require('node:events'),fs=require('node:fs'),path=require('node:path');
 const {install,parkHiddenPane,repairPaneVisibility,applyPaneRepair,readPageVisibility,PANE_REPAIR_DELAYS,PANE_REPAIR_RUNGS}=require('../src/app/js/haituo-child-routes.js');
 const IMMEDIATE=()=>new Promise(resolve=>setImmediate(resolve));
 
@@ -331,3 +331,28 @@ test('the repair window fits inside the settle window the packaged regression al
   assert.ok(worst<6000,'scripts/windows-multi-signal-check.cjs waits 6000ms for a pane to settle; a repair that ends later than that is a test that fails for a reason the product already fixed: '+worst+'ms');
 });
 
+
+test('a new pane is attached before it is hidden, which is the order the green run used',()=>{
+  /* The ladder was not the answer, and run 46512013351 said why: `repair:"flag > resize > re-attach(done)"` with
+   * `widget:"shown"`, the right rectangle, a painted screenshot and `document.visibilityState` still "hidden". A
+   * widget that is created while already invisible is never told it became visible, so what had to come back is the
+   * create order from the bytes that passed this gate green — run 46312185731, step 12, five accounts, every pane
+   * visible — which is add to the content view, set the rectangle, then hide. This reads the shipped file because
+   * 1.6.9 had already written this down: the parked legacy suite says 要先 addChildView 再 setVisible（隐藏时加 view
+   * 会保持 hidden） — add the view first, because a view added while hidden stays hidden.
+   * the only thing that can regress it is a later edit to the same nine lines.
+   */
+  const shipped=fs.readFileSync(path.join(__dirname,'..','src','app','js','haituo-child-routes.js'),'utf8');
+  const began=shipped.indexOf('const view = new electron.WebContentsView(');
+  const ended=shipped.indexOf('bridge.syncVisibility(selectedAccount?.id, "create")',began);   // this path's own sync, not an earlier one
+  assert.ok(began>0&&ended>began,'the create path has to stay readable: '+{began,ended});
+  const block=shipped.slice(began,ended);
+  const attached=block.indexOf('contentView?.addChildView(view)');
+  const hidden=block.indexOf('view.setVisible(false)');
+  const placed=block.indexOf('view.setBounds(');
+  assert.ok(attached>0&&hidden>attached&&placed>attached,
+    'attach, then rectangle, then hide — hiding before the attach is what left panes born invisible: '+{attached,placed,hidden});
+  assert.equal(block.slice(0,attached).includes('view.setVisible(false)'),false,
+    'nothing may hide the view before it joins the window: a widget created hidden never gets its show notification');
+  assert.equal((block.match(/view\.setVisible\(false\)/gu)||[]).length,1,'one hide, taken after the rectangle is set');
+});

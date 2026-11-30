@@ -1540,14 +1540,22 @@ function installMain(ctx) {
         viewSecurity.install(view.webContents, backgroundUrl(), url => electron.shell.openExternal(url).catch(() => {}));
         require("./haituo-context-menu.js").install({ electron, contents: view.webContents, getWindow: () => Z, log: message => log.warn(message) });
         bridge.register(id, view);
-        /* Electron hands back a view that is visible, so attaching before hiding stacked a blank full-window pane
-         * on top of the account he is already reading. That is not only a flash: run 46473021331's Windows
-         * five-account regression found the second pane reporting document.visibilityState === "hidden" with every
-         * other field fine, right after the rail started the third, fourth and fifth profiles. Hide first, then
-         * attach, then let syncVisibility own the rectangle — a pane occupies the window only when the shell says
-         * it is the selected one.
+        /* 1.6.9's order, restored: attach the view, give it its rectangle, then hide it. That is the sequence in
+         * tmpsyn/old-main.js:29769-29771, and it is the byte order that passed this very Windows gate green — run
+         * 46312185731, step 12, five accounts, `document.visibilityState === "visible"` for every one of them.
+         *
+         * Hiding *before* the attach (added here while chasing run 46473021331) is what the two runs after this
+         * branch's parking fix measured as the failure: the child widget is then created already invisible, and
+         * `views::View::SetVisible` does nothing when the flag it holds already equals the request, so the pane that
+         * comes up while another account is showing never receives the visibility notification and reports
+         * `document.visibilityState === "hidden"` for its whole life — runs 46502219856 and 46512013351 both said
+         * `repair: "flag > resize > re-attach(done)"` with `widget: "shown"`, geometry correct and the account
+         * visibly painted. Attaching it to the content view again does not undo a widget born hidden.
+         *
+         * The blank-pane flash that order was meant to prevent cannot happen: addChildView, setBounds and
+         * setVisible(false) all run inside one synchronous main-process task, so no frame is produced with the new
+         * account stacked on top of the one he is reading. The rectangle is set before the hide for the same reason.
          */
-        view.setVisible(false);
         Z?.contentView?.addChildView(view);
         const bounds = Z?.getContentBounds();
         /* A pane that is not the selected one has no business owning the whole window. It is hidden, but its

@@ -454,6 +454,78 @@ test('the app’s own window is read before the fixture host even when the host 
   }
 });
 
+/* Run 46512013351, macOS step 13: `{"count":0,"rows":[],"contents":{"window":2},"ready":true,
+ * "tracked":{"windows":4,"mainWindow":"held"}}`. Two webContents were alive, this file itself was holding four
+ * windows and the main window, and the scan still reported zero — so the shell had not died, Electron's
+ * BrowserWindow.getAllWindows() on the byte-frozen 8.36.0 core simply does not list windows the injection layer
+ * handed over. The b263f4b fallback could not have fired either: the fixture host is made through the same wrapper
+ * and is equally invisible. Every window this process knows about is therefore scanned, and the witness prints
+ * Electron's number next to ours so the next run cannot read a blind accessor as a dead window.
+ */
+test('a window Electron will not list is still read, because this boot holds it',async()=>{
+  const dir=makeUserData();
+  const {electron,app,ipcMain,NativeWindow}=makeElectron(dir);
+  const quietBoot=quiet();
+  let booted=null;
+  try{
+    enableFixture(dir);
+    process.env.HAITUO_BOOT_LOG='1';
+    booted=loadBootWith(electron);
+    const {view,captured}=booted;
+    await settle();
+    startTheCore(dir,ipcMain);
+    app.emit('ready');
+    const shell=new view.BrowserWindow({webPreferences:{}});   // the layer's own hook puts a door on it
+    await settle();
+    NativeWindow.getAllWindows=()=>[];                          // the 8.36.0 core's answer, measured
+    assert.deepEqual(electron.BrowserWindow.getAllWindows(),[],'the fake must really lie before the gate is asked to see through it');
+    const found=await captured[0].waitForAppReady();
+    assert.ok(shell.webContents.listeners('will-attach-webview').includes(found),
+      'a tracked window still carries the production door even when Electron hides it: '+JSON.stringify(shell.webContents.listeners('will-attach-webview').map(fn=>fn.name)));
+    const said=quietBoot.lines.map(String).filter(line=>/will-attach-webview door from/u.test(line));
+    assert.match(said[0]||'',/from the app's own window/u,'and it is named as the app window, not the fallback: '+JSON.stringify(said));
+  }finally{
+    booted&&booted.restore();quietBoot.restore();disableFixture();delete process.env.HAITUO_BOOT_LOG;fs.rmSync(dir,{recursive:true,force:true});
+  }
+});
+
+test('when the door is still missing the witness says Electron listed nothing it holds',async()=>{
+  const dir=makeUserData();
+  const {electron,app,ipcMain,NativeWindow}=makeElectron(dir);
+  const quietBoot=quiet();
+  let booted=null;
+  const realNow=Date.now;
+  try{
+    enableFixture(dir);
+    booted=loadBootWith(electron);
+    const {view,captured}=booted;
+    await settle();
+    startTheCore(dir,ipcMain);
+    app.emit('ready');
+    const shell=new view.BrowserWindow({webPreferences:{}});
+    await settle();
+    // The layer's door is replaced by one this release never registered, which is the state run 46502219856 could
+    // not tell apart from a vanished window.
+    shell.webContents.removeAllListeners('will-attach-webview');
+    shell.__haituoAttachWebview=true;
+    shell.webContents.on('will-attach-webview',function someOtherDoor(){});
+    NativeWindow.getAllWindows=()=>[];
+    let step=0;
+    Date.now=()=>realNow.call(Date)+((step+=5000));
+    let failure=null;
+    try{ await captured[0].waitForAppReady() }catch(error){ failure=error }finally{ Date.now=realNow }
+    const message=String(failure&&failure.message||failure);
+    assert.match(message,/Production webview attach handler unavailable/u,'the old verdict must still be said: '+message.slice(0,160));
+    assert.match(message,/"count":1/u,'it must report the window this boot holds: '+message.slice(0,500));
+    assert.match(message,/"listed":0/u,'and Electron\'s empty answer next to it, which is the finding: '+message.slice(0,500));
+    assert.match(message,/"trackedOnly":true/u,'and mark the row as reachable only through this file: '+message.slice(0,500));
+    assert.match(message,/someOtherDoor/u,'while still naming the listener that was on it: '+message.slice(0,500));
+  }finally{
+    Date.now=realNow;
+    booted&&booted.restore();quietBoot.restore();disableFixture();fs.rmSync(dir,{recursive:true,force:true});
+  }
+});
+
 test('the fixture builds its host window before it asks for the door, and marks it as its own',()=>{
   // js/haituo-boot.js can only fall back to the fixture host if the host exists when the gate scans, so the order
   // inside the shipped fixture is a product fact, not a detail. This reads the bytes that are packaged.
