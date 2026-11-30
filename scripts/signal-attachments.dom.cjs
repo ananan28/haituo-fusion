@@ -14,16 +14,23 @@ Mapping (old anchor -> new driving source), mirrored in scripts/PARITY.md:
   '    function E_('          -> the same scan over .module-message__text: a collapsed/truncated body still
                                  carries its text in one element, so the mount no longer needs vendor MessageBody.
   require(haituo-signal-message-record.js) -> kept as the durable-store contract, proven through the payload the
-                                 page sends and the route haituo-translate-routes.js registers (plus the
-                                 haituo-message-translations store shape the record module shares with it).
-  '.CaishengMessageTranslation' -> '.haituo-signal-translation', the class haituo-renderer.js emits and
-                                 stylesheets/haituo-layout.css lays out. "Never borrowed from a neighbouring
-                                 message" is asserted from the DOM instead of a messageId attribute: every
-                                 lookup below goes through api.node(id), which finds a mounted node only when
-                                 its previousElementSibling is the .module-message row with that id — the
-                                 exact anchor mount() inserted it against. (1.6.9 could stamp
-                                 data-haituo-message-id because the React props carried the messageId; the
-                                 injected world sees no such attribute on 8.36.0 rows, see scripts/PARITY.md.)
+                                 page sends (messageId + purpose:'chat' below) and the route
+                                 haituo-translate-routes.js registers; the file-on-disk half — the row written
+                                 under message-translations-v1, rewritten by a forced click and read back on a
+                                 plain repeat — is pinned in scripts/back-translation.test.cjs, which drives the
+                                 real haituo-message-translations.js store.
+  '.CaishengMessageTranslation' -> TWO elements now, the way 1.6.9 had them: '.haituo-signal-translation' is the
+                                 text line the page mounts directly under the row, and '.CaishengMessageTranslation'
+                                 is the sibling control row behind it (翻译 / 重新翻译 and the two copy buttons),
+                                 which is 1.6.9's own class name kept for the strip and is styled in
+                                 stylesheets/haituo-layout.css. "Never borrowed from a neighbouring message" is
+                                 asserted from the DOM: every lookup below goes through api.node(id), which finds a
+                                 mounted node only when its previousElementSibling is the .module-message row with
+                                 that id — the exact anchor mount() inserted it against. That id is not invented:
+                                 an untouched 8.36.0 bubble carries data-message-id (measured in
+                                 src/app/bundles/preload/main.js at offsets 5986786 and 5987273), and the strip
+                                 stamps it again as data-haituo-message-id, which is what
+                                 scripts/back-translation.test.cjs clicks.
 
 Every test keeps its original intent and its original number of assertions; none was dropped to get green.
 Two things did change, both because the ported chain turned out to be thinner than the suite assumed:
@@ -135,7 +142,14 @@ test('an incoming message automatically attaches its translation below the sourc
   const api=mount(t,bubble('m1','Hello'));
   api.state.translate=()=>({ok:true,text:'你好'});
   await api.settle();
-  assert.deepEqual(lastAsk(api)&&lastAsk(api).payload,{text:'Hello',source:'signal',group:false,policyEpoch:0},'the page asks the bridge route with the message text and its policy epoch');
+  /* The payload 1.7.5 really sends, measured against scripts/back-translation.test.cjs, which drives the actual
+   * haituo-translate-routes.js handler: text/source/group/policyEpoch gate the decision, and the durable half of
+   * 1.6.9's behaviour needs the row's own messageId plus purpose:'chat' (that pairing is what lets the answer be
+   * stored as a 常驻译文), targetLanguage, and the two flags that separate a first translation from a forced
+   * re-translate. An ask without messageId cannot be stored, so asserting the old four fields here would have
+   * pinned the regression rather than the fix.
+   */
+  assert.deepEqual(lastAsk(api)&&lastAsk(api).payload,{text:'Hello',source:'signal',group:false,policyEpoch:0,messageId:'m1',targetLanguage:'zh-CN',purpose:'chat',context:'Hello',attachmentOnly:false,forceRefresh:false,localMessageRecord:false},'the page asks the bridge route with the message text, its policy epoch and the id the durable translation is stored under');
   const node=api.node('m1');
   assert.equal(node&&node.textContent,'你好','the translation is mounted under the message it came from');
   assert.ok(node.style.display!=='none'&&api.window.getComputedStyle(node).display!=='none','and it is laid out, not left hidden like the 1.6.9 switch-off state');
@@ -336,9 +350,12 @@ test('the suite drives our sources and the 8.36.0 message DOM it mimics',()=>{
     assert.ok(rendererSource.includes(marker),'haituo-renderer.js no longer probes '+marker);
     assert.equal(bundle.indexOf(marker.slice(1)),-1,'if 8.x ever renames these back, revisit how group messages are detected');
   }
-  for(const marker of ['.module-message','.module-message__text','haituo-signal-translation','policy.allows(','policy.isStale(','isGroupMessage','isOutgoingMessage','.module-message--outgoing','remembered.get(block)']){
+  for(const marker of ['.module-message','.module-message__text','haituo-signal-translation','policy.allows(','policy.isStale(','isGroupMessage','isOutgoingMessage','.module-message--outgoing','remembered.get(block)','STRIP_CLASS = "CaishengMessageTranslation"','data-haituo-message-id']){
     assert.ok(rendererSource.includes(marker),'haituo-renderer.js no longer emits '+marker);
   }
+  // The per-message control row is part of the shipped surface, not an extra: 1.6.9 stamped the message id on it
+  // and the stylesheet gives it a place in the left reading column.
+  assert.ok(fs.readFileSync(path.join(root,'src','app','stylesheets','haituo-layout.css'),'utf8').includes('.CaishengMessageTranslation__action'),'the 翻译 button must be laid out by the shipped stylesheet');
   assert.ok(fs.readFileSync(path.join(root,'src','app','stylesheets','haituo-layout.css'),'utf8').includes('.haituo-signal-translation'),'the mounted class must be the one the shipped stylesheet lays out');
   assert.equal(records.field,'haituoLocalTranslations','the durable record field the route layer keeps its shape to');
 });
