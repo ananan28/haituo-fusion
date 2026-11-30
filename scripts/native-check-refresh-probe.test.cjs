@@ -35,12 +35,17 @@ const block=source.slice(arrowAt,body);
 const OLD='ws://127.0.0.1:19342/devtools/page/OLD';
 function page(id,url='app://app/background.html'){return {type:'page',url,webSocketDebuggerUrl:`ws://127.0.0.1:19342/devtools/page/${id}`}}
 
-function run({targets,behaviours,vanish,expectRefresh=true,refreshError=false}){
- const state={list:[page('OLD')],clock:0,calls:[],closes:[]};
+function run({targets,behaviours,vanish,expectRefresh=true,refreshError=false,silentFrom=null,silentBaseline=false}){
+ const state={list:[page('OLD')],clock:0,calls:[],closes:[],reads:0,samples:[]};
  // One fake tick per pause(250): the loop's own deadline arithmetic is what is under test, and 30 real seconds per
  // case would make this suite slower than the CI step it guards.
  const next=()=>{state.clock+=250;if(vanish&&state.clock>=vanish.at)state.list=state.list.filter(entry=>!entry.webSocketDebuggerUrl.endsWith('/'+vanish.id));return Promise.resolve()};
- const fetchStub=()=>Promise.resolve({json:async()=>state.list.slice()});
+ /* The block reaches the endpoint only through cdpList, which is the bounded read the harness now uses
+  * (AbortSignal.timeout, and {ok:false} instead of a promise that never settles). This stub is that contract:
+  * `silentFrom` makes every read at or after that fake second fail, which is how a stalled main thread looks.
+  */
+ const cdpListStub=()=>{state.reads+=1;const silent=silentBaseline||(silentFrom!==null&&state.clock>=silentFrom);
+  return Promise.resolve(silent?{ok:false,rows:[],error:'TimeoutError: The operation was aborted due to timeout',ms:4000}:{ok:true,rows:state.list.slice(),ms:1})};
  const bridgeCall=(name,payload)=>{state.calls.push([name,payload]);if(expectRefresh)state.list=targets.slice();return Promise.resolve(refreshError?{ok:false,error:'no such profile'}:{ok:true})};
  const attach=async target=>{
   const behaviour=behaviours[String(target.webSocketDebuggerUrl).split('/').pop()];
@@ -58,8 +63,10 @@ function run({targets,behaviours,vanish,expectRefresh=true,refreshError=false}){
    }};
  };
  const DateStub={now:()=>state.clock};
- const build=new Function('fetch','bridgeCall','attach','pause','Date',`return (${block})()`);
- return {promise:build(fetchStub,bridgeCall,attach,next,DateStub),state};
+ // mac/mainPid/mainThreadSample are part of the block's seam now because a read that goes silent has to be answered
+ // with a stack sample on macOS: the fake records that the sample was taken, and test 7 pins that it happens once.
+ const build=new Function('cdpList','mac','mainPid','mainThreadSample','bridgeCall','attach','pause','Date',`return (${block})()`);
+ return {promise:build(cdpListStub,true,()=>4242,(pid)=>{state.samples.push(pid);return 'Thread 0 Crashed: blocked in __psynch_cvwait'},bridgeCall,attach,next,DateStub),state};
 }
 
 const GOOD={child:true,loading:false,proof:'session-identity',partition:'persist:haituo-signal-ci-inprocess',storage:'/x/signal-ci-inprocess',askedFor:'persist:haituo-signal-ci-inprocess',hasToken:true,haituo:'object'};
@@ -100,6 +107,34 @@ test('a silent target that the refresh retired is reported as retired, not as a 
  const {promise}=run({targets:[page('OLD'),page('GONE')],behaviours:{GONE:{silent:true}},vanish:{id:'GONE',at:5000}});
  const error=await promise.then(()=>null,e=>e);
  assert.match(String(error.message),/stillListed":false/u,'the final /json/list pass has to re-read the list, so a target that vanished is not blamed as a frozen renderer');
+});
+
+test('an endpoint that goes silent mid-check is counted and sampled, and the check still runs to its deadline',async()=>{
+ // This is run 46482457764 on macOS: the step was killed at 220s with nothing printed, which is only possible while
+ // a fetch is awaiting a reply that never comes. The bounded read turns that into a counted silent read plus a stack
+ // sample of the process that serves the endpoint — evidence the killed run did not have.
+ const {promise,state}=run({targets:[page('OLD'),page('SILENT')],behaviours:{SILENT:{silent:true}},silentFrom:10_000});
+ const error=await promise.then(()=>null,e=>e);
+ assert.ok(error,'a refresh whose pane never answers is still a failure, whether the endpoint answered the listing or not');
+ const message=String(error.message);
+ assert.match(message,/\/json\/list reads that did not answer/u,'the sentence has to say the listing itself went silent, not only the page');
+ assert.match(message,/TimeoutError/u,'and name what the read failed with, so a timeout is not read as "no pages exist"');
+ assert.match(message,/"stillListed":"endpoint-silent"/u,'a target whose final listing never came back is not reported as alive or dead, because neither was measured');
+ assert.deepEqual(state.samples,[4242],'the main process is sampled once, on the third silent read: '+JSON.stringify(state.samples));
+ assert.ok(state.clock>=30_000&&state.clock<=31_000,'silent reads do not end the polling early — the pane can come back: '+state.clock);
+ assert.deepEqual([...new Set(state.closes)],['SILENT'],'and the websocket attached before the stall is still closed');
+});
+
+test('a missing baseline listing is reported as a harness failure, not as a pane that failed to initialize',async()=>{
+ // Without the pre-refresh page list, "new" would include the pane that existed all along, so the check would be
+ // able to declare a refreshed renderer from a page the refresh never touched.
+ const {promise,state}=run({targets:[page('OLD'),page('GOOD')],behaviours:{GOOD:{identity:GOOD}},silentBaseline:true});
+ const error=await promise.then(()=>null,e=>e);
+ assert.ok(error,'the gate does not proceed on an unmeasured baseline');
+ assert.match(String(error.message),/did not answer before the refresh/u);
+ assert.match(String(error.message),/no page list to diff against/u);
+ assert.deepEqual(state.calls,[],'the listing is read before the product is asked to refresh, so a silent endpoint cannot be blamed on the refresh');
+ assert.equal(state.reads,1,'and the check stops there instead of polling a baseline it does not have');
 });
 
 test('a pane that answers on the wrong partition is still refused',async()=>{

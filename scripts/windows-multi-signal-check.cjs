@@ -7,6 +7,9 @@ const app=path.resolve('windows/out/win-unpacked/海拓.exe'),out=path.resolve('
 fs.mkdirSync(out,{recursive:true});fs.mkdirSync(profile,{recursive:true});
 const ids=Array.from({length:5},(_,i)=>`signal-ci-multi-${i+1}`),report={platform:process.platform,realAccounts:'UNTESTED',profiles:ids.length,checks:[],events:[],launches:[],externalFocus:{status:'UNTESTED'},screenCapture:{status:'UNTESTED',files:[]},nativeInput:{status:'UNTESTED'}};
 const pause=ms=>new Promise(r=>setTimeout(r,ms));let root,proc,log;const clients=new Map(),panes=new Map();
+// Every /json/list poll goes through this: an unbounded fetch inside a `catch{}` is how a wedged main thread becomes
+// a step killed at its 12-minute budget with no verdict at all (see scripts/cdp-read.cjs).
+const {cdpList,pageTargets}=require('./cdp-read.cjs');
 async function attach(target){
  const ws=new WebSocket(target.webSocketDebuggerUrl);await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('CDP connect timeout')),10000);ws.addEventListener('open',()=>{clearTimeout(timer);resolve()},{once:true});ws.addEventListener('error',reject,{once:true})});
  let seq=0;const pending=new Map(),contexts=new Set();
@@ -21,7 +24,14 @@ async function evaluate(client,expression,contextId){const r=await client.call('
  * end to end in run 46408720227.
  */
 async function api(name,payload){for(const id of root.contexts){try{if(await evaluate(root,"typeof window.Haituo?.call==='function'",id))return await evaluate(root,`window.Haituo.call(${JSON.stringify(name)},${JSON.stringify(payload===undefined?null:payload)})`,id)}catch(error){if(!/context|destroyed/i.test(String(error)))throw error}}throw Error('TEST_BLOCKED: the shell window has no injected Haituo world, so nothing can be asked of it')}
-async function rootReady(){const deadline=Date.now()+45000;while(Date.now()<deadline){try{const list=await(await fetch('http://127.0.0.1:19343/json/list')).json(),target=list.find(x=>x.type==='page'&&x.url.includes('background.html'));if(target){root=await attach(target);await root.call('Runtime.enable');break}}catch{}await pause(300)}if(!root)throw Error('Root CDP page unavailable');while(Date.now()<deadline){try{if(await evaluate(root,"!!document.querySelector('.CaishengPlatformShell') && ![...document.querySelectorAll('.app-loading-screen')].some(e=>e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden')"))return}catch{}await pause(400)}throw Error('Main shell did not start')}
+async function rootReady(){const began=Date.now(),deadline=began+45000;let silent=0,silentMs=0,seen='endpoint never listed a page';
+ /* The read is bounded and counted. Before this, one silent /json/list would park the step until GitHub killed it,
+  * and the bare `catch{}` meant the run could not even say how many reads had failed: 'Root CDP page unavailable'
+  * left "the app never started" and "the app stopped answering CDP" as one indistinguishable outcome.
+  */
+ while(Date.now()<deadline){const read=await cdpList(19343,4000);if(!read.ok){silent+=1;silentMs+=read.ms;seen='endpoint did not answer ('+read.error+')'}else{const target=pageTargets(read.rows)[0];if(target){root=await attach(target);await root.call('Runtime.enable');break}seen='no background.html among '+read.rows.map(x=>String(x.type)).join(',')}await pause(300)}
+ if(!root)throw Error('Root CDP page unavailable — '+seen+' | '+silent+' reads gave up, '+silentMs+'ms of them, after '+((Date.now()-began)/1000).toFixed(1)+'s');
+ while(Date.now()<deadline){try{if(await evaluate(root,"!!document.querySelector('.CaishengPlatformShell') && ![...document.querySelectorAll('.app-loading-screen')].some(e=>e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden')"))return}catch{}await pause(400)}throw Error('Main shell did not start')}
 async function select(id){await evaluate(root,`document.querySelector(${JSON.stringify('button[data-caisheng-tab-workspace="'+id+'"]')})?.click()`);const deadline=Date.now()+15000;while(Date.now()<deadline){if(await evaluate(root,`document.querySelector(${JSON.stringify('button[data-caisheng-tab-workspace="'+id+'"]')})?.getAttribute('aria-pressed')==='true'`))return;await pause(150)}throw Error('Tab did not select: '+id)}
 async function findChild(id){
  /* A pane is this account's when the main process says so: js/haituo-boot.js publishes window.Haituo.profile from
@@ -29,9 +39,14 @@ async function findChild(id){
   * The splice-era probe (SignalContext.caishengIsChildProfile + config.userDataPath) has no counterpart on 8.36.0,
   * so it could only ever time out. */
  const identityProbe="(()=>{const h=window.Haituo,el=document.documentElement,d=el?.dataset||{};return{profile:h?.profile||d.haituoProfile||el?.getAttribute('data-haituo-boot')||null,partition:h?.partition||d.haituoSessionPartition||null,proof:h?.partitionProof||d.haituoPartitionProof||null,storage:h?.storagePath||d.haituoStoragePath||null,askedFor:h?.expectedPartition||d.haituoExpectedPartition||null,contentsId:h?.contentsId??null,token:!!h?.token,haituo:typeof h,loading:!!document.querySelector('.app-loading-screen')}})()";
- const deadline=Date.now()+65000;let seen=[];
+ const began=Date.now(),deadline=began+65000;let seen=[];const listFailures=[];let silent=0,silentMs=0;
  while(Date.now()<deadline){
-  let targets=[];try{targets=await(await fetch('http://127.0.0.1:19343/json/list')).json()}catch{}
+  /* Counted, bounded, and never mistaken for an empty app: a read that does not answer used to leave `targets=[]`,
+   * which the failure sentence below then reported as "no pages", i.e. as a product finding that was never measured.
+   */
+  const listing=await cdpList(19343,4000);
+  if(!listing.ok){silent+=1;silentMs+=listing.ms;listFailures.push({at:Date.now()-began,ms:listing.ms,error:listing.error});await pause(500);continue}
+  const targets=listing.rows;
   for(const target of targets.filter(t=>t.type==='page'&&t.url.includes('background.html')&&t.webSocketDebuggerUrl!==root.ws.url&&!([...clients.values()].some(v=>v.ws.url===t.webSocketDebuggerUrl)))){
    let c,retain=false;try{c=await attach(target);await c.call('Runtime.enable');let match=false;
     for(const contextId of c.contexts){try{const value=await evaluate(c,identityProbe,contextId);if(value?.profile===id&&!value.loading){match=true;panes.set(id,value);break}if(value?.profile)seen.push({page:(target.title||'').slice(0,40),...value})}catch{}}
@@ -42,7 +57,8 @@ async function findChild(id){
  }
  /* "did not initialize" alone could not tell an account that never started from one whose pane started but whose
   * identity was never published, which is the difference between a product bug and a blind test. */
- throw Error('Child profile did not initialize: '+id+' | pages seen: '+JSON.stringify(seen.slice(-6)).slice(0,900));
+ throw Error('Child profile did not initialize: '+id+' | pages seen: '+JSON.stringify(seen.slice(-6)).slice(0,900)
+  +' | /json/list reads that did not answer: '+silent+' ('+silentMs+'ms total, last '+JSON.stringify(listFailures.slice(-3)).slice(0,300)+')');
 }
 async function inspect(id,stage,saveImage=false){
  const c=clients.get(id);if(!c||c.ws.readyState!==WebSocket.OPEN)throw Error('Child renderer missing: '+id);
@@ -54,12 +70,19 @@ async function inspect(id,stage,saveImage=false){
   * window not being able to paint — so the failure now quotes the main process's own witness (route child-panes)
   * and the pane's focus record instead of guessing. Nothing here relaxes the gate: the same fields still throw. */
   const failed=s=>[s.marker!==id&&'marker',s.visibility!=='visible'&&'visibility',s.width<100&&'width',s.height<100&&'height',s.textLength<10&&'textLength',!s.bodyVisible&&'bodyVisible',!s.hitElement&&'hitElement',s.loading&&'loading'].filter(Boolean);
-  const began=Date.now();let state=await read(),bad=failed(state);
-  while(bad.length&&Date.now()<began+6000){await pause(250);state=await read();bad=failed(state)}
+  const began=Date.now();let state=null,bad=[];const readFailures=[];
+  /* One dropped read is not a verdict either way. Each evaluate carries a 15s ceiling, so a single stalled read used
+   * to escape as a bare `CDP timeout Runtime.evaluate` and the pane never got its settle window — which is the worst
+   * place to lose it, because this is the step that decides whether a switched account is really on screen. The
+   * fields, the window and the throw are unchanged; a read that answered nothing is counted and printed instead. */
+  const poll=async()=>{try{state=await read();bad=failed(state)}catch(error){readFailures.push(String(error&&error.message||error).slice(0,70))}};
+  await poll();
+  while((!state||bad.length)&&Date.now()<began+6000){await pause(250);await poll()}
+  if(!state)throw Error('Selected child never answered CDP within 6s: '+id+' | reads that failed: '+JSON.stringify(readFailures.slice(-6)).slice(0,400));
   if(bad.length){
    const witness=await api('child-panes').catch(error=>({error:String(error&&error.message||error).slice(0,120)}));
    const page=await evaluate(c,`(()=>{let s=null;try{s=typeof window.haituoPageBridge?.state==='function'?window.haituoPageBridge.state():null}catch{}return{focusFlag:document.documentElement?.dataset?.haituoFocus??null,focusPushes:s?.focusPushes??null,focusActive:s?.focusActive??null,door:typeof window.Haituo?.call}})()`).catch(error=>({error:String(error&&error.message||error).slice(0,120)}));
-   throw Error('Selected child not usable: '+JSON.stringify({id,stage,waitedMs:Date.now()-began,failedFields:bad,...state,witness,page}).slice(0,1800));
+   throw Error('Selected child not usable: '+JSON.stringify({id,stage,waitedMs:Date.now()-began,failedFields:bad,readFailures:readFailures.slice(-4),...state,witness,page}).slice(0,1800));
   }
   if(Date.now()>began+500)state.settleMs=Date.now()-began;
  await evaluate(c,`window.__haituoMultiMouse=0;document.addEventListener('mousemove',()=>window.__haituoMultiMouse++,{once:true})`);

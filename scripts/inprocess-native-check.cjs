@@ -99,7 +99,10 @@ function describeError(entry){
  * reading of this line says what happened instead of when we gave up.
  */
 function macExecutable(){const dir=path.join(app,'Contents/MacOS');try{const[name]=fs.readdirSync(dir).filter(n=>!n.startsWith('.'));if(name)return path.join(dir,name)}catch{}return null}
-async function waitForPage(ms,port){const devtools='http://127.0.0.1:'+(port||19342);let last;const until=Date.now()+ms;while(Date.now()<until){try{const list=await(await fetch(devtools+'/json/list')).json();const target=list.find(x=>x.type==='page'&&x.url.includes('background.html'));if(target)return{target};last=Error('no background.html page: '+list.map(x=>x.type+' '+String(x.url).slice(0,60)).join(', ').slice(0,200))}catch(e){last=e}await pause(250)}return{last}}
+// One bounded /json/list read for every CDP HTTP poll in this harness; see scripts/cdp-read.cjs for why an
+// unbounded fetch is what made run 46482457764 die with nothing printed.
+const {cdpList,pageTargets}=require('./cdp-read.cjs');
+async function waitForPage(ms,port){let last;const until=Date.now()+ms;while(Date.now()<until){const read=await cdpList(port||19342,4000);const target=pageTargets(read.rows)[0]||null;if(target)return{target};last=read.ok?Error('no background.html page: '+read.rows.map(x=>x.type+' '+String(x.url).slice(0,60)).join(', ').slice(0,200)):Error('CDP endpoint did not answer ('+read.error+' after '+read.ms+'ms)');await pause(250)}return{last}}
 function sh(file,args,timeoutMs){try{const r=cp.spawnSync(file,args,{encoding:'utf8',timeout:timeoutMs||15000,maxBuffer:8*1024*1024});const text=[r.stdout,r.stderr].filter(Boolean).join('\n');return r.error?('spawn failed: '+r.error.message):(('exit '+String(r.status)+'\n')+text)}catch(e){return 'probe failed: '+e.message}}
 function head(text,limit){const flat=String(text).replace(/\s+\n/g,'\n').trim();return flat.length>limit?flat.slice(0,limit)+'…':flat}
 function mainThreadSample(pid){const raw=sh('sample',[String(pid),'1','-mayDie'],30000);const lines=raw.split('\n');const at=lines.findIndex(line=>line.startsWith('Trace back'));const body=(at<0?lines:lines.slice(at)).join('\n');const frames=body.split('\n').filter(line=>/^\s+\d+\s+\S/.test(line)||line.startsWith('    Thread')).slice(0,26).join('\n');return head(frames||body,1800)}
@@ -135,8 +138,11 @@ async function rawRuntimeProbe(){const runtime=path.resolve('.build/capture-qa-r
  const probeProfile=path.join(os.tmpdir(),'haituo-raw-probe-'+process.pid);fs.mkdirSync(probeProfile,{recursive:true});
  const logFile=path.join(out,'raw-runtime-probe.log');const fd=fs.openSync(logFile,'w');
  const proc=cp.spawn(runtime,[archive,'--user-data-dir='+probeProfile,'--remote-debugging-address=127.0.0.1','--remote-debugging-port=19343'],{stdio:['ignore',fd,fd]});
- let target=null;const until=Date.now()+12000;
- while(Date.now()<until){try{const list=await(await fetch('http://127.0.0.1:19343/json/list')).json();target=list.find(x=>x.type==='page')||null;if(target)break}catch{}await pause(300)}
+ let target=null;let silent=0;const until=Date.now()+12000;const began=Date.now();
+ // Bounded like every other /json/list read (see cdpList): this probe is the step that answers "is the endpoint
+ // alive at all", so a read that never returns would hang the whole check instead of reporting a dead endpoint.
+ while(Date.now()<until){const read=await cdpList(19343,3000);if(!read.ok)silent+=1;target=read.rows.find(x=>x.type==='page')||null;if(target)break;await pause(300)}
+ if(!target)console.log('PROBE_NO_PAGE_TARGET silent_reads:'+String(silent)+' of '+((Date.now()-began)/1000).toFixed(1)+'s');
  const listener=await probePort(19343);
  try{process.kill(proc.pid,'SIGKILL')}catch{}
  fs.closeSync(fd);let tail='';try{tail=head(fs.readFileSync(logFile,'utf8').split('\n').slice(-12).join('\n'),900)}catch{}
@@ -280,6 +286,11 @@ function processInventory(){
  }
  return rows;
 }
+/* The product's own browser process, for a stack sample when the CDP endpoint stops answering. Chromium serves
+ * /json/list on that main thread, so "the endpoint went silent" and "the main thread is blocked" are the same
+ * event observed from two sides — and the sample is the only thing that says which code it is blocked in.
+ */
+function mainPid(){try{const row=processInventory().find(x=>x.kind==='main');return row?row.pid:null}catch{return null}}
 /* Run 46473021331 was killed by the step's own four-minute budget and left nothing on disk, so the CI log could
  * not say which check was running. Every check now stamps itself, prints one line as it finishes (the log survives
  * a kill where the report file does not) and rewrites the report, so a timeout names the check that was still
@@ -350,8 +361,11 @@ async function check(id,work){const began=Date.now();report.running={id,startedA
    // (token). The <html> data attributes carry the same measured strings for a world whose window.Haituo is not
    // reachable; they are the same facts, not a looser test.
    const probe=`(()=>{const d=(document.documentElement&&document.documentElement.dataset)||{},h=window.Haituo,p=h?.partition||d.haituoSessionPartition||'';return{child:(h?.profile||d.haituoProfile)==='signal-ci-inprocess',profile:h?.profile||d.haituoProfile||null,partition:p||null,proof:h?.partitionProof||d.haituoPartitionProof||null,storage:h?.storagePath||d.haituoStoragePath||null,askedFor:h?.expectedPartition||d.haituoExpectedPartition||null,hasToken:!!h?.token,contentsId:h?.contentsId??null,haituo:typeof h,loading:!!document.querySelector('.app-loading-screen'),body:document.body?document.body.innerText.slice(-300):''}})()`;
+   const listSilent=[];
    while(Date.now()<deadline){
-    const targets=await(await fetch('http://127.0.0.1:19342/json/list')).json();
+    const listing=await cdpList(19342,4000);
+    if(!listing.ok){listSilent.push({at:Date.now()-(deadline-45000),ms:listing.ms,error:listing.error});if(mac&&listSilent.length===3){const pid=mainPid();if(pid)listSilent.push({mainThreadSample:mainThreadSample(pid),pid})}await pause(500);continue}
+    const targets=listing.rows;
     for(const target of targets.filter(x=>x.type==='page'&&x.url.includes('background.html'))){
       if(target.webSocketDebuggerUrl===client.ws.url)continue;
       const other=await attach(target);await other.call('Runtime.enable');
@@ -363,7 +377,10 @@ async function check(id,work){const began=Date.now();report.running={id,startedA
     }
     await pause(500);
    }
-   throw Error('Child profile never reached an initialized renderer. Embedded pages seen: '+JSON.stringify(childPages.slice(-6)).slice(0,1200)+' | boot notes: '+JSON.stringify((report.bootNotes&&report.bootNotes.tail||[]).slice(-4)).slice(0,500));
+   throw Error('Child profile never reached an initialized renderer. Embedded pages seen: '+JSON.stringify(childPages.slice(-6)).slice(0,1200)+' | boot notes: '+JSON.stringify((report.bootNotes&&report.bootNotes.tail||[]).slice(-4)).slice(0,500)
+     // A silent endpoint and an endpoint that lists no child page are different products of a different bug, so the
+     // read failures are reported separately instead of showing up as "Embedded pages seen: []".
+     +' | /json/list reads that did not answer: '+JSON.stringify(listSilent.slice(-8)).slice(0,2200));
   });
   if(childClient){
    if(mac&&process.env.GITHUB_ACTIONS==='true')await check('CHILD-CONFIG-READY-BEFORE-RENDERER',async()=>{
@@ -518,12 +535,20 @@ async function check(id,work){const began=Date.now();report.running={id,startedA
    childClient.ws.close();
   }
   await check('CHILD-PROFILE-REFRESH',async()=>{
-   const before=(await(await fetch('http://127.0.0.1:19342/json/list')).json()).filter(x=>x.type==='page'&&x.url.includes('background.html')).map(x=>x.webSocketDebuggerUrl);
+   // Every /json/list read in this block is bounded by cdpList. Run 46482457764's macOS job was killed at the step's
+   // 220s budget with INPROCESS_CHECK_START CHILD-PROFILE-REFRESH as the last line, which an unbounded fetch is the
+   // only way to produce: the 30s deadline under it cannot interrupt a socket read that never returns.
+   const opening=await cdpList(19342,4000);
+   // Without a baseline the "new page" filter would classify the pre-refresh pane as the refreshed one, so this is a
+   // harness-state failure and says so rather than reporting a wrong product verdict.
+   if(!opening.ok)throw Error('CDP endpoint did not answer before the refresh ('+opening.error+' after '+opening.ms+'ms), so there is no page list to diff against');
+   const before=opening.rows.filter(x=>x.type==='page'&&x.url.includes('background.html')).map(x=>x.webSocketDebuggerUrl);
    const refreshBegan=Date.now();
    const result=await bridgeCall('refresh-signal-profile',{id:'signal-ci-inprocess'});if(!result?.ok)throw Error('Embedded profile refresh failed: '+JSON.stringify(result).slice(0,200));
    const refreshMs=Date.now()-refreshBegan;
    const deadline=Date.now()+30000;
    const seen=[];
+   const listSilent=[];
    /* Which new page refused the CDP handshake, and how many times. A target that is mid-reload answers nothing for
     * a while and attach() gives every call 7000ms, so one such page used to abort the whole check: run
     * 46465009368 reported `Error: CDP timeout Runtime.enable` on macOS in the same list where another page was
@@ -534,7 +559,13 @@ async function check(id,work){const began=Date.now();report.running={id,startedA
     */
    const stalled=new Map();
    while(Date.now()<deadline){
-    const targets=await(await fetch('http://127.0.0.1:19342/json/list')).json();
+    const listing=await cdpList(19342,4000);
+    /* A read that does not answer is counted, not fatal, and not silently treated as "no pages": the loop keeps
+     * polling to its deadline because the pane can come back, and the failure sentence below reports how many reads
+     * were silent and how long the third one cost, together with a stack sample of the main process — the process
+     * that serves this endpoint. */
+    if(!listing.ok){listSilent.push({at:Date.now()-refreshBegan,ms:listing.ms,error:listing.error});if(listSilent.length===3&&mac){const pid=mainPid();listSilent.push({pid,sample:pid?mainThreadSample(pid):'no main process found'})}await pause(250);continue}
+    const targets=listing.rows;
     if(Date.now()>=deadline)break;
     for(const target of targets.filter(x=>x.type==='page'&&x.url.includes('background.html')&&!before.includes(x.webSocketDebuggerUrl))){
       /* The deadline has to be read inside these loops, not only at the top of the round: attach() waits 5000ms for
@@ -561,12 +592,14 @@ async function check(id,work){const began=Date.now();report.running={id,startedA
     }
     await pause(250);
    }
-   const listed=new Set(((await(await fetch('http://127.0.0.1:19342/json/list')).json()).filter(x=>x.type==='page'&&x.url.includes('background.html'))).map(x=>x.webSocketDebuggerUrl));
+   const closing=await cdpList(19342,4000);
+   const listed=closing.ok?new Set(closing.rows.filter(x=>x.type==='page'&&x.url.includes('background.html')).map(x=>x.webSocketDebuggerUrl)):null;
    // Say which new page was looked at and what it reported, so "did not initialize" names the half that failed:
    // no new page at all (the refresh never reloaded a pane), a pane with no injected layer (haituo/hasToken), or a
    // pane whose session is not the isolated one (partition/askedFor).
    throw Error('Refreshed embedded renderer did not initialize. New pages seen: '+JSON.stringify(seen.slice(-4)).slice(0,700)
-     +' | pages that never answered CDP: '+JSON.stringify([...stalled.entries()].map(([key,item])=>({...item,stillListed:listed.has(key),key:key.slice(-24)}))).slice(0,500)
+     +' | pages that never answered CDP: '+JSON.stringify([...stalled.entries()].map(([key,item])=>({...item,stillListed:listed?listed.has(key):'endpoint-silent',key:key.slice(-24)}))).slice(0,500)
+     +' | /json/list reads that did not answer: '+JSON.stringify(listSilent.slice(-8)).slice(0,2400)
      +' | pages before refresh: '+before.length
      +' | refresh-signal-profile call: '+refreshMs+'ms, check elapsed: '+(Date.now()-refreshBegan)+'ms of 30000ms deadline');
   });
@@ -582,14 +615,21 @@ async function check(id,work){const began=Date.now();report.running={id,startedA
     * same reason CHILD-VIEW-BOOTSTRAP publishes its identity there).
     */
    await apiEvaluate(`(()=>{const el=document.documentElement;el.dataset.haituoStop='pending';const at=Date.now();window.Haituo.call('stop-signal-profile',{id:'signal-ci-inprocess'}).then(v=>{el.dataset.haituoStop='done|'+String(v)+'|'+(Date.now()-at)+'ms'},e=>{el.dataset.haituoStop='error|'+String(e&&e.message||e).slice(0,140)+'|'+(Date.now()-at)+'ms'});return true})()`);
-   const deadline=Date.now()+40000;let marker=null;const backendsWhileWaiting=[];
+   const deadline=Date.now()+40000;let marker=null;const backendsWhileWaiting=[];const unreadable=[];
    while(Date.now()<deadline){
-    marker=await evaluate(`(()=>{const v=document.documentElement.dataset.haituoStop||'';return v&&v!=='pending'?v:null})()`);
+    /* A failed read is not the verdict. Run 46482457764 (Windows) lost this check at 13617ms with a bare
+     * `CDP timeout Runtime.evaluate`: one 7s read through the shell's contents timed out — the same main thread that
+     * is busy tearing the backend down — and the exception escaped the loop, so the run never learned that the
+     * route answers `done|true|…` a few seconds later. Polling past a dropped read keeps the gate exactly as hard:
+     * the marker still has to say done|true, and now the count of dropped reads is printed too.
+     */
+    try{marker=await evaluate(`(()=>{const v=document.documentElement.dataset.haituoStop||'';return v&&v!=='pending'?v:null})()`)}
+    catch(error){unreadable.push({at:Date.now()-(deadline-40000),error:String(error&&error.message||error).slice(0,60)})}
     if(marker)break;
     backendsWhileWaiting.push(processInventory().filter(x=>x.kind==='signal-backend').length);
     await pause(500);
    }
-   if(!marker)throw Error('stop-signal-profile never answered within 40s; backend processes seen while waiting: '+JSON.stringify(backendsWhileWaiting.slice(-12)));
+   if(!marker)throw Error('stop-signal-profile never answered within 40s; backend processes seen while waiting: '+JSON.stringify(backendsWhileWaiting.slice(-12))+' | reads that timed out: '+JSON.stringify(unreadable.slice(-10)).slice(0,900));
    const [state,value,elapsed]=String(marker).split('|');
    if(state==='error')throw Error('stop-signal-profile rejected: '+value+' (after '+elapsed+')');
    if(state!=='done'||value!=='true')throw Error('Child backend did not shut down gracefully: '+String(marker).slice(0,200));

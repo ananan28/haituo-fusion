@@ -446,6 +446,35 @@ route on the first attempt (`js/caisheng-webview-preload.js:774`). Both are reco
 audit kept beside the reference bytes (outside this repository, `port204/parity-169-audit.md`); changing the send path
 at this hour would trade a known cosmetic difference for an untested one.
 
+## A read that never returns is not a test result
+
+Run 46482457764 lost both platforms on the same step and told us nothing. macOS: the job was killed by its own
+220-second budget and the last line in the CI log was `INPROCESS_CHECK_START CHILD-PROFILE-REFRESH` — a check that
+polls to a 30-second deadline. Windows: `CHILD-PROFILE-STOP FAIL 13617ms CDP timeout Runtime.evaluate`, thirteen
+seconds into a check with a 40-second window.
+
+Both are harness bugs sitting on top of a product question, and they fail in opposite directions. `fetch()` has no
+default timeout, and Chromium serves `/json/list` on the browser process's **main thread** — the same thread that
+launches, refreshes and stops a profile. So while the product is busy or wedged the endpoint stops answering, and an
+unbounded read parks the harness until GitHub kills the step: no report file, no artifact, no verdict. The Stop case
+is the mirror image — one 7-second per-call timeout escaping a poll loop threw away the window the check had been
+given, so a route that would have answered `done|true` a few seconds later was reported as a failure.
+
+`scripts/cdp-read.cjs` is now the single door: `cdpList(port, ms)` returns `{ok, rows, ms, error}` — a hung read is a
+*counted finding*, never an exception and never a void — plus `pageTargets` (page + `background.html`) and
+`waitForPageTarget`. Every harness that polls the endpoint uses it, and each one carries the count into its failure
+sentence ("`/json/list reads that did not answer: 4 (16000ms total…)`", "`N reads gave up … after 12.4s`"), because
+"endpoint silent" and "the app has no panes" are different products of different bugs. Where a listing read has been
+silent three times on macOS the harness also takes `sample <pid> 1 -mayDie` of the browser process: that stack is the
+only thing that says *where* the main thread is stuck.
+
+No gate moved. `CHILD-PROFILE-REFRESH` still requires a refreshed pane that proves its isolated partition inside 30s,
+`CHILD-PROFILE-STOP` still requires the route to answer exactly `true`, and a missing baseline page list now fails as
+`CDP endpoint did not answer before the refresh … no page list to diff against` rather than quietly treating every
+pre-existing pane as "new". `scripts/cdp-read.test.cjs` pins the helper's contract and scans every `*-check.cjs` in
+`scripts/` for a `/json/list` fetch that lacks `AbortSignal.timeout`, and
+`scripts/native-check-refresh-probe.test.cjs` drives the real block with a fake endpoint that goes silent mid-check.
+
 ## Non-negotiables
 
 1. Never edit `src/app/bundles/**`, `background.html`, `stylesheets/manifest.css`, or `src/app/package.json`'s
