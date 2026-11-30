@@ -991,7 +991,9 @@ function installMain(ctx) {
       const view = views.get(workspaceId);
       if (view) {
         viewSecurity.resetFocus(view.webContents);
-        bridge.syncVisibility(selectedAccount?.id);
+        // A renderer that just booted is the moment its page's visibility state is sampled, so this is the other
+        // point where "the shell says visible and the page says hidden" has to be repaired rather than accepted.
+        bridge.syncVisibility(selectedAccount?.id, "create");
       }
     },
     configFor(event) {
@@ -1021,7 +1023,7 @@ function installMain(ctx) {
     push(workspaceId, channel, args) {
       views.get(workspaceId)?.webContents?.send(`haituo-child-push:${channel}`, { args: args || [] });
     },
-    syncVisibility(selected) {
+    syncVisibility(selected, reason) {
       const root = mainWindow();
       for (const [ id, view ] of views) {
         const visible = !!(id === selected && root && !root.isDestroyed() && root.isVisible() && !root.isMinimized() && selectedAccount?.width > 0 && selectedAccount?.height > 0);
@@ -1041,7 +1043,37 @@ function installMain(ctx) {
         }
         const wasVisible = view.__haituoVisible;
         view.__haituoVisible = visible;
-        view.setVisible(visible);
+        /* views::View::SetVisible does nothing when the flag already says visible, and that is how a pane ends up
+         * on screen while its page still reports document.visibilityState === "hidden". Measured on Windows in run
+         * 46477572027: pane two had the right bounds, the shell's own focus verdict (data-haituo-focus=true) and
+         * Electron's getVisible() true, and stayed hidden for the full 6 s the harness waited — right after the
+         * third, fourth and fifth accounts were attached to the same content view. So on the two events that can
+         * desync a pane that is already shown — another account being attached, and the shell window coming back to
+         * the user — the flag is dropped and re-asserted on the next tick, which makes the notification run for
+         * real. It is not done on resize or drag: those fire every frame and the pane is already painted.
+         */
+        const reassert = visible && wasVisible && (reason === "create" || reason === "focus" || reason === "show" || reason === "restore" || reason === "unminimize");
+        if (reassert) {
+          let hadFocus = false;
+          try { hadFocus = view.webContents.isFocused() } catch {}
+          view.setVisible(false);
+          setImmediate(() => {
+            /* Torn down between the two ticks is normal here — a pane whose profile was stopped or replaced. Reading
+             * webContents on a destroyed view throws, and an uncaught throw on the immediate queue is a main-process
+             * crash with nothing in the report, so the whole re-assert is allowed to fail quietly.
+             */
+            try {
+              if (!view.__haituoVisible || view.webContents.isDestroyed()) return;
+              view.setVisible(true);
+              // Hiding a view can drop the text cursor with the paint. Put it back where it already was — and only
+              // there: stealing focus out of the account rail on every window-focus event would be a new bug.
+              if (hadFocus) view.webContents.focus();
+            } catch {}
+          });
+          log.warn(`inprocess pane (${id}) visibility re-asserted after ${reason ?? "an event"}`);
+        } else {
+          view.setVisible(visible);
+        }
         viewSecurity.publishFocus(view.webContents, visible && root.isFocused());
         if (visible && !wasVisible) {
           view.webContents.send(`haituo-child-push:activate`, { args: [] });
@@ -1277,18 +1309,40 @@ function installMain(ctx) {
         view.setVisible(false);
         Z?.contentView?.addChildView(view);
         const bounds = Z?.getContentBounds();
-        bounds && view.setBounds({ x: 0, y: 0, width: bounds.width, height: bounds.height });
+        /* A pane that is not the selected one has no business owning the whole window. It is hidden, but its
+         * rectangle is the rectangle the compositor is handed, and "full content box" is what let a newly attached
+         * account sit on top of the account he was reading (see the re-assert in syncVisibility). Take the last
+         * rectangle the rail published for this account, else the one the selected account is using, else the
+         * content box.
+         */
+        if (bounds) {
+          // Every account is drawn in the same content slot, so the selected account's rectangle is the right
+          // placeholder for one the rail has never positioned: it keeps a new pane inside the box the user is
+          // looking at instead of covering the shell's own top bar.
+          const known = lastWindowPayload.get(String(id)) || selectedAccount;
+          const x = Math.max(0, Math.round(known?.x || 0));
+          const y = Math.max(0, Math.round(known?.y || 0));
+          view.setBounds({
+            x, y,
+            width: Math.max(1, bounds.width - x - (known?.rightGap || 0)),
+            height: Math.max(1, bounds.height - y - (known?.bottomGap || 0)),
+          });
+        }
         /* 1.6.9 kept a pane glued to its window from the shell side (tmpsyn/old-main.js:29132), and this is the
          * same seam: without it the pane keeps the rectangle it was created with until the rail re-publishes
          * geometry, so maximizing the window leaves a gutter and a macOS titlebar drag leaves the account
          * trailing the window. Attached here, at the first pane, because that is the moment the geometry matters
          * and the module is idempotent per window. See js/haituo-window-layout.js.
          */
-        if (Z) require("./haituo-window-layout.js").attach({ window: Z, platform: process.platform, sync: () => bridge.syncVisibility(selectedAccount?.id), log: message => log.warn(message) });
+        if (Z) require("./haituo-window-layout.js").attach({ window: Z, platform: process.platform, sync: reason => bridge.syncVisibility(selectedAccount?.id, reason), log: message => log.warn(message) });
         // Said again after the attach: whether the hide sticks is a property of the view being in the window's
         // child list, and this cannot be measured locally. Being explicit twice costs nothing; an unhidden pane
         // costs him the account he was reading.
         view.setVisible(false);
+        // Attaching a child window to the same content view is one of the two moments a pane that is already
+        // shown can lose its visibility notification (the other is the shell window coming back), so the visible
+        // pane is re-asserted here rather than only when this new one finishes loading.
+        bridge.syncVisibility(selectedAccount?.id, "create");
         view.webContents.on("did-finish-load", () => {
           view.__haituoVisible = false;
           view.__haituoAppearance = null;
@@ -1304,7 +1358,7 @@ function installMain(ctx) {
           }
           log.info(`inprocess pane (${id}) finished loading: url=${view.webContents.getURL?.() || "(none)"}, storage=${paneStorage}, partition=${measuredPartition || "(none)"}`);
           viewSecurity.resetFocus(view.webContents);
-          bridge.syncVisibility(selectedAccount?.id);
+          bridge.syncVisibility(selectedAccount?.id, "create");
         });
         view.webContents.on("preload-error", (_event, _file, error) => log.error(`inprocess preload failed (${id}): ${error.message}`));
         view.webContents.on("did-fail-load", (_event, code, description) => log.warn(`inprocess view (${id}) could not load its page: ${code} ${description}`));

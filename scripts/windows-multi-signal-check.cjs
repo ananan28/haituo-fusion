@@ -99,7 +99,11 @@ async function nativePointerTest(id){
  report.nativeInput={status:'PASS',event:'mousedown'};
 }
 (async()=>{try{
- log=fs.openSync(path.join(out,'multi-signal-startup.log'),'w');proc=cp.spawn(app,['--user-data-dir='+profile,'--remote-debugging-address=127.0.0.1','--remote-debugging-port=19343'],{stdio:['ignore',log,log]});await rootReady();
+ /* HAITUO_BOOT_LOG=1 is what makes the pane's own story readable afterwards: src/app/js/haituo-child-routes.js logs
+  * every visibility decision (and every re-assert) through that flag, and without it a page that stayed hidden could
+  * only be described from the outside. Same reason scripts/inprocess-native-check.cjs:219 sets it.
+  */
+ log=fs.openSync(path.join(out,'multi-signal-startup.log'),'w');proc=cp.spawn(app,['--user-data-dir='+profile,'--remote-debugging-address=127.0.0.1','--remote-debugging-port=19343'],{stdio:['ignore',log,log],env:{...process.env,HAITUO_BOOT_LOG:'1'}});await rootReady();
  await evaluate(root,`(()=>{const list=JSON.parse(localStorage.getItem('caisheng.workspaces.v3')||'[]').filter(x=>!${JSON.stringify(ids)}.includes(x.id));for(const [i,id] of ${JSON.stringify(ids)}.entries())list.push({id,platformId:'signal',label:'CI Signal '+(i+1),createdAt:Date.now()});localStorage.setItem('caisheng.workspaces.v3',JSON.stringify(list));localStorage.setItem('caisheng.lastWorkspace','signal-main')})()`);
  await root.call('Page.reload');let deadline=Date.now()+30000;while(Date.now()<deadline){try{if(await evaluate(root,`!!document.querySelector(${JSON.stringify('button[data-caisheng-tab-workspace="'+ids[4]+'"]')})`))break}catch{}await pause(300)}
  for(const id of ids){const launch=await api('launch-signal-profile',{id}).catch(error=>({ok:false,error:String(error&&error.message||error)}));report.launches.push({id,launch});await select(id);const c=await findChild(id);clients.set(id,c);await evaluate(c,`document.body.dataset.haituoMultiSignalMarker=${JSON.stringify(id)}`);await pause(350);await inspect(id,'initial',true)}

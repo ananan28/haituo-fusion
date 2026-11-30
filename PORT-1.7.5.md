@@ -356,10 +356,30 @@ exist, and asserts the function contains no `setVisible(`, no write to `__haituo
 `throw` — a witness that could show a pane would let a failing test pass.
 
 The ordering that produced that failure is fixed in the same file: Electron hands back a `WebContentsView` that is
-visible, so the old creation path ran `addChildView(view)` → `setBounds(full)` → `setVisible(false)` and stacked a
-blank full-window pane over the account the user was reading while the next profile started. It now runs
-`setVisible(false)` → `addChildView(view)` → `setBounds(full)`, and repeats `setVisible(false)` after the
-`haituo-window-layout.attach` call.
+visible, so the old creation path ran `addChildView(view)` → `setBounds(content box)` → `setVisible(false)` and stacked
+a blank full-window pane over the account the user was reading while the next profile started. It now runs
+`setVisible(false)` → `addChildView(view)` → `setBounds(rectangle)`, and repeats `setVisible(false)` after the
+`haituo-window-layout.attach` call. The rectangle is the last one the rail published for that account, else the one
+the selected account is using, else the content box: panes 3, 4 and 5 in that run were created at `{0,0,784,545}`
+while the account on screen sat at `{0,126,784,419}`.
+
+The witness then answered the question it was built for, and the answer was the third author: in run 46477572027 pane
+two had `declared:true`, `widget:"shown"`, the rail's own bounds, `focusFlag:"true"` and `focusActive:true`, and its
+page still reported `document.visibilityState === "hidden"` for the full six seconds the gate waited. The main process
+had asked for it, Electron's flag agreed, and the notification never reached the renderer —
+`views::View::SetVisible` returns early when the flag already says visible. So `bridge.syncVisibility` now takes the
+event that caused it and, for the events that can desync a pane already shown — `create` (a renderer booting, another
+account attaching to the same content view) and the window coming back to the user (`focus`, `show`, `restore`,
+`unminimize`) — drops the flag and raises it again on the next tick, which is the only way an embedding process can
+make that notification run. It is deliberately not done for `resize`/`maximize`/`blur`, which fire continuously and
+would hide the account the user is reading, and the caret is handed back only to a pane that had it, so the re-assert
+cannot pull focus out of the account rail. `scripts/pane-visibility.test.cjs` drives the real `install()` with a stub
+window and stub views and pins all of that: the toggle order, the first show staying a single show, the per-frame
+events staying untoggled, the hidden pane staying hidden, both focus rules, and a pane torn down between the two
+ticks not throwing out of the main process. Whether the re-assert actually ran in the packaged app is read from
+`multi-signal-startup.log`: `scripts/windows-multi-signal-check.cjs` now launches the app with `HAITUO_BOOT_LOG=1`,
+the same switch `inprocess-native-check.cjs` uses, because every visibility decision this module makes is logged
+through it.
 
 ### A step that is killed leaves nothing
 
@@ -370,6 +390,12 @@ mac harness wrote `inprocess-native.json` once, at the end, so a timeout produce
 in-flight id in `report.running`, and rewrites the report file after each check. Log lines survive a kill where an
 artifact does not, so the next timeout names the check that was running instead of the suite. This is measurement
 only: no budget was raised and no gate was removed.
+
+The stamps then caught a bug in the harness rather than the product: `CHILD-PROFILE-REFRESH` alone took 229000 ms of
+that killed step. It skips a CDP target that refuses to answer instead of dying on it, but the 30-second deadline was
+only read between rounds, and one round over several half-dead targets costs five seconds of handshake plus seven per
+call. The deadline is now read inside the target loop and the execution-context loop, and the failure sentence names
+the seconds each silent target cost, how long `refresh-signal-profile` took, and how much of the deadline was spent.
 
 ## The startup guest fixture (workflow step 13)
 

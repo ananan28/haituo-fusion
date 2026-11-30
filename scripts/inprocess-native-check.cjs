@@ -519,7 +519,9 @@ async function check(id,work){const began=Date.now();report.running={id,startedA
   }
   await check('CHILD-PROFILE-REFRESH',async()=>{
    const before=(await(await fetch('http://127.0.0.1:19342/json/list')).json()).filter(x=>x.type==='page'&&x.url.includes('background.html')).map(x=>x.webSocketDebuggerUrl);
+   const refreshBegan=Date.now();
    const result=await bridgeCall('refresh-signal-profile',{id:'signal-ci-inprocess'});if(!result?.ok)throw Error('Embedded profile refresh failed: '+JSON.stringify(result).slice(0,200));
+   const refreshMs=Date.now()-refreshBegan;
    const deadline=Date.now()+30000;
    const seen=[];
    /* Which new page refused the CDP handshake, and how many times. A target that is mid-reload answers nothing for
@@ -533,18 +535,27 @@ async function check(id,work){const began=Date.now();report.running={id,startedA
    const stalled=new Map();
    while(Date.now()<deadline){
     const targets=await(await fetch('http://127.0.0.1:19342/json/list')).json();
+    if(Date.now()>=deadline)break;
     for(const target of targets.filter(x=>x.type==='page'&&x.url.includes('background.html')&&!before.includes(x.webSocketDebuggerUrl))){
+      /* The deadline has to be read inside these loops, not only at the top of the round: attach() waits 5000ms for
+       * a handshake and every call 7000ms, so one round over six half-dead targets could cost minutes and the check
+       * would be killed by the step's own budget instead of reporting. Run 46477572027 spent 229000ms here. */
+      if(Date.now()>=deadline)break;
+      const targetBegan=Date.now();
       const refreshProbe=`(()=>{const d=(document.documentElement&&document.documentElement.dataset)||{},h=window.Haituo;return{child:(h?.profile||d.haituoProfile)==='signal-ci-inprocess',profile:h?.profile||d.haituoProfile||null,partition:h?.partition||d.haituoSessionPartition||null,proof:h?.partitionProof||d.haituoPartitionProof||null,storage:h?.storagePath||d.haituoStoragePath||null,askedFor:h?.expectedPartition||d.haituoExpectedPartition||null,hasToken:!!h?.token,haituo:typeof h,loading:!!document.querySelector('.app-loading-screen')}})()`;
       let other=null;
       try{
         other=await attach(target);
         await other.call('Runtime.enable');
-        for(const contextId of other.contexts){const response=await other.call('Runtime.evaluate',{expression:refreshProbe,contextId,returnByValue:true});const identity=response.result?.value;if(identity?.child&&!identity.loading&&['session-identity','storage-path'].includes(identity.proof)&&identity.partition?.includes('signal-ci-inprocess'))return{restarted:true,partition:identity.partition,proof:identity.proof,storage:identity.storage};seen.push({url:String(target.url||'').slice(0,90),...identity});}
+        for(const contextId of other.contexts){if(Date.now()>=deadline)break;const response=await other.call('Runtime.evaluate',{expression:refreshProbe,contextId,returnByValue:true});const identity=response.result?.value;if(identity?.child&&!identity.loading&&['session-identity','storage-path'].includes(identity.proof)&&identity.partition?.includes('signal-ci-inprocess'))return{restarted:true,partition:identity.partition,proof:identity.proof,storage:identity.storage};seen.push({url:String(target.url||'').slice(0,90),...identity});}
       }catch(error){
         const key=String(target.webSocketDebuggerUrl);
         const note=String(error&&error.message||error).slice(0,60);
-        const hits=stalled.get(key)||{url:String(target.url||'').slice(0,90),note,hits:0};
+        const hits=stalled.get(key)||{url:String(target.url||'').slice(0,90),note,hits:0,ms:0};
         hits.hits+=1;hits.note=note;
+        // Carrying the seconds each silent target actually cost is what tells the next reader whether this check is
+        // slow because the app is slow or because the harness kept knocking on a dead page.
+        hits.ms=(hits.ms||0)+(Date.now()-targetBegan);
         stalled.set(key,hits);
       }finally{if(other)try{other.ws.close()}catch{}}
     }
@@ -556,7 +567,8 @@ async function check(id,work){const began=Date.now();report.running={id,startedA
    // pane whose session is not the isolated one (partition/askedFor).
    throw Error('Refreshed embedded renderer did not initialize. New pages seen: '+JSON.stringify(seen.slice(-4)).slice(0,700)
      +' | pages that never answered CDP: '+JSON.stringify([...stalled.entries()].map(([key,item])=>({...item,stillListed:listed.has(key),key:key.slice(-24)}))).slice(0,500)
-     +' | pages before refresh: '+before.length);
+     +' | pages before refresh: '+before.length
+     +' | refresh-signal-profile call: '+refreshMs+'ms, check elapsed: '+(Date.now()-refreshBegan)+'ms of 30000ms deadline');
   });
   await check('SWITCH-BACK-TO-MAIN',async()=>{await evaluate(`document.querySelector('button[data-caisheng-tab-workspace="signal-main"]').click()`);await pause(200);if(!await evaluate(`document.querySelector('button[data-caisheng-tab-workspace="signal-main"]')?.getAttribute('aria-pressed')==='true'`))throw Error('Main tab was not selected');return{selectedInUI:true}});
   await check('CHILD-PROFILE-STOP',async()=>{
