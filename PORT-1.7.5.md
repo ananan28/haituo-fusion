@@ -117,10 +117,43 @@ privileged scheme comes back:
 | `f.app.requestSingleInstanceLock() ? (handlers) : f.app.exit()` — one instance per install | `bundles/main.js` code unit 621038 | a child profile (`--caisheng-profile=…`, not `signal-main`) is answered `true` without claiming the lock, exactly as 1.6.9's `haituoSingleInstanceReady` did at code unit 1050489 of the old bundle. Unpatched, every account window the product opens would exit before drawing. |
 | `registerSchemesAsPrivileged` is theirs to call, once | top of `bundles/main.js` | the API is wrapped to merge, so `haituo-bridge:` survives their declaration (see `haituo-boot.js`) |
 
+## Where a profile's data lives
+
+| profile | user data directory | who sets it |
+| --- | --- | --- |
+| main (`signal-main`) | `<appData>/<app.getName()>` | `src/app/package.json`'s `name`/`productName`. Electron builds the userData path from `app.getName()`, which prefers `productName` and falls back to `name`; this release carries 1.6.9's values, so it resolves the same folder 1.6.9 filled and an upgrade opens the accounts that are already registered. Restoring the publisher's pair would rename the folder and answer a first launch with an empty profile list. |
+| child (`--caisheng-profile=signal-…`) | `<appData>/Haituo/SignalProfiles/<profile>` | `js/haituo-boot.js`, before `require("../bundles/main.js")`, because `app.setPath("userData")` has no effect once the app is ready and Signal resolves its paths at module scope. The identifier is validated with the same `/^signal-[a-zA-Z0-9_-]{1,64}$/u` 1.6.9 used, so an unusable argument falls back to `signal-main` rather than creating a stray directory. `js/haituo-child-routes.js`'s `childStorageDir()` computes the same path for the parent's side, and `scripts/injection-layer.test.cjs` proves both halves from one launch. |
+
+`--storage-path=` was dropped from the child launch arguments on purpose: that switch does not exist in 8.36.0 —
+`storage-path` has no occurrence in `bundles/main.js`, and the `storagePath` hit near code unit 445710 is a
+node-config key — so passing it changed nothing and every child opened the main account's `config.json` and
+SQLCipher file. Run 46402442363 measured the result: a child logging `userData: …\AppData\Roaming\Signal` and
+`childDatabases` reporting `exists:false` for both profile roots.
+
+## When an embedded account may be shown
+
+The parent calls `view.webContents.loadURL` only after the child announces its backend, because before that frame
+the embedded pane is blank. Two rules, both learned from a failed run:
+
+- The authority for "backend up" is this process' own `<userData>/sql/db.sqlite` existing **and** the publisher's
+  `get-config` handler being registered. That is the moment 1.6.9's splice used: its six announce lines sat
+  directly after `await Vv` (sql.initialize) and its error check, in the same statement that fsyncs
+  `['config.json','sql/db.sqlite','sql/db.sqlite-wal','sql/db.sqlite-shm']`.
+- The renderer's `signal-app-loaded` is *not* that moment on this core. Its only sender is `logAppLoadedEvent` in
+  `bundles/preload/main.js` (code unit 4055348), reached only from inside `onEmpty` (code unit 6767004), which
+  first waits on an authenticated socket and a drained MessageReceiver — a freshly created or idle child never
+  sends it. It stays wired as a second trigger, never the only one.
+
+The watch polls every 250ms for up to 120s and, if the file never appears, logs the reason instead of going quiet:
+`never opened sql/db.sqlite: its own SQLCipher database did not initialise, so no embedded view can load`. The
+same verdict is exposed on the parent's side as `relay.ready` / `describe().ready`, which is what the packaged
+regression reads.
+
 ## Non-negotiables
 
 1. Never edit `src/app/bundles/**`, `background.html`, `stylesheets/manifest.css`, or `src/app/package.json`'s
-   `version`/`main`.
+   `version`/`main`. The other identity fields in that file (`name`, `productName`, `desktopName`, `author`) are
+   ours, and they decide which folder the accounts live in — see "Where a profile's data lives".
 2. Secrets: config reaches the renderer only through `settings.redact()`; `unredact()` resolves sentinels back
    to plaintext inside the main process. No key value in a log line, a test fixture, or a report.
 3. Every ported behaviour comes back with the regression assertion that pinned it. `scripts/legacy/PARITY.md`
