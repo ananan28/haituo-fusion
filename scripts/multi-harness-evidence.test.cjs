@@ -41,5 +41,14 @@ test('the recorded lines are the ones the repair ladder actually writes',()=>{
   assert.match(routes,/will-attach-webview handler attached to window/u,'attachLines: grabs a sentence the layer writes');
   assert.match(routes,/inprocess pane \(\$\{id\}\) became visible after/u,'visibleRepairs: grabs the ladder success line');
   assert.match(routes,/inprocess pane \(\$\{id\}\) is declared visible but/u,'stuckPanes: grabs the ladder failure line');
-  assert.match(win,/slice\(0,300\)/u,'a matched line is capped, because the failure line carries a witness JSON');
+  for(const [name,source] of [['macOS',mac],['Windows',win]]){
+    assert.match(source,/slice\(0,700\)/u,name+' caps a matched line, because the failure line carries a witness JSON');
+  }
+  /* The frame reading is the whole reason run 46516052978 is worth reading, and it sits at the end of both ladder
+   * sentences: a cap below the prefix + JSON would silently drop the one field that separates "Chromium is not
+   * drawing this pane" from "the pane painted and its document was never told". This measures the real sentence. */
+  assert.match(routes,/frame=\$\{JSON\.stringify\((truth|view\.__haituoFrameTruth)\)\}/u,'both ladder sentences carry the frame reading');
+  const prefix='inprocess pane (signal-ci-multi-2) is declared visible but its own page still reads document.visibilityState="hidden" after 3 read(s) and 3 repair(s) [flag > resize > re-attach(done)]: ';
+  const frame=JSON.stringify({painted:0,visibility:'hidden',focus:true,journal:['hidden@12','visible@4031','hidden@9031','visible@11204','hidden@13990']});
+  assert.ok((prefix+frame).length<=700,'the worst realistic stuck line survives the cap: '+String((prefix+frame).length)+' bytes');
 });

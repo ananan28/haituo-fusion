@@ -212,6 +212,35 @@ function readPageVisibility(view, timeoutMs = 900) {
   });
 }
 
+/* The two readings that tell "Chromium is not producing frames for this pane" from "it paints the pane and only the
+ * visibility push is missing", plus the renderer's own journal of the pushes it received (js/haituo-boot.js installs
+ * it in the same payload as the identity). `painted` counts real requestAnimationFrame callbacks inside a 250 ms
+ * budget: a renderer the browser considers hidden stops getting them, so painted 3 with visibilityState "hidden"
+ * means the compositor and the flag disagree, and painted 0 means the whole child window is genuinely not being
+ * drawn. The journal says whether the document ever received a visibility notification at all. Bounded like the read
+ * above — a pane that cannot answer is reported as unable to answer, never as an answer.
+ */
+function readPageFrameTruth(view, timeoutMs = 1400) {
+  const contents = view?.webContents;
+  if (!contents || contents.isDestroyed?.() || typeof contents.executeJavaScript !== "function") return Promise.resolve("gone");
+  const expression = "(async()=>{let painted=0;await new Promise(resolve=>{const deadline=Date.now()+250;"
+    + "const tick=()=>{painted+=1;if(painted>=3||Date.now()>deadline)return resolve();requestAnimationFrame(tick)};"
+    + "requestAnimationFrame(tick)});return {painted,visibility:document.visibilityState,focus:document.hasFocus(),"
+    + "journal:(window.__haituoVisibilityJournal||[]).slice(-8)}})()";
+  return new Promise(resolve => {
+    let settled = false;
+    const finish = value => { if (!settled) { settled = true; resolve(value) } };
+    const timer = setTimeout(() => finish("unreadable"), timeoutMs);
+    const done = value => { clearTimeout(timer); finish(value && typeof value === "object" ? value : "unreadable") };
+    try {
+      Promise.resolve(contents.executeJavaScript(expression, true)).then(done, () => { clearTimeout(timer); finish("unreadable") });
+    } catch (error) {
+      clearTimeout(timer);
+      finish("unreadable");
+    }
+  });
+}
+
 /* One rung of the ladder, executed against a pane the page still calls hidden. Everything happens with the flag
  * down and the flag is raised again at the end, so the user never sees a resize or a re-attach. The label that comes
  * back says what was really applied — "resize(no rectangle)" and "re-attach(no seam)" are failures of the escalation,
@@ -256,7 +285,7 @@ async function applyPaneRepair(view, rung, { sleep, reattach }) {
 }
 
 function repairPaneVisibility(view, id, log, options = {}) {
-  const { timers = { setTimeout }, read = readPageVisibility, delays = PANE_REPAIR_DELAYS, describe = null, reattach = null } = options;
+  const { timers = { setTimeout }, read = readPageVisibility, frame = readPageFrameTruth, delays = PANE_REPAIR_DELAYS, describe = null, reattach = null } = options;
   if (view.__haituoRepair) return view.__haituoRepair;
   const sleep = ms => new Promise(resolve => timers.setTimeout(resolve, ms));
   const operation = (async () => {
@@ -270,7 +299,12 @@ function repairPaneVisibility(view, id, log, options = {}) {
       last = await read(view);
       attempts += 1;
       if (last === "visible") {
-        attempts > 1 && log.info(`inprocess pane (${id}) became visible after ${attempts - 1} visibility repair(s): ${trail.join(" > ")}`);
+        if (attempts > 1) {
+          // The repair that worked is the most interesting pane in the run: its frame count and journal are the
+          // comparison the failing platform needs, and a pane the user is reading pays this one bounded read.
+          view.__haituoFrameTruth = await frame(view);
+          log.info(`inprocess pane (${id}) became visible after ${attempts - 1} visibility repair(s): ${trail.join(" > ")}: frame=${JSON.stringify(view.__haituoFrameTruth)}`);
+        }
         return { attempts, last, outcome: "visible", trail };
       }
       if (last !== "hidden") return { attempts, last, outcome: "unreadable", trail };
@@ -285,7 +319,12 @@ function repairPaneVisibility(view, id, log, options = {}) {
     try {
       witness = typeof describe === "function" ? describe() : null;
     } catch {}
-    log.warn(`inprocess pane (${id}) is declared visible but its own page still reads document.visibilityState="hidden" after ${attempts} read(s) and ${trail.length} repair(s) [${trail.join(" > ")}]: ${JSON.stringify(witness || {}).slice(0, 600)}`);
+    /* The last thing asked of a pane nobody believes is whether it is being drawn at all, and the answer is kept on
+     * the view so the harness's own witness carries it into the failure too.
+     */
+    const truth = await frame(view);
+    view.__haituoFrameTruth = truth;
+    log.warn(`inprocess pane (${id}) is declared visible but its own page still reads document.visibilityState="hidden" after ${attempts} read(s) and ${trail.length} repair(s) [${trail.join(" > ")}]: frame=${JSON.stringify(truth)} ${JSON.stringify(witness || {}).slice(0, 600)}`);
     return { attempts, last, outcome: "hidden", trail };
   })().catch(error => {
     log.warn(`inprocess pane (${id}) visibility repair stopped: ${error?.message ?? error}`);
@@ -1787,6 +1826,10 @@ function installMain(ctx) {
    * Electron's widget decides what the page actually sees, and the shell window decides whether any of it can paint.
    * Returning all three turns "Selected child not usable" into a named cause instead of a fourth guess. It is
    * read-only on purpose — a witness that could show a pane would let a test pass without the product working.
+   * `attachedViews` stays "unsupported" because Electron 44 gives this process no public way to list a View's
+   * children; the frame truth the repair ladder reads (readPageFrameTruth) is the remaining fact that can be carried.
+   * `frame` is emitted before `panes`: the harness quotes this witness inside a truncated sentence, and a list of
+   * per-pane rectangles is exactly what would push the one field nobody else can read off the end of it.
    */
   function paneWitness() {
     const root = mainWindow();
@@ -1825,6 +1868,7 @@ function installMain(ctx) {
     try {
       if (typeof root?.contentView?.getChildViews === "function") attachedViews = root.contentView.getChildViews().length;
     } catch { attachedViews = "unreadable" }
+    const selectedView = selectedAccount ? views.get(selectedAccount.id) : null;
     return {
       selected: selectedAccount?.id ?? null,
       geometry: selectedAccount ? {
@@ -1832,7 +1876,7 @@ function installMain(ctx) {
         rightGap: selectedAccount.rightGap ?? null, bottomGap: selectedAccount.bottomGap ?? null,
       } : null,
       root: root ? { visible: root.isVisible(), minimized: root.isMinimized(), focused: root.isFocused(), destroyed: root.isDestroyed(), bounds: rootBounds } : null,
-      paneCount: panes.length, panes, attachedViews,
+      paneCount: panes.length, frame: selectedView?.__haituoFrameTruth ?? null, panes, attachedViews,
     };
   }
 
@@ -2222,6 +2266,7 @@ module.exports = {
   repairPaneVisibility,
   applyPaneRepair,
   readPageVisibility,
+  readPageFrameTruth,
   PANE_REPAIR_DELAYS,
   PANE_REPAIR_RUNGS,
   createConfigVersion,

@@ -599,3 +599,33 @@ test('an account window does not run the shell fixture',async()=>{
     child&&child.restore();quietBoot.restore();disableFixture();fs.rmSync(dir,{recursive:true,force:true});
   }
 });
+
+/* Run 46516052978, macOS step 13: the gate answered, six guests were created, slot 5's renderer died with
+ * `killed, exit code 2`, and the report file never appeared — the step ended as WA_GUEST_TEST_TIMEOUT from the
+ * outer harness 90s later. The reason is structural: `await state.guest.executeJavaScript(...)` on a renderer that
+ * is gone never settles, so the catch and the persist in the finally were never reached. A step that cannot die is
+ * a step that cannot report, so every surface that answers through a renderer goes through `bounded` and the crash
+ * event keeps its own reason and exit code.
+ */
+test('the fixture bounds every renderer await, so a dead guest leaves a report instead of a timeout',()=>{
+  const fixture=fs.readFileSync(js('haituo-wa-guest-fixture.js'),'utf8');
+  const began=fixture.indexOf('const bounded=');
+  const line=fixture.slice(began,fixture.indexOf('\n',began));
+  assert.ok(began>0&&line.includes('Promise.race'),'the helper has to race the renderer, not wrap it: '+line);
+  const never=new Promise(()=>{});
+  const raced=new Function('never',`${line};return bounded(never,'guest 5 page read',20)`)(never);
+  return raced.then(()=>assert.fail('a promise that never settles must not settle the step'),error=>{
+    assert.match(String(error.message),/^guest 5 page read did not answer in 20ms$/u,'the sentence names the read and the budget: '+error.message);
+    /* The scan is what keeps the next edit honest: an unwrapped await on a renderer is the exact bug that lost the
+     * report, and it would otherwise read as a passing suite because nothing in here re-creates a dead guest. */
+    const renderer=/\bawait\b[^\n]*(executeJavaScript\(|\.loadURL\()/gu;
+    const unwrapped=[];
+    for(const [index,text] of fixture.split('\n').entries()){
+      if(renderer.test(text)&&!text.includes('bounded('))unwrapped.push(`${index+1}: ${text.trim().slice(0,80)}`);
+      renderer.lastIndex=0;
+    }
+    assert.deepEqual(unwrapped,[],'every renderer await in the fixture is a bounded one: '+unwrapped.join(' | '));
+    assert.match(fixture,/guest\.on\('render-process-gone',[^\n]*reason[^\n]*exitCode/u,'a killed renderer has to say why it died, not just that it did');
+    assert.match(fixture,/await until\(\(\)=>guests\.size===6[^\n]*slotState/u,'and a wait that times out names the slots it was still waiting for');
+  });
+});

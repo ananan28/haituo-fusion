@@ -23,7 +23,7 @@ views and the window are stubs because Electron's WebContentsView cannot exist o
 answers what the module actually asks (setVisible/setBounds/getBounds and isDestroyed/send/getURL/focus/isFocused).
 */
 const {test}=require('node:test'),assert=require('node:assert/strict'),{EventEmitter}=require('node:events'),fs=require('node:fs'),path=require('node:path');
-const {install,parkHiddenPane,repairPaneVisibility,applyPaneRepair,readPageVisibility,PANE_REPAIR_DELAYS,PANE_REPAIR_RUNGS}=require('../src/app/js/haituo-child-routes.js');
+const {install,parkHiddenPane,repairPaneVisibility,applyPaneRepair,readPageVisibility,readPageFrameTruth,PANE_REPAIR_DELAYS,PANE_REPAIR_RUNGS}=require('../src/app/js/haituo-child-routes.js');
 const IMMEDIATE=()=>new Promise(resolve=>setImmediate(resolve));
 
 function fakeView(id){
@@ -33,8 +33,15 @@ function fakeView(id){
     getURL(){if(contents.destroyed)throw Error('Object has been destroyed');return ''},
     // What the repair loop reads. `visibility` is the page's own answer, and the call count is how often the main
     // process asked — a repair that never stops asking is the flicker this suite has to forbid.
-    visibility:'visible',readCalls:0,
-    executeJavaScript(script){contents.readCalls+=1;if(!String(script).includes('document.visibilityState'))throw Error('unexpected script');return contents.destroyed?Promise.reject(Error('gone')):Promise.resolve(contents.visibility)}};
+    visibility:'visible',readCalls:0,frameCalls:0,painted:3,journal:[],
+    executeJavaScript(script){contents.readCalls+=1;contents.lastScript=String(script);
+      /* Two questions get asked of a pane, and the fake answers both honestly or the ladder's frame readout is a
+       * fiction in here and a surprise in CI. The frame question is the one carrying requestAnimationFrame; a page
+       * that is painted gives a count, and `visibility` is what the same page calls itself in the same breath. */
+      if(String(script).includes('requestAnimationFrame')){contents.frameCalls+=1;
+        if(contents.noFrames)contents.painted=0;
+        return Promise.resolve({painted:contents.painted,visibility:contents.visibility,focus:contents.focused,journal:contents.journal.slice(-8)})}
+      if(!String(script).includes('document.visibilityState'))throw Error('unexpected script');return contents.destroyed?Promise.reject(Error('gone')):Promise.resolve(contents.visibility)}};
   contents.focusCalls=0;contents.focused=false;contents.destroyed=false;
   const view={__haituoVisible:false,setVisibleCalls:[],setBoundsCalls:[],destroyedOnHide:false,visible:false,rect:{x:0,y:0,width:100,height:100},
     getBounds:()=>{if(view.contentGone)throw Error('no bounds');return view.rect},
@@ -355,4 +362,64 @@ test('a new pane is attached before it is hidden, which is the order the green r
   assert.equal(block.slice(0,attached).includes('view.setVisible(false)'),false,
     'nothing may hide the view before it joins the window: a widget created hidden never gets its show notification');
   assert.equal((block.match(/view\.setVisible\(false\)/gu)||[]).length,1,'one hide, taken after the rectangle is set');
+});
+
+/* Run 46516052978, Windows step 12, the sentence that ended the create-order theory: pane 2 was `widget:"shown"`,
+ * held the rail rectangle, carried the shell's focus, produced a 62,694-byte painted screenshot and
+ * `repair:"flag > resize > re-attach(done)"` — and its own document still said "hidden". Every flag in the product
+ * can be right while Chromium draws nothing, and every flag can be wrong while Chromium draws the pane. The ladder
+ * therefore asks the page the one question none of the flags answer: do requestAnimationFrame callbacks run. These
+ * tests drive the real readPageFrameTruth and the real ladder around it.
+ */
+test('the frame question is bounded and says gone for a pane that has none',async()=>{
+  const hung=fakeView('signal-a');hung.webContents.executeJavaScript=()=>new Promise(()=>{});
+  assert.equal(await readPageFrameTruth(hung,25),'unreadable','a wedged renderer answers with a word, not with the main process waiting forever');
+  const dead=fakeView('signal-b');dead.webContents.destroyed=true;
+  assert.equal(await readPageFrameTruth(dead,25),'gone','a released view is not reported as an unpainted one');
+  assert.equal(await readPageFrameTruth({webContents:{}},25),'gone','and a view that cannot run page script is the same honest sentence');
+  const throwing=fakeView('signal-c');throwing.webContents.executeJavaScript=()=>{throw Error('Object has been destroyed')};
+  assert.equal(await readPageFrameTruth(throwing,25),'unreadable','a synchronous throw is a reading, not an exception into the repair loop');
+});
+
+test('the frame question distinguishes a painted pane from one Chromium will not draw',async()=>{
+  const drawn=fakeView('signal-a');drawn.webContents.visibility='hidden';drawn.webContents.painted=3;
+  assert.deepEqual(await readPageFrameTruth(drawn,1400),{painted:3,visibility:'hidden',focus:false,journal:[]},
+    'painted with visibility hidden is the disagreement run 46516052978 could only guess at');
+  const parked=fakeView('signal-b');parked.webContents.visibility='hidden';parked.webContents.noFrames=true;parked.webContents.painted=0;
+  const out=await readPageFrameTruth(parked,1400);
+  assert.deepEqual([out.painted,out.visibility],[0,'hidden'],'a pane that is not composited says so with zero frames, whatever the widget flag claims');
+  const asked=parked.webContents;
+  assert.match(String(asked.lastScript||''),/requestAnimationFrame/u,'the read asks for frames, not for another copy of the visibility flag');
+});
+
+test('a repair writes the frame reading onto the pane and quotes it in the log',async()=>{
+  const lines=[];const log={info:m=>lines.push(['info',String(m)]),warn:m=>lines.push(['warn',String(m)]),error:()=>{}};
+  const view=fakeView('signal-a');view.__haituoVisible=true;view.webContents.visibility='hidden';view.webContents.painted=0;view.webContents.noFrames=true;
+  view.webContents.journal=['visible@12','hidden@4031'];
+  const queue=[];const timers={setTimeout:(fn,ms)=>{queue.push({fn,ms});return{}},clearTimeout(){}};
+  const promise=repairPaneVisibility(view,'signal-a',log,{timers,read:()=>Promise.resolve('hidden'),delays:[10,20,30]});
+  for(let guard=0;queue.length&&guard<50;guard+=1){const timer=queue.shift();timer.fn();await IMMEDIATE()}
+  const result=await promise;
+  assert.equal(result.outcome,'hidden');
+  assert.deepEqual(view.__haituoFrameTruth,{painted:0,visibility:'hidden',focus:false,journal:['visible@12','hidden@4031']},
+    'the reading lives on the view so the harness witness can carry it: '+JSON.stringify(view.__haituoFrameTruth));
+  const warn=lines.find(([level])=>level==='warn');
+  assert.match(warn[1],/frame=\{"painted":0,"visibility":"hidden"/u,'the giving-up line names the frame count, so the next run reads a mechanism instead of a mystery: '+warn[1]);
+  assert.equal(view.webContents.frameCalls,1,'one frame read per repair, taken after the ladder is spent: '+view.webContents.frameCalls);
+});
+
+test('a repair that worked still says what the pane was doing while it was believed hidden',async()=>{
+  const lines=[];const log={info:m=>lines.push(['info',String(m)]),warn:m=>lines.push(['warn',String(m)]),error:()=>{}};
+  const view=fakeView('signal-a');view.__haituoVisible=true;view.webContents.visibility='hidden';view.webContents.painted=3;
+  let reads=0;const queue=[];const timers={setTimeout:(fn,ms)=>{queue.push({fn,ms});return{}},clearTimeout(){}};
+  const promise=repairPaneVisibility(view,'signal-a',log,{timers,read:()=>{reads+=1;if(reads>=2)view.webContents.visibility='visible';return Promise.resolve(reads<2?'hidden':'visible')},delays:[10,20,30]});
+  for(let guard=0;queue.length&&guard<50;guard+=1){const timer=queue.shift();timer.fn();await IMMEDIATE()}
+  await promise;
+  const info=lines.find(([level,message])=>level==='info'&&/became visible after/u.test(message));
+  assert.ok(info,'the success line exists at all: '+JSON.stringify(lines));
+  assert.match(info[1],/frame=\{"painted":3,"visibility":"visible"/u,'the rung that worked is the control for the platform that did not: '+info[1]);
+  const first=fakeView('signal-b');first.__haituoVisible=true;
+  await repairPaneVisibility(first,'signal-b',{info:()=>{},warn:()=>{},error:()=>{}},{timers:{setTimeout:fn=>fn()},read:()=>Promise.resolve('visible'),delays:[10,20,30]});
+  assert.equal(first.__haituoFrameTruth,undefined,'a pane that was never doubted is not billed for the read: '+first.webContents.frameCalls);
+  assert.equal(first.webContents.frameCalls,0);
 });

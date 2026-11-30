@@ -214,8 +214,13 @@ function rearmOnNavigation(contents) {
       contents.__haituoInjected = false;
     });
     // A crashed renderer rebuilds the document without a navigation we would otherwise see.
-    contents.on("render-process-gone", () => {
+    contents.on("render-process-gone", (_event, details) => {
       contents.__haituoInjected = false;
+      // The reason and the code are the whole sentence: run 46516052978's step 13 lost a guest renderer to
+      // `killed, exit code 2` and the only copy of that fact was in Electron's own stderr, which the harness
+      // truncates. A pane that crashes and re-arms now says so in the boot log the harness has to prove exists.
+      note("renderer for page " + contents.id + " exited: " + (details?.reason || "unknown reason")
+        + ", exit code " + (details?.exitCode ?? "unknown"));
     });
   } catch (error) {
     note("rearm-on-navigation unavailable: " + error.message);
@@ -345,6 +350,19 @@ function inject(contents, options) {
       note("bridge identity unavailable: " + error.message);
     }
     if (identity) source += identity;
+    /* A pane the browser side calls visible while its own page calls hidden is a question about a notification, not
+     * about a flag: Chromium pushes document.visibilityState down to the renderer, and a document that never received
+     * the push looks, from outside, exactly like one that received it and was hidden again. Run 46516052978 is that
+     * case on Windows — `widget:"shown"`, correct bounds, focus, a painted screenshot, `repair:"flag > resize >
+     * re-attach(done)"`, and `visibilityState:"hidden"` — and nothing in the artifact could tell the two apart.
+     * This journal is the only witness for it: the first entry is the state the document came up with, and every
+     * later entry is one visibilitychange the renderer really received, stamped with its own clock.
+     */
+    source += ";(()=>{try{const w=window,j=w.__haituoVisibilityJournal=w.__haituoVisibilityJournal||[];"
+      + "j.push(document.visibilityState+\"@\"+Math.round(performance.now()));"
+      + "if(w.__haituoVisibilityWatched)return;w.__haituoVisibilityWatched=true;"
+      + "document.addEventListener(\"visibilitychange\",()=>{if(j.length<24)j.push(document.visibilityState+\"@\""
+      + "+Math.round(performance.now()))});}catch{}})();";
     // The settings panel ships in the same payload as the translation layer. The renderer string cannot build it
     // itself: js/haituo-settings-panel.js lives in the main process and its generator needs ctx, while the
     // injected world has no require() — the earlier "the panel appends itself" block was dead code that threw on

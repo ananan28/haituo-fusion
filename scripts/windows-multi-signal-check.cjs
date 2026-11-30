@@ -95,7 +95,10 @@ async function inspect(id,stage,saveImage=false){
    const listing=await cdpList(19343,4000);
    const pages=listing.ok?{rows:listing.rows.length,background:listing.rows.filter(t=>t.type==='page'&&String(t.url).includes('background.html')).length}
     :{unreadable:String(listing.error).slice(0,90),ms:listing.ms};
-   throw Error('Selected child not usable: '+JSON.stringify({id,stage,waitedMs:Date.now()-began,failedFields:bad,readFailures:readFailures.slice(-4),screenshot:shot,identity:panes.get(id)||null,childPages:pages,...state,witness,page}).slice(0,2600));
+   /* `frame` is lifted out of the witness and placed before the long fields because this sentence is capped: run
+    * 46516052978 carried the whole witness and the artifact still lost the one reading that says whether Chromium
+    * was drawing the pane at all. The gate above it is untouched. */
+   throw Error('Selected child not usable: '+JSON.stringify({id,stage,waitedMs:Date.now()-began,failedFields:bad,frame:witness?.frame??null,readFailures:readFailures.slice(-4),screenshot:shot,identity:panes.get(id)||null,childPages:pages,...state,witness,page}).slice(0,2600));
   }
   if(Date.now()>began+500)state.settleMs=Date.now()-began;
  await evaluate(c,`window.__haituoMultiMouse=0;document.addEventListener('mousemove',()=>window.__haituoMultiMouse++,{once:true})`);
@@ -161,7 +164,7 @@ async function nativePointerTest(id){
   */
  const logFile=path.join(out,'multi-signal-startup.log');const logBytes=fs.statSync(logFile).size;
  const logFd=fs.openSync(logFile,'r');const head=Buffer.alloc(Math.min(logBytes,400000));fs.readSync(logFd,head,0,head.length,0);fs.closeSync(logFd);
- const read=head.toString('utf8');const grab=(pattern,limit=5)=>(read.match(pattern)||[]).slice(0,limit).map(line=>line.slice(0,300));
+ const read=head.toString('utf8');const grab=(pattern,limit=5)=>(read.match(pattern)||[]).slice(0,limit).map(line=>line.slice(0,700));
  const bootLines=(read.match(/\[haituo-boot\]/gu)||[]).length;
  report.checks.push({id:'STARTUP-EVIDENCE-WRITTEN',
   ok:logBytes>1000&&bootLines>20&&/renderer layer injected/u.test(read),

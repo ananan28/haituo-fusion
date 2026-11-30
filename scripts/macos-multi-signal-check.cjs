@@ -147,7 +147,7 @@ async function nativePointerTest(id){
   */
  const logFile=path.join(out,'multi-signal-startup.log');const logBytes=fs.statSync(logFile).size;
  const logFd=fs.openSync(logFile,'r');const head=Buffer.alloc(Math.min(logBytes,400000));fs.readSync(logFd,head,0,head.length,0);fs.closeSync(logFd);
- const read=head.toString('utf8');const grab=(pattern,limit=5)=>(read.match(pattern)||[]).slice(0,limit).map(line=>line.slice(0,300));
+ const read=head.toString('utf8');const grab=(pattern,limit=5)=>(read.match(pattern)||[]).slice(0,limit).map(line=>line.slice(0,700));
  const bootLines=(read.match(/\[haituo-boot\]/gu)||[]).length;
  report.checks.push({id:'STARTUP-EVIDENCE-WRITTEN',
   ok:logBytes>1000&&bootLines>20&&/renderer layer injected/u.test(read),

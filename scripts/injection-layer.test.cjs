@@ -614,3 +614,37 @@ test('a child profile gets its own user data directory before Signal’s bundle 
   assert.equal(fs.existsSync(path.join(stray,'Haituo')),false,'and it must not create a directory outside the profile set');
   assert.equal(process.env.HAITUO_PROFILE,'signal-main','an unusable identifier is the main profile, exactly as 1.6.9 treated it');
 });
+
+/* Run 46516052978, Windows step 12: the pane answered `widget:"shown"` with the right rectangle and its own page
+ * still said document.visibilityState:"hidden". Whether the renderer ever received Chromium's push is a question
+ * only the renderer can answer, so the injected payload keeps a journal of the states the document actually saw,
+ * each stamped on the page's own clock. haituo-child-routes.js:readPageFrameTruth reads the tail of it back into
+ * the CI evidence, and the repair ladder's `frame=` field is worthless if this block stops running — so it is
+ * sliced out of the shipped boot file and executed here, exactly as the page executes it.
+ */
+test('the injected payload journals the visibility states the renderer really received',()=>{
+  const boot=fs.readFileSync(js('haituo-boot.js'),'utf8');
+  const began=boot.indexOf('source += ";(()=>{try{const w=window,j=w.__haituoVisibilityJournal');
+  assert.ok(began>0,'the journal block has to stay in the payload that every page gets: '+began);
+  const ended=boot.indexOf('}catch{}})();"',began);
+  assert.ok(ended>began,'and it has to close: '+ended);
+  const payload=new Function('let source="";'+boot.slice(began,ended+'}catch{}})();"'.length)+';return source;')();
+  let clock=0;
+  const page=()=>{const box={listeners:[],window:{},document:{visibilityState:'hidden',addEventListener(name,fn){box.listeners.push([name,fn])}}};box.run=()=>new Function('window','document','performance',payload)(box.window,box.document,{now:()=>clock});box.run();return box};
+  const first=page();
+  assert.deepEqual(first.window.__haituoVisibilityJournal,['hidden@0'],'the first entry is the state the document came up with: '+JSON.stringify(first.window.__haituoVisibilityJournal));
+  clock=4031;first.document.visibilityState='visible';
+  assert.deepEqual(first.listeners.map(([name])=>name),['visibilitychange'],'exactly one listener is installed: '+JSON.stringify(first.listeners));
+  first.listeners[0][1]();
+  assert.deepEqual(first.window.__haituoVisibilityJournal,['hidden@0','visible@4031'],'a real push is a real entry, stamped on the page clock: '+JSON.stringify(first.window.__haituoVisibilityJournal));
+  // A reload re-runs the payload against a live window (haituo-boot.js keeps __haituoInjected off the document), and
+  // the earlier "two listeners on one page" shape doubled every entry the harness read.
+  clock=9000;first.run();first.run();
+  assert.equal(first.listeners.length,1,'re-injection appends a reading, it does not stack listeners: '+first.listeners.length);
+  assert.deepEqual(first.window.__haituoVisibilityJournal,['hidden@0','visible@4031','visible@9000','visible@9000']);
+  for(let i=0;i<40;i+=1){clock+=1;first.listeners[0][1]()}
+  assert.equal(first.window.__haituoVisibilityJournal.length,24,'a page open for a week still fits in one executeJavaScript read: '+first.window.__haituoVisibilityJournal.length);
+  const hostile={window:{},document:{get visibilityState(){throw Error('detached')},addEventListener(){}}};
+  assert.doesNotThrow(()=>new Function('window','document','performance',payload)(hostile.window,hostile.document,undefined),
+    'a document that cannot answer must not take the rest of the injected layer down with it');
+});

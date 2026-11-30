@@ -132,3 +132,31 @@ test('the witness repeats the repair ladder it ran, so a CI failure names the la
  assert.equal(out.panes[0].repair,null,'a pane that was never repaired is not given a history: '+out.panes[0].repair);
  assert.equal(out.panes[1].repair,'flag > resize > re-attach(done)','the trail is joined in order so one field tells the whole history: '+out.panes[1].repair);
 });
+
+/* Run 46516052978, Windows step 12: pane 2 had `widget:"shown"`, the right rectangle, the shell's focus, a painted
+ * 62,694-byte screenshot and `repair:"flag > resize > re-attach(done)"` — and its own page still said
+ * `document.visibilityState:"hidden"`. Nothing in that sentence says whether Chromium was drawing the pane at all,
+ * which is the difference between a lost visibility push and a child window that is genuinely not composited. The
+ * ladder now asks the pane that question (js/haituo-child-routes.js:readPageFrameTruth) and the witness carries the
+ * answer for the selected pane only, because a frame reading for a parked account would be read as a product claim.
+ */
+test('the selected pane carries the frame truth the repair last read, and an untouched pane carries nothing',()=>{
+ const views=new Map([
+  ['a',view('a',{declared:true,visible:true,bounds:{x:0,y:0,width:10,height:10}})],
+  ['b',view('b',{declared:true,visible:true,bounds:{x:0,y:0,width:10,height:10}})],
+ ]);
+ assert.equal(run({views,selectedAccount:{id:'a',...GEOMETRY},root:ROOT}).frame,null,
+  'a pane no repair has questioned is reported as never questioned, not as painted or unpainted');
+ views.get('b').__haituoFrameTruth={painted:3,visibility:'hidden',focus:true,journal:['visible@12','hidden@4031']};
+ const out=run({views,selectedAccount:{id:'b',...GEOMETRY},root:ROOT});
+ assert.deepEqual(out.frame,{painted:3,visibility:'hidden',focus:true,journal:['visible@12','hidden@4031']},
+  'painted 3 with visibility hidden is the disagreement the next run has to be able to read: '+JSON.stringify(out.frame));
+ views.get('a').__haituoFrameTruth={painted:0,visibility:'visible'};
+ assert.deepEqual(run({views,selectedAccount:{id:'b',...GEOMETRY},root:ROOT}).frame.visibility,'hidden',
+  'the reading is taken for the selected pane, not for whichever view happens to hold one');
+ /* scripts/windows-multi-signal-check.cjs quotes this whole object inside a 2600-byte sentence, and the per-pane
+  * rectangles are what push the tail off the end: run 46516052978 carried a witness and the artifact still lost the
+  * frame reading. So the field has to sit ahead of the list, which is a fact about byte order, not style. */
+ const order=Object.keys(run({views,selectedAccount:{id:'b',...GEOMETRY},root:ROOT}));
+ assert.ok(order.indexOf('frame')<order.indexOf('panes'),'frame must survive a truncated quote: '+order.join(','));
+});

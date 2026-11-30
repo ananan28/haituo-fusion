@@ -792,6 +792,84 @@ inside. `scripts/multi-harness-evidence.test.cjs` keeps the two platforms' gate 
 pattern against the strings the product really writes, because a gate that can only ever match nothing is exactly how
 this stayed invisible for four runs.
 
+## Run 46516052978: the create-order fix shipped, and it changed nothing
+
+This run tested `eef48c2`, whose central change was restoring the 1.6.9 create order — `addChildView(view)` first,
+then `setBounds`, then the single `setVisible(false)`, on the theory that a widget created while already invisible
+never receives its show notification (`scripts/pane-visibility.test.cjs` pins those bytes).
+
+macOS steps 5–12 went green, including the new `STARTUP-EVIDENCE-WRITTEN`, and its boot log reads exactly as a
+healthy platform should: five `visibility re-asserted after create` lines, one per pane, each naming the pane being
+created (`signal-ci-multi-1` … `-4`), plus one `after focus` for `-5`.
+
+Windows step 12 failed with the same sentence as the run before it, and that is the finding:
+
+```
+inprocess pane (signal-ci-multi-2) is declared visible but its own page still reads
+document.visibilityState="hidden" after 3 read(s) and 3 repair(s) [flag > resize > re-attach(done)]:
+{"selected":"signal-ci-multi-2","geometry":{"x":0,"y":126,"width":784,"height":419, … "widget":"shown",
+"bounds":{"x":0,"y":126,"width":784,"height":419},"page":"background","overlap":0 …}
+```
+
+with `waitedMs:6067`, `failedFields:["visibility"]` — every other field good: a 62,694-byte painted screenshot,
+`textLength:191`, `bodyVisible:true`, `hitElement:true`, `childPages:{rows:6,background:6}`, `root.focused:true`,
+`paneCount:5`, and pane 1 parked at `x:-784` so nothing stood on it. **The create-order hypothesis is falsified**:
+the order is in the shipped bytes, the pane is still born into the same state, and the ladder still runs all three
+rungs without moving `visibilityState`. Deleting the order fix would not help either — it is 1.6.9's own order and
+1.6.9 passed this step.
+
+The same log carries the one asymmetry between the platforms worth chasing next: Windows prints nine re-assert
+lines, and **all eight `after create` lines name `signal-ci-multi-1`**, while the five macOS lines name the pane
+each create was for. `bridge.syncVisibility(selectedAccount?.id, "create")` is what writes that id, so on Windows
+the rail had not moved `selectedAccount` at any of the five create moments. Pane 2 did get its own
+`re-asserted after focus`, so the lost-push-on-create theory does not cover the failure either — but a create path
+that never names the pane it created is a difference this run measured for the first time, and it is the only
+Windows-vs-macOS behavioural difference in the whole artifact.
+
+## The same run's step 13: the door worked, and the fixture died silently
+
+macOS got further than it ever had: `wa fixture reads the production will-attach-webview door from the fixture host
+window` — the `knownWindows()` fallback fired and resolved the gate. Six guests were created, then
+
+```
+Render process is gone: Error: Reason: killed, Exit Code: 2
+```
+
+and the artifact contains `wa-guest-startup.log` but **no `wa-guest-startup.json` at all**, so the step surfaced as
+the outer harness's `WA_GUEST_TEST_TIMEOUT`. The report write is in the `finally`, so the `finally` was never
+reached: `await state.guest.executeJavaScript(...)` on a renderer that has been killed never settles. A step that
+cannot die is a step that cannot report, which is how this step has now been blind three times in a row for three
+different reasons.
+
+## What this batch changed because of it, and what it still cannot see
+
+1. `readPageFrameTruth` (js/haituo-child-routes.js) asks the page the one question no flag answers: do
+   `requestAnimationFrame` callbacks run. `painted:0` with `visibility:"hidden"` is a pane Chromium is not
+   compositing; `painted:3` with the same string is a lost visibility push. The ladder takes the reading when it
+   gives up and when a repair succeeds — the success line is the control the failing platform has never had — and
+   stores it on `view.__haituoFrameTruth`, quoted as `frame={…}` inside both sentences.
+2. The injected payload (js/haituo-boot.js) journals `document.visibilityState` on the page's own clock and appends
+   one entry per real `visibilitychange`, capped at 24, re-injection-safe, and inside `try/catch` so a document that
+   cannot answer does not take the layer down. `scripts/injection-layer.test.cjs` slices the block out of the
+   shipped boot file and runs it against a fake page, including a `visibilityState` getter that throws.
+3. `paneWitness()` emits `frame` before `panes`, and scripts/windows-multi-signal-check.cjs lifts `frame` into the
+   early keys of its failure sentence. Measured reason: the report's `fatal` line is capped at 2,600 bytes and this
+   run's witness — five pane rows with rectangles — was cut mid pane 3, so `attachedViews` never arrived. A field at
+   the tail of this object is a field CI does not have.
+4. The evidence line cap went 300 → 700 on both harnesses (this run's stuck line is 806 bytes, so a 300-byte grab
+   returned the geometry and nothing else), and `scripts/multi-harness-evidence.test.cjs` now asserts the cap against
+   the worst realistic sentence instead of just asserting a cap exists.
+5. Every renderer await in `haituo-wa-guest-fixture.js` goes through `bounded(promise,label,ms)` and `until()` takes
+   a describer, so a timeout names the six slots' dom/handshake/load/crash counts; `render-process-gone` is recorded
+   with `reason` and `exitCode`. `scripts/wa-guest-boot.test.cjs` scans the shipped fixture for any unbounded
+   `await … executeJavaScript(`/`loadURL(` and rejects the file, then drives the real `bounded` against a promise
+   that never settles.
+
+Still unverified, and deliberately not guessed: whether Windows composites a `WebContentsView` whose widget says
+shown. `contentView.getChildViews()` does not exist on Electron 44.1.0, so `attachedViews` stays `"unsupported"` —
+that string is the honest answer, not a bug — and the `frame` reading is the first field that can disagree with the
+widget flag in the artifact instead of restating it.
+
 ## Non-negotiables
 
 1. Never edit `src/app/bundles/**`, `background.html`, `stylesheets/manifest.css`, or `src/app/package.json`'s
