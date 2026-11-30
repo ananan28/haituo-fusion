@@ -212,3 +212,46 @@ test('the delivered Windows file name carries the release the app reports',()=>{
   assert.match(name,/\$\{ext\}$/u,'and so is the extension');
 });
 
+/* ============================================================ the Windows archive has to carry node_modules
+ * Run 46365991383 produced a valid-looking Haituo-1.7.5-Windows-x64-Setup.exe that could not open a single
+ * conversation: step 9 died on "Cannot find module '@signalapp/sqlcipher'", with the require stack ending at
+ * app.asar\package.json. Nothing had removed node_modules — electron-builder never looked at it. A config with
+ * no files key gets an exclusion for the whole folder appended to the main matcher (fileMatcher.js:126-137),
+ * and the folder is meant to arrive instead from a dependency tree built by running
+ * `npm list -a --include prod --include optional --omit dev --json` in the app directory
+ * (npmNodeModulesCollector.js:11-15, appFileCopier.js:146-160). Four of Signal's ten dependencies are published
+ * as `workspace:*`, a protocol that only resolves inside Signal's monorepo, so npm hands back no edge for them
+ * and the collector ships only what it resolved. The same lines carry the documented way out (issue #1741): a
+ * user pattern whose own text mentions the folder makes the default exclusion splice before it, so the staged
+ * tree is walked directly.
+ *
+ * This is pinned here rather than left to the next installer because the failure is invisible from every other
+ * gate in the pipeline: the build succeeds, the exe is signed-clean, its FileVersion is right, and the app
+ * crashes on the user's machine.
+ */
+test('the Windows document keeps node_modules instead of asking npm to resolve a workspace',()=>{
+  const cfg=builderConfig();
+  const files=cfg.files;
+  assert.ok(Array.isArray(files)&&files.length,'build.py emits no files section, so electron-builder drops node_modules');
+  assert.equal(files[0],'**/*','the app folder itself still ships in full');
+  const carrier=files.filter(p=>!p.startsWith('!')&&(p.includes('/node_modules')||p.includes('node_modules/')));
+  assert.ok(carrier.length,'no files pattern mentions node_modules, so fileMatcher.js:126-137 excludes the folder outright');
+  const metadata=JSON.parse(fs.readFileSync(path.join(root,'src/app/package.json'),'utf8'));
+  for(const name of Object.keys(metadata.dependencies||{})){
+    assert.ok(carrier.some(p=>p.includes('node_modules/')),'the declared module '+name+' has no pattern that can carry it');
+  }
+});
+
+test('the packaging gate reads an asar header instead of grepping for a string',()=>{
+  const source=fs.readFileSync(path.join(root,'scripts/build.py'),'utf8');
+  for(const [needle,why] of [
+    ['def asar_paths(','an installer is only proved by its directory header; a bytes search would match the require() text and go green on an empty archive'],
+    ['check_windows_asar_contents(app)','the packed archive is checked before anything is uploaded'],
+    ['check_staged_modules(app)','and the staged folder is checked before the packaging minutes are spent'],
+  ]){
+    assert.ok(source.includes(needle),why+' — build.py no longer contains '+needle);
+  }
+  assert.equal((source.match(/check_windows_asar_contents\(app\)\n/gu)||[]).length,2,
+    'both Windows builds are gated: the release package and the hooked test package');
+});
+

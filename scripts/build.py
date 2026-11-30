@@ -53,6 +53,31 @@ def install_archive(data, dest, prefix=''):
             target.write_bytes(archive.extractfile(member).read())
             target.chmod(member.mode)
 
+def check_staged_modules(app):
+    """Fail while staging is cheap: every declared module must be on disk, natives with their binary.
+
+    Signal's package.json declares four `workspace:*` dependencies whose resolved contents only exist inside
+    Signal's monorepo, so no installer fills them here — prepare() stages them straight out of src/app/node_modules
+    and re-fetches the native ones from registry tarballs. If a tarball ever arrives without prebuilds, or a
+    folder stops being tracked, the installer inherits a crash on first start. The cheapest moment to learn that
+    is before packaging, not at the runtime gate 15 minutes later.
+    """
+    metadata = json.loads((app/'package.json').read_text(encoding='utf-8'))
+    mods = app/'node_modules'
+    declared = sorted(set(metadata.get('dependencies') or {}) | set(metadata.get('optionalDependencies') or []))
+    absent = [name for name in declared if not (mods/name/'package.json').exists()]
+    silent = [name for name in REQUIRED_NATIVE_MODULES
+              if not (mods/name).is_dir() or not any(f.suffix == '.node' for f in (mods/name).rglob('*.node'))]
+    print(f'staged {len(declared) - len(absent)}/{len(declared)} declared modules, '
+          f'{sum(1 for f in mods.rglob("*.node"))} native binaries on disk', flush=True)
+    if absent or silent:
+        lines = ['The staged app folder cannot run Signal:']
+        if absent:
+            lines.append(f'  no package.json for: {", ".join(absent)}')
+        if silent:
+            lines.append(f'  no .node binary under: {", ".join(silent)}')
+        raise SystemExit('\n'.join(lines))
+
 def prepare(target):
     app = ROOT/'macos/staging/app'
     if app.exists():
@@ -102,6 +127,7 @@ def prepare(target):
         # and the runtime hook still exercise the same packaging path.
         pass
     run(['node','scripts/test-native-ocr.cjs',app])
+    check_staged_modules(app)
     stamp_versions(app, target)
     run(['node','--check',app/'js/caisheng-webview-preload.js'])
     check_official_bundles(app)
@@ -112,6 +138,12 @@ UPSTREAM = json.loads((ROOT/'scripts/signal-upstream.json').read_text(encoding='
 # the whole point of the injection architecture: features live in js/haituo-*.js and the boot/bridge/renderer
 # layers, and scripts/check-signal-frozen.py guarantees the core is official.
 OFFICIAL_BUNDLES = ['bundles/main.js','bundles/preload/main.js']
+# The three modules Signal cannot open a window without, and each one only works if its platform binary came
+# along: sqlcipher and libsignal load through node-gyp-build out of prebuilds/<platform>/, ringrtc through the
+# archive prepare() fetches from the package's own prebuildUrl. The publisher's 1.6.9 archive is the proof this
+# matters — its app.asar held 20 such binaries across six platforms each, because a message database that
+# cannot load is not a chat client.
+REQUIRED_NATIVE_MODULES = ['@signalapp/sqlcipher', '@signalapp/libsignal-client', '@signalapp/ringrtc']
 _NODE_GRAMMAR = None
 
 def node_parses_await_using():
@@ -211,6 +243,69 @@ def check_windows_package(marker_present):
     if not marker_present and found:
         raise SystemExit('Release package check failed: runtime test hook present in the final app.asar')
 
+def asar_paths(archive):
+    """Every path an app.asar stores, directories included, read from its own directory header.
+
+    The container is a Pickle: four little-endian uint32 (block size, header size, header object size, string
+    size) and then the uncompressed JSON tree, whose "files" objects nest one level per path segment. Only the
+    string size is trusted for the slice; if the archive ever grows a checksum field the window is widened and
+    json.raw_decode still stops exactly at the header's closing brace. Grepping the whole file for a module
+    name instead would match the string inside a bundled require() call, which is how a gate becomes a
+    tautology — that is precisely why the last Windows build could pass a "the code is in there" check while
+    shipping a node_modules-free archive.
+    """
+    data = archive.read_bytes()
+    start = data.find(b'{"files":')
+    if start < 0:
+        raise SystemExit(f'{archive.name} has no asar directory header — is it really an asar?')
+    declared = int.from_bytes(data[start - 4:start], 'little') if start >= 4 else 0
+    for size in (declared, len(data) - start):
+        if size <= 0 or start + size > len(data):
+            continue
+        try:
+            header, _ = json.JSONDecoder().raw_decode(data[start:start + size].decode('utf-8'))
+        except (UnicodeDecodeError, ValueError):
+            continue
+        if isinstance(header, dict) and 'files' in header:
+            paths = set()
+
+            def walk(node, prefix):
+                for name, child in (node.get('files') or {}).items():
+                    path = f'{prefix}/{name}' if prefix else name
+                    paths.add(path)
+                    walk(child, path)
+
+            walk(header, '')
+            return paths
+    raise SystemExit(f'Cannot parse the asar directory header of {archive}')
+
+
+def check_windows_asar_contents(app=None):
+    """Refuse an installer that cannot start: the archive must carry every module the app declares."""
+    app = app or ROOT/'macos/staging/app'
+    paths = asar_paths(windows_unpacked_asar())
+    metadata = json.loads((app/'package.json').read_text(encoding='utf-8'))
+    declared = sorted(set(metadata.get('dependencies') or {}) | set(metadata.get('optionalDependencies') or {}))
+    missing = [name for name in declared if f'node_modules/{name}' not in paths]
+    archived = set()
+    for path in paths:
+        parts = path.split('/')
+        if parts[0] != 'node_modules' or len(parts) < 2 or parts[1].startswith('.'):
+            continue
+        archived.add(parts[1] + '/' + parts[2] if parts[1].startswith('@') and len(parts) > 2 else parts[1])
+    no_binary = [f'node_modules/{name}' for name in REQUIRED_NATIVE_MODULES
+                 if not any(p.startswith(f'node_modules/{name}/') and p.endswith('.node') for p in paths)]
+    print(f'app.asar holds {len(paths)} paths and {len(archived)} node_modules packages '
+          f'({len(declared)} declared by the app)', flush=True)
+    if missing or no_binary:
+        lines = ['The Windows app.asar is not runnable, so it is not a candidate for delivery:']
+        if missing:
+            lines.append(f'  declared modules missing from the archive: {", ".join(missing)}')
+            lines.append(f'  packages the archive does hold: {", ".join(sorted(archived))}')
+        if no_binary:
+            lines.append(f'  modules with no .node binary in the archive: {", ".join(no_binary)}')
+        raise SystemExit('\n'.join(lines))
+
 def ensure_electron_dist():
     # Download the Electron runtime ourselves with verification instead of
     # letting electron-builder's multipart downloader fetch it: a corrupt
@@ -257,6 +352,20 @@ def windows_builder_config(app, dist):
     Add/Remove-Programs DisplayVersion) therefore reports the protocol core. That is why the artifact name below
     spells the release out instead of interpolating ${version}: the delivered file has to be
     Haituo-1.7.5-Windows-x64-Setup.exe, and scripts/version-model.test.cjs reads this dictionary to prove it.
+
+    `files` is not decoration — it is the reason the installer can open a database at all. Run 46365991383
+    packaged a Windows app.asar with no node_modules in it, so the very first thing Signal's main process does,
+    `require('@signalapp/sqlcipher')`, threw MODULE_NOT_FOUND at step 9. Without a `files` key electron-builder
+    adds `!**/node_modules/**` (fileMatcher.js:126-137) and instead copies dependency folders from a tree it
+    computes by shelling out `npm list -a --include prod --include optional --omit dev --json`
+    (npmNodeModulesCollector.js:11-15, appFileCopier.js:146). That collector walks npm's own resolved edges, and
+    four of Signal's ten dependencies are published as `workspace:*` — a monorepo protocol that means "whatever
+    the Signal workspace held". Outside that workspace npm cannot produce an edge for them, so nothing on that
+    side of the tree is collected, and the exclusion drops the rest. The escape hatch is documented in the same
+    lines the comment above links (issue #1741): a user pattern whose text contains `node_modules/` makes the
+    default exclusion splice *before* it, so the staged folder — which prepare() filled from the registry
+    tarballs, not from a workspace — is walked directly. appFileCopier.js:146-160 then still runs and merely
+    re-writes the same destinations, and asarUtil.js:64 keeps `copiedFiles` in a Set, so nothing duplicates.
     """
     release = CFG['versions']['windows']
     return {
@@ -267,6 +376,8 @@ def windows_builder_config(app, dist):
         'protocols':[{'name':'Haituo Signal verification','schemes':['sgnl','signalcaptcha']}],
         'directories':{'app':str(app),'output':'windows/out','buildResources':str(ROOT/'windows/installer')},
         'electronVersion':CFG['tools']['electron'],'electronDist':str(dist),'npmRebuild':False,
+        # See the docstring: the second entry is what keeps node_modules in the archive.
+        'files':['**/*','node_modules/**/*'],
         'asar':True,'asarUnpack':['**/*.node','**/*.dll','native/*.exe','native/*.ps1'],
         'win':{'target':[{'target':'nsis','arch':['x64']}],
                'icon':str(app/'build/icons/win/icon.ico'),'signAndEditExecutable':False},
@@ -357,6 +468,7 @@ def run_windows_tests(app, tools):
         inject_windows_test_hook(app)
         windows(app, tools)
         check_windows_package(marker_present=True)
+        check_windows_asar_contents(app)
         run([sys.executable,'scripts/test-project.py','--target','windows'])
     finally:
         for artifact in (ROOT/'windows/out').glob('*Setup.exe'):
@@ -409,6 +521,7 @@ def main():
     globals()[args.target](app,tools)
     if args.target=='windows':
         check_windows_package(marker_present=False)
+        check_windows_asar_contents(app)
     if args.test:
         if args.target=='windows':
             run_windows_tests(app, tools)
