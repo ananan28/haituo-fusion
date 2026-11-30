@@ -156,12 +156,35 @@ sender guard tests `exitCode != null` rather than `!== null`, and the parent pri
 
 Every Signal page — the shell and each embedded account — is the same `background.html`, so only the main process
 knows whose account a page is. `js/haituo-boot.js` therefore publishes, per injection: the profile, a per-document
-bridge token, the **measured** `contents.session.partition`, and the partition the pane was built for
+bridge token, the partition the page owns and **how that was proven**, and the partition the pane was built for
 (`view.webContents.__haituoPartition`, written in `launchProfile`). Two facts and not one, because a pane that
 came up on the default session is a storage-isolation bug, not a test nuisance, and the log has to say which
 half is missing. The block assigns unconditionally (`var h=window.Haituo||(window.Haituo={})`) and mirrors the
 values onto `<html>` data attributes: `window.Haituo&&…` was a silent no-op whenever the layer before it stopped
 early, and a data attribute is readable from any execution world and in a plain DOM dump.
+
+**Electron 44.1.0 has no `session.partition` property.** Measured against that version's own sources:
+`docs/api/session.md` declares only `session.fromPartition()`, `session.fromPath()` and `session.defaultSession`,
+and `shell/browser/api/electron_api_session.cc` registers no `partition` on the object. The first version of this
+publish read it, so run 46454913461 reported "that account is reading the shell's storage" for a pane that was in
+fact isolated — `electron_api_web_contents.cc:947-951` turns `webPreferences.partition` into
+`Session::FromPartition`, and that is what `launchProfile` passes. What this runtime does answer:
+
+| published | where it comes from | what it proves |
+| --- | --- | --- |
+| `Haituo.partition` + `partitionProof:"session-identity"` | `contents.session === session.fromPartition(built-for)` | Electron caches one Session per partition string (`electron_api_session.cc:1907` → `ElectronBrowserContext::From`), so object identity is the partition |
+| `Haituo.partition` + `partitionProof:"storage-path"` | `ses.storagePath` (readonly, `docs/api/session.md`) | the folder Electron made for that session |
+| `Haituo.storagePath` | `ses.storagePath` | where that account's cookies and local storage live, spelled by Electron rather than rebuilt by us |
+| `Haituo.expectedPartition` | `view.webContents.__haituoPartition` | what the pane was built for, kept separate so the two are never confused |
+
+The folder name is Electron's `MakePartitionName(partition)`, which drops the `persist:` prefix
+(`electron_api_session.cc:1744`) and sanitises what a filesystem cannot hold — a colon on Windows. So a probe for
+`<user-data-dir>/Partitions/persist:haituo-signal-<id>` reports `exists:false` for a session that exists, and a
+test that writes a fixture there must use the measured `storagePath`; `scripts/inprocess-native-check.cjs` lists
+`<user-data-dir>/Partitions` and reports the entries instead of guessing a spelling, and both
+`scripts/startup-settings-sync.test.cjs` (R3, plus the shared-session case that must still be named) and
+`scripts/injection-layer.test.cjs` fake a cached-per-partition session with a `storagePath`, because a stub that
+returned a fresh object per call would make every pane look like it shared the shell.
 
 A running account is not restarted because its pipe is slow: `launchProfile` treats a child as alive on
 `exitCode === null && !killed`, and Node raises `child.connected` only once the IPC channel opens — seconds after
@@ -169,6 +192,30 @@ spawning an Electron app. Demanding both made run 46408720227 kill the backend t
 and stack a fresh empty pane over the loaded one. A child whose channel is still opening gets its snapshot from the
 announce handler, and the shell says so: `its IPC channel is still opening, so it receives its settings snapshot
 when it announces its backend`.
+
+## The page-side door a CI harness must use
+
+Every packaged regression talks to the app through CDP, and the splice era's expressions are dead letters here:
+`window.SignalContext.caishengLaunchSignalProfile/caishengStopSignalProfile/caishengIsChildProfile/
+caishengGetTranslationConfig/caishengSetTranslationConfig/caishengTranslate` were our additions *inside*
+`bundles/main.js`, and none of them survive on the 8.36.0 core (measured over `src/app/js` and the shipped
+`bundles/preload/main.js`: 0 occurrences). A harness asking for them fails before it launches anything — which is
+why steps 11–14 of `.github/workflows/resident165.yml` had never executed. The replacement is the documented door:
+
+```js
+window.Haituo.call('launch-signal-profile', { id })          // js/haituo-child-routes.js:1549
+window.Haituo.call('stop-signal-profile', { id })
+window.Haituo.call('caisheng.get-translation-config', null)  // short form also resolves: bridge.resolve('get-translation-config')
+window.Haituo.call('caisheng.translate', { text, targetLanguage, purpose })
+```
+
+`scripts/native-attachments-check.cjs` publishes those three translation calls under their old names
+(`window.__haituoApi`) inside `start()`, so its assertions still read as behaviour rather than as a property
+name — and each of them crosses to the main process; nothing is stubbed. DOM anchors are a different case:
+`.CaishengPlatformShell`, `.CaishengPlatformShell__settingsButton`,
+`button[data-caisheng-tab-workspace="<id>"]` and the `caisheng.workspaces.v3` / `caisheng.lastWorkspace` keys are
+`js/haituo-workbench.js` (lines 66-67, 424, 908, 1263) and stay valid. If a page-side check cannot find the door,
+it says `TEST_BLOCKED:` with what it looked for, which is a real failure and not a skipped one.
 
 ## Non-negotiables
 

@@ -68,6 +68,24 @@ function makeElectron(){
   const registered=[];
   const channels=new Set();
   const contents=stub({id:1});
+  /* Electron keeps one Session per partition string (electron_api_session.cc:1907 FromPartition goes through
+   * ElectronBrowserContext::From, which returns the context it already made), and on 44.1.0 that object answers
+   * `storagePath` — there is no `session.partition` property in docs/api/session.md and none registered in the C++
+   * (which is why packaged run 46454913461 read an empty string from a pane that was isolated). js/haituo-boot.js
+   * proves a pane's storage against that cache, so the fake has to be a cache too, or every embedded page would
+   * look like it shares the shell.
+   */
+  const sessions=new Map();
+  const sessionFor=partition=>{
+    const key=String(partition||'');
+    if(!sessions.has(key))sessions.set(key,stub({
+      partition:key,
+      storagePath:key?path.join(os.tmpdir(),'haituo-boot-fake','Partitions',key.replace(/^persist:/u,'')):path.join(os.tmpdir(),'haituo-boot-fake'),
+      setPermissionRequestHandler:noop,setPermissionCheckHandler:noop,clearCache:()=>Promise.resolve(),
+      cookies:stub({get:()=>Promise.resolve([])})
+    }));
+    return sessions.get(key);
+  };
   class NativeWindow{
     constructor(options){this.options=options;this.id=1;this.webContents=contents;this.isDestroyed=()=>false;this.isVisible=()=>true;}
     static getAllWindows(){return[];}
@@ -79,7 +97,7 @@ function makeElectron(){
     ipcMain:stub({handle:channel=>{channels.add(channel);return true;},on:channel=>{channels.add(channel);return true;}}),
     webContents:stub({getAllWebContents:()=>[contents],fromId:()=>contents}),
     net:stub({Response:function Response(body,init){this.body=body;this.init=init;}}),
-    session:stub({fromPartition:()=>stub({setPermissionRequestHandler:noop,setPermissionCheckHandler:noop,clearCache:()=>Promise.resolve(),cookies:stub({get:()=>Promise.resolve([])})}),defaultSession:stub({})}),
+    session:stub({fromPartition:sessionFor,defaultSession:sessionFor('')}),
     screen:stub({getAllDisplays:()=>[{id:1,bounds:{x:0,y:0,width:1920,height:1080}}],getPrimaryDisplay:()=>({id:1,bounds:{x:0,y:0,width:1920,height:1080},workAreaSize:{width:1920,height:1080},scaleFactor:1}),getCursorScreenPoint:()=>({x:10,y:10})}),
     Menu:stub({buildFromTemplate:()=>({popup:noop,close:noop}),setApplicationMenu:noop,popup:noop}),
     MenuItem:function MenuItem(options){Object.assign(this,options||{});},
@@ -99,7 +117,7 @@ function makeElectron(){
   // property is why boot's redefinition passed here and killed the packaged app (run 46371314173), so the
   // descriptor has to be the one the real module has.
   Object.defineProperty(electron,'BrowserWindow',{enumerable:true,configurable:false,get:()=>NativeWindow});
-  return {electron,channels,registered,contents,NativeWindow};
+  return {electron,channels,registered,contents,NativeWindow,sessionFor};
 }
 
 function makeCtx(electron,channels){
@@ -251,15 +269,16 @@ test('a page labelled as an embedded account is injected as that account, not as
  * <html> data attributes (readable from any world and in a DOM dump), and says so in the log when they disagree.
  */
 test('an embedded page is told its own storage partition even when it has no Haituo object yet',()=>{
-  const {electron,contents}=makeElectron();
+  const {electron,contents,sessionFor}=makeElectron();
   const injected=[];const handlers=[];const notes=[];
   contents.on=(event,fn)=>{handlers.push([event,fn]);return contents;};
   contents.once=(event,fn)=>{handlers.push([event,fn]);return contents;};
   contents.executeJavaScript=src=>{injected.push(String(src));return Promise.resolve();};
   contents.getURL=()=>'file:///resources/app/background.html';
   contents.__haituoInjected=false;
-  // The measured session of a pane created with webPreferences.partition, not the literal it was asked for.
-  contents.session={partition:'persist:haituo-signal-signal-7'};
+  // The session Electron really hands a pane built with webPreferences.partition: the one object cached under that
+  // partition string, with the storage folder it owns. Not `{partition:'…'}` — that property does not exist on 44.
+  contents.session=sessionFor('persist:haituo-signal-signal-7');
   contents.__haituoPartition='persist:haituo-signal-signal-7';
   const previousFlag=process.env.HAITUO_BOOT_LOG;
   process.env.HAITUO_BOOT_LOG='1';
@@ -282,8 +301,10 @@ test('an embedded page is told its own storage partition even when it has no Hai
     const start=payload.indexOf(';(function(){var h=window.Haituo||(window.Haituo={});');
     assert.ok(start>=0,'the payload has no unconditional identity block: '+payload.slice(-200));
     const fragment=payload.slice(start,payload.indexOf('})();',start)+5);
-    assert.match(fragment,/h\.partition="persist:haituo-signal-signal-7"/u,'the measured session partition never reached the page');
-    assert.match(fragment,/h\.expectedPartition="persist:haituo-signal-signal-7"/u,'and neither did the partition the pane was built for');
+    assert.match(fragment,/h\.partition="persist:haituo-signal-signal-7"/u,'the partition this page owns never reached it');
+    assert.match(fragment,/h\.partitionProof="session-identity"/u,'and neither did the fact that proves it, which is the session object being the one this partition owns');
+    assert.match(fragment,/h\.expectedPartition="persist:haituo-signal-signal-7"/u,'together with the partition the pane was built for');
+    assert.match(fragment,/h\.storagePath="[^"]*Partitions/u,'and the storage folder it says it owns');
     // Run it the way the page does, against a window that has no Haituo object: the old `window.Haituo&&…` shape
     // silently did nothing in exactly this case, which is the bug, not a hypothetical.
     const win={};
@@ -293,18 +314,23 @@ test('an embedded page is told its own storage partition even when it has no Hai
     assert.equal(win.Haituo.partition,'persist:haituo-signal-signal-7');
     assert.equal(typeof win.Haituo.token,'string','the page must carry a per-window token for the origin-guarded routes');
     assert.equal(doc.documentElement.dataset.haituoSessionPartition,'persist:haituo-signal-signal-7','the same measured partition is readable as a DOM attribute');
+    assert.equal(doc.documentElement.dataset.haituoPartitionProof,'session-identity','and so is how it was proven, for a plain DOM dump');
     assert.deepEqual(notes.filter(line=>/shares the shell's storage/u.test(line)),[],'a pane that really owns its partition must not warn about the shell one');
-    // The other half: a session that answers nothing is a storage-isolation bug, and the log has to name it.
+    // The other half, and it is a product bug rather than a test nuisance: a pane built for its own account that
+    // ends up on the shell's session reads one cookie jar with every other account.
     sink=[];
     const quiet= sink;
-    contents.session={};
+    contents.session=sessionFor('');
     contents.__haituoInjected=false;
     fire('did-finish-load');
     const said=quiet.filter(line=>/shares the shell's storage/u.test(line));
-    assert.equal(said.length,1,'a pane built for persist:haituo-signal-signal-7 whose session reports none must be named in the log, saw: '+JSON.stringify(quiet).slice(0,300));
+    assert.equal(said.length,1,'a pane built for persist:haituo-signal-signal-7 that sits on the shell session must be named in the log, saw: '+JSON.stringify(quiet).slice(0,300));
+    assert.match(said[0],/not on the partition it was built for \(persist:haituo-signal-signal-7\)/u,'and the line has to say which partition was asked for: '+said[0]);
+    assert.match(said[0],/its session .*haituo-boot-fake.*so this embedded account/u,'plus the storage it found instead: '+said[0]);
     const withIdentity=injected.filter(src=>src.includes('var h=window.Haituo||(window.Haituo={});'));
     assert.equal(withIdentity.length,2,'one identity block per injection, saw '+injected.length+' payloads');
-    assert.match(withIdentity[1],/h\.partition=""/u,'the page still publishes the empty measured partition rather than pretending it owns one');
+    assert.match(withIdentity[1],/h\.partition=""/u,'the page still publishes an empty measured partition rather than pretending it owns one');
+    assert.match(withIdentity[1],/h\.partitionProof="none"/u,'and says the proof failed, so a reader cannot mistake the absence for a missing feature');
     assert.match(withIdentity[1],/h\.expectedPartition="persist:haituo-signal-signal-7"/u,'while still saying what it was built for, so the two facts are never confused');
   }finally{
     console.log=realLog;

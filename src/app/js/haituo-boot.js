@@ -280,25 +280,51 @@ function inject(contents, options) {
         contents.__haituoCleanup = true;
         contents.once("destroyed", () => bridge.forgetToken(contents.id));
       }
-      /* Which storage partition this page really is. The embedded child accounts are separated by
-       * `persist:haituo-signal-<id>` (js/haituo-child-routes.js launchProfile), and a page-side test needs to tell
-       * the main profile's window from a child view's without reading another account's files — SignalContext.config
-       * carries no userDataPath on this core, so the partition the main process measures is what we publish.
-       * Run 46408720227 answered `partition:null` for every embedded page it found, and the failure could not say
-       * which of two very different things had happened: the publish was lost, or the view really sits on the
-       * default session and is sharing the shell's cookies. So publish the measured session, the partition the view
-       * was built for, and the same three facts as data attributes on <html> — an attribute is readable from every
-       * execution world and in a plain DOM dump, so the next report names the page instead of guessing.
+      /* Which storage this page really owns, measured with the API this Electron actually has.
+       * The embedded accounts are separated by `persist:haituo-signal-<id>` (js/haituo-child-routes.js
+       * launchProfile), so a page-side test must be able to tell the shell's window from a child pane without
+       * reading another account's files. `session.partition` does not exist on electron 44.1.0 — measured over the
+       * sources of that version: docs/api/session.md declares only `session.fromPartition()`/`defaultSession`, and
+       * electron_api_session.cc registers no `partition` property — so run 46454913461 answered an empty string for
+       * every pane even though electron_api_web_contents.cc:950 turns `webPreferences.partition` into
+       * `Session::FromPartition` and the view was genuinely isolated. The old read therefore reported a
+       * storage-isolation bug that was not there. What this core does answer is `ses.storagePath` and object
+       * identity against `session.fromPartition()` (cached per partition string), and either one names the storage
+       * the page owns. Publish the measurement, how it was proven, and the partition it was built for, as both a
+       * property and a data attribute: an attribute is readable from every execution world and in a plain DOM dump.
        */
-      let partition = "";
-      try {
-        partition = String(contents.session?.partition || "");
-      } catch {
-        partition = "";
-      }
       const expectedPartition = String(contents.__haituoPartition || "");
+      let partition = "";
+      let partitionProof = "none";
+      let storagePath = "";
+      try {
+        storagePath = String(contents.session?.storagePath || "");
+      } catch {
+        storagePath = "";
+      }
+      if (expectedPartition) {
+        let sameSession = false;
+        try {
+          sameSession = contents.session === electron.session.fromPartition(expectedPartition);
+        } catch {
+          sameSession = false;
+        }
+        if (sameSession) {
+          partition = expectedPartition;
+          partitionProof = "session-identity";
+        } else {
+          /* On disk Electron names the folder MakePartitionName(partition): the `persist:` prefix goes and so does
+           * anything the filesystem cannot hold (a colon on Windows). Match its tail instead of rebuilding a
+           * spelling this process does not own. */
+          const dir = storagePath.split(/[\\/]/u).pop() || "";
+          if (dir && expectedPartition.endsWith(dir)) {
+            partition = expectedPartition;
+            partitionProof = "storage-path";
+          }
+        }
+      }
       if (expectedPartition && !partition) {
-        note(`page ${contents.id} was built for partition ${expectedPartition} but its own session reports none, so that embedded account shares the shell's storage`);
+        note(`page ${contents.id} is not on the partition it was built for (${expectedPartition}): its session reports storage ${storagePath || "(none)"}, so this embedded account shares the shell's storage`);
       }
       // Assign, do not guard: `window.Haituo&&…` was a silent no-op whenever the renderer layer before it stopped
       // early, which is exactly the class of bug this whole file exists to make visible.
@@ -307,10 +333,13 @@ function inject(contents, options) {
         + ",h.contentsId=" + JSON.stringify(contents.id)
         + ",h.partition=" + JSON.stringify(partition)
         + ",h.expectedPartition=" + JSON.stringify(expectedPartition)
+        + ",h.partitionProof=" + JSON.stringify(partitionProof)
+        + ",h.storagePath=" + JSON.stringify(storagePath)
         + ";"
         + "var d=document.documentElement&&document.documentElement.dataset;"
         + "if(d){d.haituoProfile=h.profile||\"\";d.haituoSessionPartition=h.partition;"
-        + "d.haituoExpectedPartition=h.expectedPartition;d.haituoContentsId=String(h.contentsId);}"
+        + "d.haituoExpectedPartition=h.expectedPartition;d.haituoPartitionProof=h.partitionProof;"
+        + "d.haituoStoragePath=h.storagePath;d.haituoContentsId=String(h.contentsId);}"
         + "})();";
     } catch (error) {
       note("bridge identity unavailable: " + error.message);

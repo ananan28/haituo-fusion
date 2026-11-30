@@ -206,8 +206,14 @@ function collectStartupLogs(){
   * --user-data-dir. Run 46408720227 proved the first (exists:true) while every page answered partition:null, so
   * the second one is measured directly here instead of inferred from a page.
   */
- const partitionRoot=path.join(profile,'Partitions','persist:haituo-signal-signal-ci-inprocess');
+ /* Electron names the folder itself — MakePartitionName(partition) drops the `persist:` prefix and sanitises what a
+  * filesystem cannot hold (a colon on Windows) — so the directory is listed instead of a spelling being assumed:
+  * probing `Partitions/persist:haituo-signal-…` reported exists:false for a session that did exist.
+  */
+ const partitionsDir=path.join(profile,'Partitions');let partitionEntries=[];try{partitionEntries=fs.readdirSync(partitionsDir)}catch{partitionEntries=[]}
+ const partitionRoot=path.join(partitionsDir,'haituo-signal-signal-ci-inprocess');
  report.childDatabases=childRoots.map(root=>({root,exists:fs.existsSync(path.join(root,'sql/db.sqlite'))})).concat([{root:partitionRoot,exists:fs.existsSync(partitionRoot),role:"embedded pane session (shell process)"}]);
+ report.partitions={dir:partitionsDir,entries:partitionEntries,isolated:partitionEntries.filter(name=>name.includes('haituo-signal'))};
  const roots=[...childRoots.map(root=>path.join(root,'logs')),path.join(profile,'logs'),path.join(os.homedir(),'Library/Application Support/Haituo/logs'),path.join(process.env.APPDATA||os.tmpdir(),'Haituo/logs')];
  report.startupLogs=[];
  for(const root of roots)if(fs.existsSync(root))for(const name of fs.readdirSync(root))if(/\.(?:log|json)$/.test(name))try{const body=fs.readFileSync(path.join(root,name),'utf8').replace(/Bearer\s+[A-Za-z0-9_.-]+/g,'Bearer [redacted]');fs.writeFileSync(path.join(out,'startup-'+report.startupLogs.length+'.log'),body);report.startupLogs.push({name,tail:body.split('\n').slice(-45).join('\n')})}catch{}
@@ -274,21 +280,23 @@ async function check(id,work){try{const result=await work();report.checks.push({
   const childPages=[];
   await check('CHILD-VIEW-BOOTSTRAP-AND-SQL',async()=>{
    const deadline=Date.now()+45000;
-   // Ask the page four things at once, because "Embedded pages seen: []" and "partition:null" were both dead ends:
-   // which account this page is (Haituo.profile), which session it really got (Haituo.partition, measured by the
-   // main process from its own webContents), which session it was built for (expectedPartition), and whether the
-   // injection finished (token). The <html> data attributes carry the same values for a world whose window.Haituo
-   // is not reachable, and are the same measured strings, not a looser test.
-   const probe=`(()=>{const d=(document.documentElement&&document.documentElement.dataset)||{},h=window.Haituo,p=h?.partition||d.haituoSessionPartition||'';return{child:String(p).includes('signal-ci-inprocess'),partition:p||null,askedFor:h?.expectedPartition||d.haituoExpectedPartition||null,profile:h?.profile||d.haituoProfile||null,hasToken:!!h?.token,contentsId:h?.contentsId??null,haituo:typeof h,loading:!!document.querySelector('.app-loading-screen'),body:document.body?document.body.innerText.slice(-300):''}})()`;
+   // Ask the page everything at once, because "Embedded pages seen: []" and "partition:null" were both dead ends:
+   // which account this page is (Haituo.profile, from contents.__haituoChildProfile), which session it really got
+   // and how that was proven (Haituo.partition/partitionProof — the main process compares the Session object and
+   // reads ses.storagePath, because electron 44.1.0 has no `session.partition` property), which session it was
+   // built for (expectedPartition), the folder that session owns (storagePath), and whether the injection finished
+   // (token). The <html> data attributes carry the same measured strings for a world whose window.Haituo is not
+   // reachable; they are the same facts, not a looser test.
+   const probe=`(()=>{const d=(document.documentElement&&document.documentElement.dataset)||{},h=window.Haituo,p=h?.partition||d.haituoSessionPartition||'';return{child:(h?.profile||d.haituoProfile)==='signal-ci-inprocess',profile:h?.profile||d.haituoProfile||null,partition:p||null,proof:h?.partitionProof||d.haituoPartitionProof||null,storage:h?.storagePath||d.haituoStoragePath||null,askedFor:h?.expectedPartition||d.haituoExpectedPartition||null,hasToken:!!h?.token,contentsId:h?.contentsId??null,haituo:typeof h,loading:!!document.querySelector('.app-loading-screen'),body:document.body?document.body.innerText.slice(-300):''}})()`;
    while(Date.now()<deadline){
     const targets=await(await fetch('http://127.0.0.1:19342/json/list')).json();
     for(const target of targets.filter(x=>x.type==='page'&&x.url.includes('background.html'))){
       if(target.webSocketDebuggerUrl===client.ws.url)continue;
       const other=await attach(target);await other.call('Runtime.enable');
-      let identity;for(const contextId of other.contexts){try{const response=await other.call('Runtime.evaluate',{expression:probe,contextId,returnByValue:true});identity=response.result?.value;if(identity?.child){childClient=other;if(identity.loading)break;if(!identity.partition?.includes('signal-ci-inprocess'))throw Error('Wrong child partition: '+JSON.stringify(identity));return identity;}}catch(error){if(error.message.startsWith('Wrong child'))throw error;}}
+      let identity;for(const contextId of other.contexts){try{const response=await other.call('Runtime.evaluate',{expression:probe,contextId,returnByValue:true});identity=response.result?.value;if(identity?.child){childClient=other;if(identity.loading)break;if(!identity.partition?.includes('signal-ci-inprocess')||!['session-identity','storage-path'].includes(identity.proof))throw Error('Child pane never proved it owns an isolated partition: '+JSON.stringify(identity));return identity;}}catch(error){if(error.message.startsWith('Child pane never proved'))throw error;}}
       // What the other pages looked like, so a timeout says which half failed: no view at all, a view with no
       // injected layer, a view on the shell's own session, or a view that is still loading.
-      childPages.push({url:String(target.url||'').slice(0,120),type:target.type,profile:identity?.profile||null,partition:identity?.partition||null,askedFor:identity?.askedFor||null,hasToken:!!identity?.hasToken,haituo:identity?.haituo||null,loading:!!identity?.loading,tail:head(identity?.body||'',120)});
+      childPages.push({url:String(target.url||'').slice(0,120),type:target.type,profile:identity?.profile||null,partition:identity?.partition||null,proof:identity?.proof||null,storage:identity?.storage||null,askedFor:identity?.askedFor||null,hasToken:!!identity?.hasToken,haituo:identity?.haituo||null,loading:!!identity?.loading,tail:head(identity?.body||'',120)});
       if(other!==childClient)other.ws.close();
     }
     await pause(500);
@@ -350,16 +358,19 @@ async function check(id,work){try{const result=await work();report.checks.push({
    });
    await check('CHILD-PARTITION-MEDIA-AND-SYMBOL-FONT',async()=>{
     /* The isolated storage root of an embedded account is its session partition: the view is created with
-     * `partition: 'persist:haituo-signal-<id>'` (haituo-child-routes.js:809) and Electron keeps that session's
-     * files under <user-data-dir>/Partitions/<partition>. The splice-era page had
-     * SignalContext.config.userDataPath; on this core the renderer bundle carries no such key at all (measured:
-     * 0 occurrences of userDataPath), so the partition published by haituo-boot.js's identity block is what
-     * proves which storage the page really owns — and the directory has to exist before a fixture is written.
+     * `partition: 'persist:haituo-signal-<id>'` (js/haituo-child-routes.js launchProfile) and Electron keeps that
+     * session's files under <user-data-dir>/Partitions/<name>, where <name> is MakePartitionName(partition): the
+     * `persist:` prefix is dropped (electron_api_session.cc:1744) and what the filesystem cannot hold is sanitised.
+     * The splice-era page had SignalContext.config.userDataPath; on this core the renderer bundle carries no such
+     * key at all (measured: 0 occurrences of userDataPath), so the page publishes what its own Session says —
+     * partition, the proof behind it, and storagePath — and the directory has to exist before a fixture is written.
      */
-    let partition=null;
-    for(const contextId of childClient.contexts){try{const r=await childClient.call('Runtime.evaluate',{expression:`window.Haituo?.partition||null`,contextId,returnByValue:true});if(typeof r.result?.value==='string'){partition=r.result.value;break}}catch{}}
-    if(!partition?.startsWith('persist:haituo-signal-'))throw Error('Child page published no isolated partition, got '+JSON.stringify(partition));
-    const root=path.join(profile,'Partitions',partition.replace(/^persist:/u,''));
+    let identity=null;
+    for(const contextId of childClient.contexts){try{const r=await childClient.call('Runtime.evaluate',{expression:`(()=>{const h=window.Haituo;return{partition:h?.partition||null,proof:h?.partitionProof||null,storage:h?.storagePath||null}})()`,contextId,returnByValue:true});if(r.result?.value?.partition){identity=r.result.value;break}}catch{}}
+    if(!identity?.partition?.startsWith('persist:haituo-signal-'))throw Error('Child page published no isolated partition, got '+JSON.stringify(identity));
+    if(!['session-identity','storage-path'].includes(identity.proof))throw Error('The child partition was never proven, got '+JSON.stringify(identity));
+    const partition=identity.partition;
+    const root=identity.storage||path.join(profile,'Partitions',partition.replace(/^persist:/u,''));
     if(!fs.existsSync(root))throw Error('Refuse media fixture: the partition directory is absent at '+root);
     if(!root.includes('signal-ci-inprocess'))throw Error('Refuse media fixture outside isolated profile: '+root);
     const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC','base64');
@@ -391,7 +402,8 @@ async function check(id,work){try{const result=await work();report.checks.push({
    while(Date.now()<deadline){
     const targets=await(await fetch('http://127.0.0.1:19342/json/list')).json();
     for(const target of targets.filter(x=>x.type==='page'&&x.url.includes('background.html')&&!before.includes(x.webSocketDebuggerUrl))){
-      const other=await attach(target);try{await other.call('Runtime.enable');for(const contextId of other.contexts){const response=await other.call('Runtime.evaluate',{expression:`(()=>{const d=(document.documentElement&&document.documentElement.dataset)||{},h=window.Haituo,p=h?.partition||d.haituoSessionPartition||'';return{child:String(p).includes('signal-ci-inprocess'),partition:p||null,askedFor:h?.expectedPartition||d.haituoExpectedPartition||null,profile:h?.profile||null,hasToken:!!h?.token,haituo:typeof h,loading:!!document.querySelector('.app-loading-screen')}})()`,contextId,returnByValue:true});const identity=response.result?.value;if(identity?.child&&!identity.loading&&identity.partition?.includes('signal-ci-inprocess'))return{restarted:true,partition:identity.partition};seen.push({url:String(target.url||'').slice(0,90),...identity});}}finally{other.ws.close();}
+      const refreshProbe=`(()=>{const d=(document.documentElement&&document.documentElement.dataset)||{},h=window.Haituo;return{child:(h?.profile||d.haituoProfile)==='signal-ci-inprocess',profile:h?.profile||d.haituoProfile||null,partition:h?.partition||d.haituoSessionPartition||null,proof:h?.partitionProof||d.haituoPartitionProof||null,storage:h?.storagePath||d.haituoStoragePath||null,askedFor:h?.expectedPartition||d.haituoExpectedPartition||null,hasToken:!!h?.token,haituo:typeof h,loading:!!document.querySelector('.app-loading-screen')}})()`;
+      const other=await attach(target);try{await other.call('Runtime.enable');for(const contextId of other.contexts){const response=await other.call('Runtime.evaluate',{expression:refreshProbe,contextId,returnByValue:true});const identity=response.result?.value;if(identity?.child&&!identity.loading&&['session-identity','storage-path'].includes(identity.proof)&&identity.partition?.includes('signal-ci-inprocess'))return{restarted:true,partition:identity.partition,proof:identity.proof,storage:identity.storage};seen.push({url:String(target.url||'').slice(0,90),...identity});}}finally{other.ws.close();}
     }
     await pause(250);
    }
@@ -406,4 +418,4 @@ async function check(id,work){try{const result=await work();report.checks.push({
  }
 }catch(error){report.fatal=String(error.stack||error)}finally{
  if(previousTranslationSettings&&client)try{const current=await bridgeCall('caisheng.get-translation-config');const restore={...previousTranslationSettings,__v:current.__v};await bridgeCall('caisheng.set-translation-config',restore)}catch(error){report.fatal=String(error.stack||error)}
- collectStartupLogs();await stop();report.ok=!report.fatal&&report.checks.every(x=>x.ok);const pageErrors=(report.errors||[]).map(entry=>scrub(describeError(entry)));const counts=new Map();for(const line of pageErrors)counts.set(line,(counts.get(line)||0)+1);report.pageErrorSummary=[...counts].map(([line,count])=>count+'× '+line).sort((a,b)=>b.localeCompare(a)).slice(0,12);fs.writeFileSync(path.join(out,'inprocess-native.json'),JSON.stringify(report,null,2));console.log('INPROCESS_NATIVE_SUMMARY',JSON.stringify({ok:report.ok,checks:report.checks,fatal:report.fatal,bootNotes:report.bootNotes,pageErrors:pageErrors.length,pageErrorSummary:report.pageErrorSummary,childDatabases:report.childDatabases}));process.exitCode=report.ok?0:1}})();
+ collectStartupLogs();await stop();report.ok=!report.fatal&&report.checks.every(x=>x.ok);const pageErrors=(report.errors||[]).map(entry=>scrub(describeError(entry)));const counts=new Map();for(const line of pageErrors)counts.set(line,(counts.get(line)||0)+1);report.pageErrorSummary=[...counts].map(([line,count])=>count+'× '+line).sort((a,b)=>b.localeCompare(a)).slice(0,12);fs.writeFileSync(path.join(out,'inprocess-native.json'),JSON.stringify(report,null,2));console.log('INPROCESS_NATIVE_SUMMARY',JSON.stringify({ok:report.ok,checks:report.checks,fatal:report.fatal,bootNotes:report.bootNotes,pageErrors:pageErrors.length,pageErrorSummary:report.pageErrorSummary,childDatabases:report.childDatabases,partitions:report.partitions}));process.exitCode=report.ok?0:1}})();

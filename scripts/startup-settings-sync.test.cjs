@@ -124,7 +124,7 @@ test('P0-02: post-ready keychain denial keeps the file untouched and unwritable'
 // surface launchProfile uses — so the REAL registration and the REAL stale-stamp rejection execute.
 const { EventEmitter } = require('node:events');
 
-function makeSetHandlerHarness({ initialVersion = 0, inprocess = false } = {}) {
+function makeSetHandlerHarness({ initialVersion = 0, inprocess = false, sharedViewSession = false } = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'haituo-r3-'));
   const log = recorder();
   const sent = [];
@@ -181,7 +181,40 @@ function makeSetHandlerHarness({ initialVersion = 0, inprocess = false } = {}) {
   const viewsCreated = [];
   // The instances too, not only their options: R3 checks a property the port sets on the view itself.
   const createdViews = [];
-  const WebContentsView = function View(options) { viewsCreated.push(options); createdViews.push(this); this.options = options; this.webContents = contentsEvent('view'); this.setBounds = () => {}; this.setVisible = () => {}; };
+  /* One Session per partition string, because that is what Electron does: electron_api_session.cc:1907
+   * FromPartition → ElectronBrowserContext::From returns the context it already made for that name. And the object
+   * exposes `storagePath`, not `partition` — docs/api/session.md of 44.1.0 declares no `partition` property and
+   * electron_api_session.cc registers none, which is why run 46454913461 read an empty string from a pane that was
+   * in fact isolated. A stub answering a fresh object per call would make every pane look like it shared the
+   * shell's storage, so the fake is shaped like the API it stands in for.
+   */
+  const sessions = new Map();
+  const sessionFor = partition => {
+    const key = String(partition || '');
+    if (!sessions.has(key)) sessions.set(key, {
+      partition: key,
+      storagePath: key ? path.join(tmp, 'Partitions', key.replace(/^persist:/u, '')) : tmp,
+      preconnect: () => {},
+      setUserAgent: () => {},
+      setPermissionCheckHandler: () => {},
+      setPermissionRequestHandler: () => {},
+      webRequest: { onBeforeSendHeaders: () => {}, onCompleted: () => {}, onErrorOccurred: () => {} },
+      clearCache: async () => {},
+      closeAllConnections: async () => {},
+      protocol: { registerStringProtocol: () => Promise.resolve() },
+    });
+    return sessions.get(key);
+  };
+  // sharedViewSession is the failure the log has to name: a pane built for its own account that ends up on the
+  // shell's session, i.e. reading the main profile's cookies and local storage.
+  const viewSession = sharedViewSession ? sessionFor('') : null;
+  const WebContentsView = function View(options) {
+    viewsCreated.push(options); createdViews.push(this); this.options = options;
+    this.webContents = contentsEvent('view');
+    // electron_api_web_contents.cc:947-951 turns webPreferences.partition into that contents' session.
+    this.webContents.session = viewSession ?? sessionFor(options?.webPreferences?.partition);
+    this.setBounds = () => {}; this.setVisible = () => {};
+  };
   const ipcHandlers = new Map();
   const electron = {
     app: Object.assign(new EventEmitter(), { isReady: () => true, getPath: () => tmp, quit: () => {}, exit: () => {}, whenReady: () => Promise.resolve(), setBadgeCount: () => {} }),
@@ -193,7 +226,7 @@ function makeSetHandlerHarness({ initialVersion = 0, inprocess = false } = {}) {
     webContents: { getAllWebContents: () => [], fromId: () => null },
     BrowserWindow: Object.assign(function BrowserWindow() { return makeWindow('background.html'); }, { fromWebContents: () => null, getAllWindows: () => [] }),
     WebContentsView,
-    session: { defaultSession: { setProxy: async () => {}, closeAllConnections: async () => {} }, fromPartition: () => ({ preconnect: () => {}, setUserAgent: () => {}, setPermissionCheckHandler: () => {}, setPermissionRequestHandler: () => {}, webRequest: { onBeforeSendHeaders: () => {}, onCompleted: () => {}, onErrorOccurred: () => {} }, clearCache: async () => {}, closeAllConnections: async () => {}, protocol: { registerStringProtocol: () => Promise.resolve() } }) },
+    session: { defaultSession: { setProxy: async () => {}, closeAllConnections: async () => {} }, fromPartition: partition => sessionFor(partition) },
     protocol: { registerFileProtocol: () => {}, handle: () => {} },
     dialog: { showMessageBox: () => Promise.resolve({ response: 0 }) },
     shell: { openExternal: () => Promise.resolve() },
@@ -234,7 +267,7 @@ function makeSetHandlerHarness({ initialVersion = 0, inprocess = false } = {}) {
   // The live stamp guard is installMain's own counter, seeded from this instance above; a rejected frame leaves it
   // untouched and only a frame accepted through the real relay advances it. settings.apply() also proves the file
   // was writable for this session, which is what makes an unstamped legacy patch admissible at all.
-  return { settings, sent, fakeChild, cleanup: restore, log, state: installed.state, channels: installed.channels, electron, ipcHandlers, publishedVersion, spawns, viewsCreated, createdViews, tmp };
+  return { settings, sent, fakeChild, cleanup: restore, log, state: installed.state, channels: installed.channels, electron, ipcHandlers, publishedVersion, spawns, viewsCreated, createdViews, sessionFor, tmp };
 }
 
 async function askChildToSave(harness, config) {
@@ -692,6 +725,36 @@ test('R3: an embedded account view is created with the owned preload that opens 
     // session is named in the log instead of showing up as a page whose partition is null.
     assert.equal(harness.createdViews[0].webContents.__haituoPartition, 'persist:haituo-signal-signal-1',
       'the pane must carry the partition it was built for');
+    /* Which of those two facts the log may claim is decided by the session object, not by the string we passed in:
+     * the port has to prove the pane really sits on persist:haituo-signal-signal-1 and print how it proved it. Run
+     * 46454913461 said "its session reports none" about a pane that was isolated, because it read a property
+     * electron 44.1.0 does not have — the accusation was wrong, and a wrong accusation in a log is how a real
+     * isolation bug gets ignored later. */
+    const created = harness.log.entries.filter(([, message]) => message.includes('inprocess view created (signal-1)'));
+    assert.equal(created.length, 1, 'the launch that builds an embedded pane says so once, saw: ' + JSON.stringify(created).slice(0, 400));
+    assert.match(created[0][1], /partition=persist:haituo-signal-signal-1 proved by session-identity/u,
+      'it names the partition it measured and the proof behind it: ' + created[0][1]);
+    assert.match(created[0][1], /storage=.*Partitions/u, 'and the folder that session actually owns: ' + created[0][1]);
+    assert.ok(!harness.log.entries.some(([, message]) => /reading the shell's storage/u.test(message)),
+      'a pane on its own session must not be accused of sharing the shell');
+  } finally { harness.cleanup(); }
+});
+
+/* The other half of the same sentence: a pane that really does land on the shell's session is a storage-isolation
+ * bug — one login would silently be every login — and it has to be named in the log at the moment it happens
+ * instead of showing up 65 seconds later as a page-side timeout. sharedViewSession builds exactly that shape.
+ */
+test('R3: an embedded pane on the shell session is named as sharing its storage', async () => {
+  const harness = makeSetHandlerHarness({ inprocess: true, sharedViewSession: true });
+  try {
+    await harness.ipcHandlers.get('caisheng:launch-signal-profile')({}, 'signal-2');
+    const said = harness.log.entries.filter(([, message]) => /reading the shell's storage/u.test(message));
+    assert.equal(said.length, 1, 'the mismatch is reported once, saw: ' + JSON.stringify(said).slice(0, 400));
+    assert.match(said[0][1], /persist:haituo-signal-signal-2/u, 'and says which partition was asked for: ' + said[0][1]);
+    assert.match(said[0][1], /its session owns .*haituo-r3/u, 'plus the storage it found instead: ' + said[0][1]);
+    const created = harness.log.entries.filter(([, message]) => message.includes('inprocess view created (signal-2)'));
+    assert.equal(created.length, 1, 'the creation line still prints');
+    assert.match(created[0][1], /partition=\(none\)/u, 'and refuses to claim a partition it could not prove: ' + created[0][1]);
   } finally { harness.cleanup(); }
 });
 

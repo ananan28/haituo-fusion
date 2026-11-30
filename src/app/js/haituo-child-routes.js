@@ -1255,25 +1255,52 @@ function installMain(ctx) {
           // line separates "the pane never loaded" from "the pane loaded and DevTools could not see it", which run
           // 46408720227 could not tell apart: its log proved the backend announced and the pane was built, while the
           // Chrome DevTools list reported only pages with no partition at all.
-          log.info(`inprocess pane (${id}) finished loading: url=${view.webContents.getURL?.() || "(none)"}, session=${(() => { try { return String(view.webContents.session?.partition || "(none)"); } catch { return "(unreadable)"; } })()}`);
+          let paneStorage = "";
+          try {
+            paneStorage = String(view.webContents.session?.storagePath || "(none)");
+          } catch {
+            paneStorage = "(unreadable)";
+          }
+          log.info(`inprocess pane (${id}) finished loading: url=${view.webContents.getURL?.() || "(none)"}, storage=${paneStorage}, partition=${measuredPartition || "(none)"}`);
           viewSecurity.resetFocus(view.webContents);
           bridge.syncVisibility(selectedAccount?.id);
         });
         view.webContents.on("preload-error", (_event, _file, error) => log.error(`inprocess preload failed (${id}): ${error.message}`));
         view.webContents.on("did-fail-load", (_event, code, description) => log.warn(`inprocess view (${id}) could not load its page: ${code} ${description}`));
-        // Recorded because this single line separates the two ways an embedded account can be blank: no view at
-        // all (this line never prints) versus a view waiting for the child's haituo-bridge-ready frame, which is
-        // the only thing that calls loadURL (bridge.ready below). `partition` is what the pane's own session
-        // answers, measured after construction — printing the string we asked for would hide a refused partition
-        // (run 46408720227 reported `partition:null` from every page it could reach, and the literal proved nothing).
+        /* Recorded because this single line separates the two ways an embedded account can be blank: no view at
+         * all (this line never prints) versus a view waiting for the child's haituo-bridge-ready frame, which is
+         * the only thing that calls loadURL (bridge.ready below). The storage facts are measured, never restated:
+         * electron 44.1.0 has no `session.partition` property at all (js/haituo-boot.js explains what was read
+         * before, and why it answered empty for a view that was in fact isolated), so what proves the partition is
+         * the Session object itself — Electron hands back the same object for the same partition string — plus the
+         * folder that object says it owns. A refused partition shows up here as "(none)".
+         */
+        const partitionName = `persist:haituo-signal-${id}`;
         let measuredPartition = "";
+        let partitionProof = "none";
+        let sessionStorage = "";
         try {
-          measuredPartition = String(view.webContents.session?.partition || "");
+          sessionStorage = String(view.webContents.session?.storagePath || "");
         } catch {
-          measuredPartition = "";
+          sessionStorage = "";
         }
-        measuredPartition || log.warn(`inprocess view (${id}) was built for partition persist:haituo-signal-${id} but its session reports none: that account is reading the shell's storage`);
-        log.info(`inprocess view created (${id}): shell=${Z ? "yes" : "no"}, attached=${Z?.contentView ? "yes" : "no"}, preload=${preload ? path.basename(preload) : "MISSING"}, partition=${measuredPartition || "(none)"}, asked-for=persist:haituo-signal-${id}, data=${storage || "MISSING"}`);
+        try {
+          if (view.webContents.session === electron.session.fromPartition(partitionName)) {
+            measuredPartition = partitionName;
+            partitionProof = "session-identity";
+          }
+        } catch {
+          partitionProof = "unreadable";
+        }
+        if (!measuredPartition) {
+          const dir = sessionStorage.split(/[\\/]/u).pop() || "";
+          if (dir && partitionName.endsWith(dir)) {
+            measuredPartition = partitionName;
+            partitionProof = "storage-path";
+          }
+        }
+        measuredPartition || log.warn(`inprocess view (${id}) is not on the partition it was built for (${partitionName}): its session owns ${sessionStorage || "no storage path"}, so that account is reading the shell's storage`);
+        log.info(`inprocess view created (${id}): shell=${Z ? "yes" : "no"}, attached=${Z?.contentView ? "yes" : "no"}, preload=${preload ? path.basename(preload) : "MISSING"}, partition=${measuredPartition || "(none)"}${measuredPartition ? ` proved by ${partitionProof}` : ""}, asked-for=${partitionName}, storage=${sessionStorage || "(none)"}, data=${storage || "MISSING"}`);
         setTimeout(() => {
           if (view.webContents.isDestroyed?.() || view.webContents.getURL?.()) return;
           log.warn(`inprocess view (${id}) is still empty after 25s: ${id} never announced its own SQL/database, so nothing told this page to load`);
