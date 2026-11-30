@@ -53,7 +53,7 @@ renderer = (APP / 'js' / 'haituo-renderer.js').read_text(encoding='utf-8')
 boot = (APP / 'js' / 'haituo-boot.js').read_text(encoding='utf-8')
 layer = renderer + boot
 for label, pattern in (
-    ('policy key that detects a switch change', r'policyKey|backPolicyKey'),
+    ('policy key that detects a switch change', r'policy\.key|\bpolicyKey\b|\bbackPolicyKey\b'),
     ('policy epoch that invalidates in-flight and cached translations', r'[Pp]olicyEpoch'),
     ('per-message allow decision', r'\ballow(ed|sTranslate)?\b|canTranslate\b|policyAllows\b'),
 ):

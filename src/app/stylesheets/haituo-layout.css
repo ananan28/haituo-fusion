@@ -72,3 +72,9 @@
 /* The brand name follows the theme; the optional badge keeps its own background. */
 .HaituoBrand strong{color:var(--haituo-fg,#202020)!important;-webkit-text-fill-color:var(--haituo-fg,#202020)!important;text-shadow:none!important}
 .HaituoSettingsCollapse{display:none!important}
+
+/* The injected translation sits under its own message in the reading column — never a floating panel pinned to
+   the right or bottom edge, which is what made 1.7.1's overlay unreadable on a wide window. */
+.haituo-signal-translation{margin:4px 0 8px 28px;padding:6px 10px;border-left:3px solid var(--haituo-accent,#2c6bed);
+ border-radius:0 6px 6px 0;background:var(--haituo-surface,rgba(44,107,237,.07));color:var(--haituo-fg,#202020);
+ font-size:14px;line-height:1.5;white-space:pre-wrap;word-break:break-word;user-select:text;-webkit-user-select:text}

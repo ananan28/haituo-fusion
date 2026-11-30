@@ -24,7 +24,9 @@ function register(electron, ctx) {
   const { ipcMain, protocol, app } = electron;
 
   const call = async (name, payload, event) => {
-    const route = routes.get(name);
+    // Feature modules keep the channel names 1.6.9 used ("caisheng:translate"), injected page code calls the
+    // short form ("translate"). One table, two spellings, so a route can never be reachable from only one side.
+    const route = routes.get(name) || routes.get("caisheng:" + name) || routes.get(String(name).replace(/^caisheng:/u, ""));
     if (!route) throw new Error("unknown bridge route: " + name);
     return route(payload, event, ctx);
   };
@@ -33,6 +35,11 @@ function register(electron, ctx) {
     ok: true,
     profile: ctx.profile,
     windows: ctx.windows.length,
+    // The page must be able to tell the three identities apart, and see what this build does not do yet:
+    // a feature whose module is missing is a hole in the release, not a silent degradation.
+    release: ctx.release,
+    signalProtocolVersion: ctx.protocol,
+    pendingFeatures: (ctx.pendingFeatures && ctx.pendingFeatures()) || [],
     electron: process.versions.electron,
     chrome: process.versions.chrome,
     node: process.versions.node,

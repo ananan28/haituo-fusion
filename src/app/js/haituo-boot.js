@@ -80,7 +80,11 @@ function inject(contents) {
   }
   try {
     const source = require("./haituo-renderer.js").source(profile);
-    contents.executeJavaScript(source, true).then(() => note("renderer layer injected")).catch(error => {
+    contents.executeJavaScript(source, true).then(() => {
+      note("renderer layer injected");
+      // A window that appears between two saves still needs the switches it was configured with.
+      pushConfig(contents, settings.snapshot());
+    }).catch(error => {
       note("renderer injection failed: " + error.message);
     });
   } catch (error) {
@@ -111,12 +115,10 @@ class HaituoWindow extends NativeWindow {
 Object.defineProperty(electron, "BrowserWindow", { value: HaituoWindow, configurable: true, writable: true });
 note("BrowserWindow wrapped, profile=" + profile);
 
-/* ---------------------------------------------------------------------- our channel */
-const fsReady = require("node:fs");
-const pathReady = require("node:path");
+/* -------------------------------------------------------------------- our own modules */
 const protectedStore = require("./haituo-protected-store.js").create({
-  fs: fsReady,
-  path: pathReady,
+  fs,
+  path,
   electron,
   log: {
     info: message => note("store: " + message),
@@ -136,20 +138,101 @@ const settings = require("./haituo-settings.js").create({
     error: message => console.error("[haituo-settings] " + message),
   },
   hooks: {
-    // Screenshot reconfiguration, child-profile fan-out and the settings window attach when those features
-    // move out of the retired splices; until then a save simply persists and broadcasts.
+    // Screenshot reconfiguration, child-profile fan-out and the settings window attach from their own feature
+    // modules below; until a module lands, a save simply persists and broadcasts.
   },
 });
 
+const pkg = (() => {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(APP, "package.json"), "utf8"));
+  } catch (error) {
+    note("cannot read package.json: " + error.message);
+    return {};
+  }
+})();
+// Three numbers, three jobs: pkg.version is Signal's own (its registration UA reads it), release is what the
+// installer, the badge and the changelog carry, protocol names the core that ships byte-identical under bundles/.
+const release = pkg.haituoVersion || pkg.version || "";
+const protocol = pkg.signalProtocolVersion || pkg.version || "";
+const log = {
+  info: message => note("layer: " + message),
+  warn: message => note("layer: " + message),
+  error: message => console.error("[haituo] " + message),
+};
+
 const bridge = require("./haituo-bridge.js");
-bridge.register(electron, {
+const ctx = {
   profile,
   settings,
+  protectedStore,
   electron,
   mainWindow: () => mainWindow,
   windows,
   inject,
-});
+  attach,
+  release,
+  protocol,
+  pkg,
+  log,
+};
+
+/* Feature modules register their own bridge routes and ipcMain channels from their own file, so a port lands
+ * as one new module instead of a diff inside the publisher's bundle. A module that is not there yet is
+ * recorded, not swallowed: boot-info reports it, the injected badge shows it, and a release gate asserts the
+ * list a version is allowed to be missing.
+ */
+const REQUIRED_FEATURES = [
+  "haituo-translate-routes",
+  "haituo-voice-routes",
+  "haituo-screenshot-routes",
+  "haituo-web-routes",
+  "haituo-child-routes",
+];
+const pendingFeatures = [];
+for (const name of REQUIRED_FEATURES) {
+  if (!fs.existsSync(path.join(__dirname, name + ".js"))) {
+    pendingFeatures.push(name);
+    note("feature not ported yet: " + name);
+    continue;
+  }
+  try {
+    require("./" + name + ".js").install(Object.assign({ bridge }, ctx));
+  } catch (error) {
+    pendingFeatures.push(name + ": " + String((error && error.message) || error));
+    log.error("feature install failed for " + name + ": " + String((error && error.stack) || error));
+  }
+}
+ctx.pendingFeatures = () => pendingFeatures.slice();
+
+/* The injected page code has no ipcRenderer, so a configuration change travels as a script straight into
+ * window.Haituo.policy.refresh — that is where the translation switches are enforced. Only the redacted
+ * snapshot ever leaves the main process, and wrapping the settings instance keeps a single broadcast path: a
+ * save can no longer reach the renderers by one route and the rest of the app by another.
+ */
+function pushConfig(contents, config) {
+  try {
+    contents.executeJavaScript("window.Haituo && window.Haituo.policy && window.Haituo.policy.refresh("
+      + JSON.stringify(settings.redact(config || settings.snapshot() || {})) + ")").catch(() => {});
+  } catch (error) {
+    log.warn("config push skipped for a destroyed or unresponsive page: " + String((error && error.message) || error));
+  }
+}
+function pushConfigEverywhere(config) {
+  for (const contents of electron.webContents.getAllWebContents()) {
+    if (!contents.isDestroyed()) pushConfig(contents, config);
+  }
+}
+const broadcastConfig = settings.broadcast;
+settings.broadcast = config => {
+  const result = broadcastConfig(config);
+  pushConfigEverywhere(config);
+  return result;
+};
+ctx.pushConfig = pushConfig;
+ctx.pushConfigEverywhere = pushConfigEverywhere;
+
+bridge.register(electron, ctx);
 
 /* --------------------------------------------------------------- per-window features
  * Everything here hangs off Electron's public webContents API, which is the point: it does not matter what
