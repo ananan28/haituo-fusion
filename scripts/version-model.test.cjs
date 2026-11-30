@@ -40,7 +40,7 @@ test('the staged app keeps Signal\'s version and carries ours beside it',t=>{
   assert.equal(pkg.version,before.version,'stamping must not overwrite the version Signal builds its UA from');
   assert.equal(pkg.signalProtocolVersion,project.signalProtocolVersion);
   assert.equal(pkg.haituoVersion,project.versions.windows);
-  assert.match(fs.readFileSync(path.join(app,'js/caisheng-webview-preload.js'),'utf8'),new RegExp(`海拓 ${project.versions.windows} `u),'settings badge shows the release version');
+  assert.match(fs.readFileSync(path.join(app,'js/caisheng-webview-preload.js'),'utf8'),new RegExp('海拓 '+project.versions.windows+' ','u'),'settings badge shows the release version');
 });
 
 test('stamping refuses an app directory whose badge is missing',t=>{

@@ -2,7 +2,14 @@
 // SHOT-01: bare api.openai.com screenshot endpoints get /v1.
 // SHOT-04: shortcut swap is transactional — self-swap works, failure rolls back.
 // CLIP-01: synthetic select-all uses Command (meta) on macOS, Ctrl elsewhere.
-// Slices run against the real shipped code (vm execution-level checks).
+// Execution-level checks against the real shipped code. Two preambles moved with the 8.36.0 port:
+//  - haituo-screenshot.js was always a separate file, so its slices stay; the vm preamble now seeds the
+//    controller's own locals (`let shortcut/copyShortcut/shortcutPaused`, splice names unchanged).
+//  - the CLIP-01 slice used to be cut out of bundles/main.js between two splice markers
+//    (`p.ipcMain.removeHandler('caisheng:webview-replace-text')` .. `activate-voice-control`). That bundle is
+//    publisher bytes again, and the region now runs as webviewReplaceText inside haituo-web-routes.js install()
+//    (its table row at src/app/js/haituo-web-routes.js:936), so this suite installs the real module against a
+//    fake electron and invokes the handler that got registered — production code, not a re-implementation.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -10,7 +17,6 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const shotSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'app', 'js', 'haituo-screenshot.js'), 'utf8');
-const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'app', 'bundles', 'main.js'), 'utf8');
 
 function sliceOf(src, startMarker, endMarker) {
   const start = src.indexOf(startMarker);
@@ -90,25 +96,54 @@ test('SHOT-04: identical non-empty shortcuts are still rejected', () => {
   })`, ctx), /不能使用同一快捷键/u);
 });
 
-const replaceTextRaw = sliceOf(mainSrc, 'p.ipcMain.removeHandler(`caisheng:webview-replace-text`)', 'p.ipcMain.removeHandler(`caisheng:activate-voice-control`)');
-const replaceTextCode = replaceTextRaw.replace(/,\s*$/, '');
-
 async function runReplaceText(platform) {
+  // The channel contract from the splice survives verbatim: same ipcMain channel, same handler arity, and the
+  // same origin guard (frameUrl reads event.senderFrame, which is why the fixture carries one).
   const events = [];
+  const writes = [];
+  const handlers = new Map();
+  const webRoutes = require('../src/app/js/haituo-web-routes.js');
   const ctx = {
-    console, Error, String, setTimeout, Promise,
-    process: { platform },
-    Jp: () => {},
-    p: {
-      ipcMain: { removeHandler: () => {}, handle: (name, fn) => { ctx.__handler = fn; } },
-      clipboard: { readText: async () => 'clipboard-backup', writeText: async () => {} },
+    profile: 'signal-main',
+    mainWindow: () => null,
+    settings: { read: () => ({}) },
+    log: { info() {}, warn() {}, error() {} },
+    bridge: { addRoute() {} },
+    electron: {
+      app: { on() {}, once() {}, setBadgeCount() {} },
+      ipcMain: {
+        removeHandler: () => {},
+        removeAllListeners: () => {},
+        handle: (name, fn) => { handlers.set(name, fn); },
+        on: () => {},
+      },
+      BrowserWindow: class {},
+      Notification: { isSupported: () => false },
+      clipboard: {
+        readText: async () => 'clipboard-backup',
+        writeText: async value => { writes.push(value); },
+      },
+      dialog: {},
+      net: { fetch: async () => { throw Error('no network in tests'); } },
+      session: { defaultSession: { setProxy: async () => {}, closeAllConnections: async () => {} }, fromPartition: () => ({ preconnect() {}, setUserAgent() {}, setPermissionCheckHandler() {}, setPermissionRequestHandler() {}, webRequest: { onBeforeSendHeaders() {} }, clearStorageData: async () => {}, clearCache: async () => {}, closeAllConnections: async () => {} }) },
+      shell: {},
+      webContents: { getAllWebContents: () => [] },
     },
   };
-  vm.createContext(ctx);
-  vm.runInContext(replaceTextCode, ctx);
-  const sender = { focus: () => {}, sendInputEvent: ev => events.push(ev), paste: () => {} };
-  const result = await ctx.__handler({ sender, senderFrame: { url: 'https://web.whatsapp.com/' } }, '译文内容');
-  return { events, result };
+  // process.platform is read directly by webviewReplaceText (the darwin branch), so the fixture overrides it
+  // for the duration of the call, exactly like the old vm context's `process: { platform }`.
+  const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
+  Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+  try {
+    webRoutes.install(ctx);
+    const handler = handlers.get('caisheng:webview-replace-text');
+    assert.ok(handler, 'the injection layer registers the caisheng:webview-replace-text handler');
+    const sender = { focus: () => {}, sendInputEvent: ev => events.push(ev), paste: () => {} };
+    const result = await handler({ sender, senderFrame: { url: 'https://web.whatsapp.com/' } }, '译文内容');
+    return { events, result, writes };
+  } finally {
+    if (originalPlatform) Object.defineProperty(process, 'platform', originalPlatform);
+  }
 }
 
 test('CLIP-01: macOS sends Command+A (meta) for select-all', async () => {

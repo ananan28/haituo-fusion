@@ -39,8 +39,20 @@ function source(profile) {
      * each node is anchored to the exact .module-message element it came from.
      */
     const MESSAGE_SELECTOR = ".module-message";
-    const TEXT_SELECTOR = ".module-message__text, .module-message-body__text";
+    // 8.36.0 renders a message body into .module-message__text and nothing else: scripts/back-translation.test.cjs
+    // measures every shipped bundle byte, where .module-message-body__text comes back -1 in all of them. It stays as
+    // a last resort, but as a separate lookup rather than the tail of one list: querySelector resolves a selector
+    // list in document order, not in the order the alternatives are written, so the old single list let a quote
+    // block that uses the retired class win the lookup and we translated the quoted words instead of the message.
+    const TEXT_SELECTORS = [ ".module-message__text, .MessageText, [data-testid=\"message-text\"]", ".module-message-body__text" ];
     const OWN_SELECTOR = ".haituo-signal-translation";
+    function textNodeOf(block) {
+      for (const selector of TEXT_SELECTORS) {
+        const found = block.querySelector(selector);
+        if (found) return found;
+      }
+      return null;
+    }
     let remembered = new WeakMap();
     let generation = 0;
 
@@ -88,8 +100,16 @@ function source(profile) {
       document.querySelectorAll(OWN_SELECTOR).forEach(node => node.remove());
     }
 
+    // 1.6.9 probed three class names; every one of them is -1 in the bytes we now ship (see the preflight of
+    // scripts/back-translation.test.cjs), so on this core a group message was indistinguishable from a private
+    // one and groupBackTranslationEnabled could never be enforced. 8.36.0 marks a group message two ways, both
+    // rendered only under conversationType === 'group' && direction === 'incoming': the author avatar container
+    // and the author line. The old probes stay as harmless fallbacks because the same scanner runs over WhatsApp
+    // and the child surfaces, which still use them.
     function isGroupMessage(block) {
-      return !!block.querySelector(".module-message__authorDisplayName, .module-message__modules__author-name")
+      return !!block.querySelector(".module-message__author-avatar-container")
+        || !!block.querySelector(".module-message__author")
+        || !!block.querySelector(".module-message__authorDisplayName, .module-message__modules__author-name")
         || !!block.closest(".module-message__container--group");
     }
 
@@ -107,9 +127,37 @@ function source(profile) {
       block.insertAdjacentElement("afterend", node);
     }
 
+    // 回译: at old-preload.js:9341494 (and again in the WhatsApp page code at 7326170) 1.6.9 took the text it had
+    // just produced and asked for it a second time with targetLanguage zh-CN, then wrote the answer back through
+    // the same status writer under a 回译： prefix — a failed request said 回译暂时不可用 rather than going quiet, and
+    // both branches re-checked the switches plus window.__haituoBackPolicyEpoch before rendering. policy.epoch is
+    // that epoch here, so a late answer belongs to the previous key and disappears.
+    function backTranslate(block, sourceText, translated, isGroup, ownGeneration, epoch) {
+      if (!policy.allows("back", isGroup)) return;
+      haituo.call("translate", {
+        text: translated, source: "signal", group: isGroup, policyEpoch: epoch,
+        targetLanguage: "zh-CN", purpose: "chat", backTranslation: true,
+      }).then(result => {
+        if (policy.isStale(epoch) || ownGeneration !== generation) return;
+        if (!policy.allows("back", isGroup)) return;
+        const now = remembered.get(block);
+        if (!now || now.text !== sourceText || !document.contains(block)) return;
+        // An empty answer is the one case 1.6.9 left alone: `回译：` with nothing after it is worse than silence.
+        const text = result && typeof result.text === "string" ? result.text.trim() : "";
+        if (!text) return;
+        mount(block, "回译：" + text, ownGeneration);
+      }).catch(() => {
+        if (policy.isStale(epoch) || ownGeneration !== generation) return;
+        if (!policy.allows("back", isGroup)) return;
+        const now = remembered.get(block);
+        if (!now || now.text !== sourceText || !document.contains(block)) return;
+        mount(block, "回译暂时不可用", ownGeneration);
+      });
+    }
+
     function translate(block) {
       if (block.closest(OWN_SELECTOR)) return;
-      const textNode = block.querySelector(TEXT_SELECTOR);
+      const textNode = textNodeOf(block);
       if (!textNode) return;
       const text = (textNode.textContent || "").trim();
       if (!text) return;
@@ -117,7 +165,11 @@ function source(profile) {
       const ownGeneration = generation;
       const epoch = policy.epoch;
       const known = remembered.get(block);
-      if (known && known.generation === ownGeneration && known.text === text && known.epoch === epoch) return;
+      // A row whose text, group status or policy epoch all match was already decided this pass. Without isGroup
+      // here, a bubble that only now shows its author line would reuse the old record and never ask again — which
+      // is how a group message slips past groupBackTranslationEnabled.
+      if (known && known.generation === ownGeneration && known.text === text && known.epoch === epoch
+        && known.isGroup === isGroup) return;
       remembered.set(block, { generation: ownGeneration, text, epoch, isGroup });
       if (!policy.allows("incoming", isGroup)) return;
       haituo.call("translate", { text, source: "signal", group: isGroup, policyEpoch: epoch }).then(result => {
@@ -128,6 +180,9 @@ function source(profile) {
         if (!now || now.text !== text || !document.contains(block)) return;
         if (!result || !result.ok || !result.text) return;
         mount(block, result.text, ownGeneration);
+        // Only ever after a successful mount: the 回译 line replaces the translation line in the same node, so
+        // asking before the first answer is on screen would leave a bare 回译： where no translation is.
+        backTranslate(block, text, result.text, isGroup, ownGeneration, epoch);
       }).catch(() => {});
     }
 
@@ -164,6 +219,17 @@ function source(profile) {
     };
     if (!mark()) document.addEventListener("DOMContentLoaded", mark);
 
+    /* ------------------------------------------------------------------ the settings panel
+     * The 1.6.9 panel was built inside Signal's React tree by the preload splice; on the injection layer it is a
+     * DOM surface owned by js/haituo-settings-panel.js, which installs window.Haituo.settings and reaches the
+     * main process through the same routes as everything above. Its generator lives in the main process and
+     * needs ctx, so it is NOT appended from here: this string runs in the injected world, which has no module
+     * loader. haituo-boot.js concatenates panelSource(ctx) onto the same executeJavaScript payload — asserting
+     * it in this file once meant a catch that swallowed a ReferenceError on every page and shipped no panel at
+     * all. The badge below still degrades honestly: with no panel installed it only collapses itself, and
+     * boot-info reports haituo-settings-panel as a pending feature.
+     */
+
     // The boot badge is the visible proof the layer is alive: top-left on purpose, because a floating entry
     // anchored to the right edge of a wide window ends up off his screen.
     haituo.call("boot-info").then(info => {
@@ -175,6 +241,9 @@ function source(profile) {
       badge.textContent = label();
       badge.title = info.pendingFeatures.length ? "尚未接上的功能：" + info.pendingFeatures.join("、") : "海拓注入层已生效";
       badge.addEventListener("click", () => {
+        // Clicking the badge opens the settings panel, which is why the entry point has to be on screen; the
+        // badge itself collapses to two characters so it never covers the conversation list.
+        if (window.Haituo.settings && window.Haituo.settings.toggle()) return;
         badge.dataset.collapsed = badge.dataset.collapsed === "1" ? "0" : "1";
         badge.textContent = badge.dataset.collapsed === "1" ? "海拓" : label();
       });

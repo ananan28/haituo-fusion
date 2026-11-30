@@ -41,6 +41,26 @@ function create(deps) {
   const describeError = store.describeError;
   let version = 0;
   let snapshot = {};
+  // What the screenshot domain actually has registered, as the projection hooks.shortcutConfig makes of it.
+  // haituo-screenshot-routes registers its controller from settings.read() on app ready and keeps its own copy of
+  // that projection (its `lastShortcutConfig`), so a save whose screenshot fields still match the config on disk is
+  // not a change for it either — diffing against nothing instead made opening settings re-run a registration for
+  // keys nobody retyped, which is how an occupied default key came to reject unrelated saves. Seeded lazily from
+  // the first readable config; null only while the store cannot answer at all.
+  // Only the two recorded combinations count as a registration request — turning the feature on or off registers
+  // nothing new (configure() takes the keys, pausing them is the domain's own pause/resumeShortcut path), so a
+  // switch-only change may not fail a save either.
+  const HAITUO_REGISTERED_SHORTCUT_KEYS = [ 'screenshotShortcut', 'screenshotCopyShortcut' ];
+  let haituoRegisteredShortcutConfig = null;
+  const haituoSeedShortcutConfig = () => {
+    if (haituoRegisteredShortcutConfig || typeof hooks.shortcutConfig !== `function`) return;
+    try {
+      haituoRegisteredShortcutConfig = hooks.shortcutConfig(read());
+    } catch {
+      // Leave it unseeded: the next read gets the chance.
+    }
+  };
+  haituoSeedShortcutConfig();
   const nextVersion = () => {
     version += 1;
     return version;
@@ -217,8 +237,15 @@ function read() {
         }
         e.nativeTheme = e.nativeTheme === `light` ? `light` : `dark`;
         delete e.waterInkTheme; delete e.waterInkBackgroundUrl; e.darkTheme = e.nativeTheme === `dark`;
+        // Each migration step is guarded on its own. A step that throws — an unreadable pools module, a marker set
+        // but the value it stands for never written — used to abort the whole sequence and take the final return
+        // with it: read() then fell back to `{}` from store.read's own failure path or re-threw, so one broken
+        // dependency turned into "settings vanished" instead of "this normalisation did not happen". The disk
+        // config is still what the caller gets (that is the 1.5.8 invariant), the failure is logged, and the later
+        // steps still run.
+        const haituoMigrationStep = (name, run) => { try { run() } catch (error) { log.warn(`haituo: settings migration failed at ${name}; keeping the settings read from disk: ${describeError(error)}`) } };
         if(!e._screenshotDefaultsV144){e.screenshotEnabled=false;e.screenshotCopyEnabled=false;e._screenshotDefaultsV144=true;persistNow(e)}
-        if(!e.translationPools&&!e._translationPoolsV143){e.translationPools=require('./haituo-translation-pools.js').fromLegacy(e);e._translationPoolsV143=true;persistNow(e)}
+        haituoMigrationStep('translation pools', () => { if (!e.translationPools && !e._translationPoolsV143) { e.translationPools = require('./haituo-translation-pools.js').fromLegacy(e); e._translationPoolsV143 = true; persistNow(e) } });
         return e;
     } catch (error) {
         log.warn(`haituo: settings migration failed; keeping the settings read from disk: ${describeError(error)}`);
@@ -261,8 +288,12 @@ function requireResolved(incoming, clean) {
     if (hooks.configureScreenshot && hooks.shortcutConfig) {
       // Re-registering on every save made an occupied screenshot shortcut reject unrelated changes (a model
       // pause, theme, API key). Only a change to the shortcut settings themselves may fail the save.
-      const previous = hooks.shortcutConfig(current), next = hooks.shortcutConfig({ ...current, ...t });
-      if (Object.keys(next).some(key => next[key] !== previous[key])) hooks.configureScreenshot({ ...current, ...t });
+      haituoSeedShortcutConfig();
+      const previous = hooks.shortcutConfig(haituoRegisteredShortcutConfig ?? current), next = hooks.shortcutConfig({ ...current, ...t });
+      if (HAITUO_REGISTERED_SHORTCUT_KEYS.some(key => next[key] !== previous[key])) {
+        hooks.configureScreenshot({ ...current, ...t });
+        haituoRegisteredShortcutConfig = next;
+      }
     }
     snapshot = {
         deepseekApiKey: String(t?.deepseekApiKey ?? read().deepseekApiKey ?? '').trim(),
@@ -341,8 +372,26 @@ function requireResolved(incoming, clean) {
       log.warn('haituo: native theme switch failed: ' + String(error?.message || error));
     }
     hooks.settingsPageUpdated && hooks.settingsPageUpdated(snapshot);
-    if (haituoPersisted === false) return { ok: false, error: '设置文件当前无法写入（可能损坏、被占用或加密不可用），本次修改只在当前运行期间有效；请重启应用后重试并查看日志' };
-    return { ok: true };
+    // The verdict a caller acts on. `snapshot`/`version` are carried out because the cross-window __v guard in
+    // haituo-child-routes must advance by what this save actually published, never by the stamp a child claimed
+    // in its patch; nothing here ever returns undefined, so a refused write stays distinguishable from success.
+    if (haituoPersisted === false) return { ok: false, error: '设置文件当前无法写入（可能损坏、被占用或加密不可用），本次修改只在当前运行期间有效；请重启应用后重试并查看日志', snapshot, version };
+    return { ok: true, snapshot, version };
+  }
+
+  function receivePushed(value) {
+    // The child side of the single-writer rule. A child profile owns no settings file — apply() sends the patch
+    // to the main process and main pushes back the normalised, unredacted snapshot. Until now that frame was
+    // accepted by haituo-child-routes and then dropped on the floor: the module-local snapshot still held
+    // defaults, so the child window translated with the wrong provider and its settings form opened empty.
+    // This only adopts what main already decided; it never persists, never broadcasts and never re-stamps a
+    // frame that arrived stale (the caller's version guard is what rejected that before we got here).
+    if (!value || typeof value !== 'object') return snapshot;
+    snapshot = { ...value };
+    if (typeof snapshot.__v === 'number' && snapshot.__v > version) version = snapshot.__v;
+    else snapshot.__v = version;
+    hooks.pushedSettingsApplied && hooks.pushedSettingsApplied(snapshot);
+    return snapshot;
   }
 
   return {
@@ -350,6 +399,7 @@ function requireResolved(incoming, clean) {
     cacheFile,
     read,
     apply,
+    receivePushed,
     redact,
     unredact,
     requireResolved,

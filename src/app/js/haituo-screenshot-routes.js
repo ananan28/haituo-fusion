@@ -213,8 +213,14 @@ function install(ctx) {
   // Escape is handled by before-input-event inside our own windows. Never
   // register a system-wide Escape shortcut: while settings are open it
   // would also close them when the user presses Escape in another app.
-  function settingsVisibility(open, owner = 'main') {
-    const normalized = owner === 'composer' ? 'composer' : 'inline';
+  // The wire shape differs per caller, exactly as in 1.6.9: old-preload.js:45174 wired
+  // send('haituo:settings-visibility', !!open, owner) — two positional scalars, no body object — while the
+  // injected panel posts one bridge body {open, owner}. Accept both, and treat only an explicit false as a
+  // close: a bare ipcMain.on with no arguments means "the window is telling us about itself", never "closed".
+  function settingsVisibility(payload, owner) {
+    const open = payload && typeof payload === 'object' ? payload.open !== false : payload !== false;
+    const claimed = (payload && typeof payload === 'object' ? payload.owner : undefined) || owner || 'main';
+    const normalized = claimed === 'composer' ? 'composer' : 'inline';
     if (open) settingsOwners.add(normalized);
     else settingsOwners.delete(normalized);
     return { ok: true };
@@ -263,22 +269,34 @@ function install(ctx) {
     { channel: 'haituo:screenshot-verify-ui', route: 'screenshot-verify-ui', listener: false, impl: verifyScreenshotUI },
     { channel: 'haituo:screenshot-state', route: 'screenshot-state', listener: true, impl: () => screenshotState() },
   ];
+  // A listener surface has two callers with two different wire shapes, so the adapter is picked per channel.
+  // haituo:screenshot-state carries no request body at all — its ipcMain.on arguments *are* the optional
+  // filter the page passes — while haituo:settings-visibility mirrors 1.6.9's preload, which sent
+  // send('haituo:settings-visibility', !!open, owner) as two positional scalars and a bridge body as one
+  // object. Spreading that object into positional parameters handed impl() {open,owner} as 'open', so every
+  // visibility report read as open=true and a close could never be recorded.
+  const LISTENER_ARGS = {
+    // settingsVisibility() reads the shape itself (object body or positional scalars), so both spellings survive.
+    'haituo:settings-visibility': (event, payload) => (payload === undefined ? event : payload),
+    'haituo:screenshot-state': (event, payload) => (payload === undefined ? event : payload),
+  };
   for (const surface of SURFACES) {
     try {
       electron.ipcMain.removeHandler(surface.channel);
     } catch {}
     try {
-      if (surface.listener) electron.ipcMain.on(surface.channel, (event, open, owner) => surface.impl({ open, owner }, event));
-      else electron.ipcMain.handle(surface.channel, async (event, payload) => surface.impl(payload, event));
+      if (surface.listener) {
+        // An ipcMain.on listener receives the positional arguments the sender passed, so the adapter is picked
+        // per channel from LISTENER_ARGS rather than assuming one wire format for both listener surfaces.
+        const args = LISTENER_ARGS[surface.channel] || ((event, payload) => (payload === undefined ? event : payload));
+        electron.ipcMain.on(surface.channel, (event, payload) => surface.impl(args(event, payload), event));
+      } else electron.ipcMain.handle(surface.channel, async (event, payload) => surface.impl(payload, event));
       wired.push(`ipc:${surface.channel}`);
     } catch (error) {
       log.error(`screenshot: channel ${surface.channel} not registered: ${String(error?.message || error)}`);
     }
     try {
-      ctx.bridge.addRoute(surface.route, async (payload, event) => {
-        const normalized = surface.listener && (payload === null || typeof payload !== 'object') ? { open: payload } : payload;
-        return surface.impl(normalized, event);
-      });
+      ctx.bridge.addRoute(surface.route, async (payload, event) => surface.impl(payload, event));
       wired.push(`route:${surface.route}`);
     } catch (error) {
       log.error(`screenshot: bridge route ${surface.route} not registered: ${String(error?.message || error)}`);

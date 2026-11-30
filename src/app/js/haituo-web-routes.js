@@ -869,12 +869,18 @@ function install(ctx) {
     owner.on("closed", closeWithParent);
 
     const stored = config();
+    // The panel body belongs to haituo-settings-panel.js (it owns the control contract and the redaction
+    // round-trip); this window is only the host. Without that module we still say what is missing instead of
+    // showing a dead form.
+    const redactedStored = ctx.settings.redact(stored);
     const configJson = JSON.stringify({
-      ...stored,
-      brandBadgeText: network.normalizeBadge(stored.brandBadgeText),
-      screenshotShortcut: stored.screenshotShortcut || "CommandOrControl+Alt+O",
+      ...redactedStored,
+      brandBadgeText: network.normalizeBadge(redactedStored.brandBadgeText),
+      screenshotShortcut: redactedStored.screenshotShortcut || "CommandOrControl+Alt+O",
     }).replace(/</gu, "\\u003c");
-    const html = SETTINGS_PAGE_HTML(configJson, nativeSettingsCss(stored.nativeTheme));
+    const html = ctx.haituoSettingsPanel && typeof ctx.haituoSettingsPanel.body === "function"
+      ? ctx.haituoSettingsPanel.body(configJson, nativeSettingsCss(stored.nativeTheme))
+      : SETTINGS_PAGE_HTML(configJson, nativeSettingsCss(stored.nativeTheme));
     settingsWindow.loadURL("data:text/html;charset=utf-8," + encodeURIComponent(html)).then(() => {
       raiseOverlayWindow(settingsWindow);
     }).catch(error => {
@@ -1113,9 +1119,10 @@ const ADD_MENU_ITEMS = [
 const WORKSPACE_PARTITION = /^persist:[a-z0-9][a-z0-9._-]{1,80}$/u;
 
 function SETTINGS_PAGE_HTML(configJson, css) {
-  // 29523-29569 was ~11 KB of settings markup spliced inline in the bundle. Restoring that body is tracked as a
-  // hole (module header, note 1); until it lands the window says so instead of showing a dead form. The
-  // haituo-settings:// protocol, the status element and the close button are real and exercised here.
+  // The full 1.6.9 panel body now lives in haituo-settings-panel.js (bodyHtml), and showSettingsWindow loads
+  // that when the module is installed. This stays as the fallback for a build where it is not: the window then
+  // names the hole instead of showing a dead form. The haituo-settings:// protocol, the status element and the
+  // close button below are real either way.
   return `<!doctype html><html><head><meta charset="utf-8"><style>*{box-sizing:border-box}html,body{margin:0;height:100%;font:14px "Microsoft YaHei UI",sans-serif}body{border-radius:12px;overflow:hidden;display:flex;flex-direction:column}.title{-webkit-app-region:drag;flex:0 0 46px;display:flex;align-items:center;padding:0 14px;font-size:17px;font-weight:800}.title button{-webkit-app-region:no-drag;margin-left:auto;width:32px;height:32px;padding:0;font-size:20px}.scroll{flex:1;min-height:0;overflow:auto;padding:12px 14px}.footer{flex:0 0 56px;display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:9px 14px}[hidden]{display:none!important}</style><style id="haituo-native-settings">${css}</style></head><body>
 <div class="title">海拓设置<button id="close" title="关闭">×</button></div><div class="scroll"><b>当前配置</b><p>版本徽标：${escapeFragment(JSON.parse(configJson).brandBadgeText || "SVIP")} · Signal 协议 ${escapeFragment(process.env.HAITUO_PROTOCOL || "8.36.0")} · 海拓 ${escapeFragment(process.env.HAITUO_RELEASE || "1.7.5")}</p><p>快捷键与 API 池的设置页面正文尚未随注入层恢复（见 haituo-web-routes.js 头部说明）。此处保存不会修改任何设置。</p></div><div class="footer"><span id="status"></span><button id="cancel" type="button">关闭</button></div>
 <script>const cfg=${configJson};function send(action){location.href='haituo-settings://'+action+'?value='+encodeURIComponent(JSON.stringify(cfg))}const close=()=>send('close');document.getElementById('close').onclick=close;document.getElementById('cancel').onclick=close;addEventListener('keydown',e=>{if(e.key==='Escape')close()});</script></body></html>`;

@@ -1,33 +1,46 @@
 'use strict';
+/*
+Retargeted from scripts/legacy/key-recovery.test.cjs.
+
+The parked preamble sliced `function Fv()` .. `\nfunction Lv` out of bundles/main.js and vm-ran it against the
+splice's borrowed locals (`p`=electron, `X`=logger, `f`=crypto, `$u`=profile, `ud`/`fd`=config read/write,
+`lg`/`ug`=the two error classes, `Lv`=the decryption dialog). That slice is gone — and it was never Signal's
+getSQLKey. Measured against the official 8.36.0 core: upstream ships a 1594-byte getSQLKey with no profile
+term in its encrypt gate, no preserved recovery key, no round-trip verification and no encrypt-throw guard.
+Those five behaviours were Haituo's replacement, and they are what every test below pins, so the region had to
+be ported rather than re-anchored: src/app/js/haituo-child-routes.js → getSQLKey()/generateDatabaseKey().
+
+Only the preamble changed. The assertions and failure messages are word for word, with one mechanical rename:
+`ctx.Iv()` (the splice's minified name) becomes `readKey()`, which calls the exported function with the same
+stub set the vm context used to provide. No assertion was weakened or dropped.
+*/
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const fs=require('node:fs'),vm=require('node:vm'),crypto=require('node:crypto');
-const code=fs.readFileSync(__dirname+'/../src/app/bundles/main.js','utf8');
-const start=code.indexOf('function Fv()'),end=code.indexOf('\nfunction Lv',start);
-assert.ok(start>=0&&end>start,'getSQLKey slice found');
-const slice=code.slice(start,end);
+const crypto=require('node:crypto');
+const {getSQLKey}=require('../src/app/js/haituo-child-routes.js');
 
 function makeContext({platform='darwin',config=new Map(),safeStorage,profile='signal-main'}){
   const store=config;
-  const ctx={
-    Buffer,console,
-    process:{platform,env:{}},
-    n:{Lt:{isLinux:()=>false}},
-    a:{S:()=>true,y:()=>'production'},
-    $u:profile,
-    p:{app:{isPackaged:true},safeStorage},
-    f:{randomBytes:n=>crypto.randomBytes(n)},
-    X:{info(){},warn(){},error(){}},
-    lg:class SafeStorageBackendChange extends Error{},
-    ug:class SafeStorageDecryptionError extends Error{},
-    Lv:()=>'continue',
-    ud:key=>store.get(key),
-    fd:(key,value)=>{value===void 0?store.delete(key):store.set(key,value)},
+  // The parked suite fed `process.platform` through the vm context; the ported function reads the real one, so
+  // it is pinned for the duration of the call and restored in the finally below.
+  let restored = false;
+  const restore = () => { if (!restored) { restored = true; Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true, writable: true }); } };
+  Object.defineProperty(process,'platform',{value:platform,configurable:true,writable:true});
+  const deps={
+    electron:{app:{isPackaged:true},safeStorage},
+    crypto:{randomBytes:n=>crypto.randomBytes(n)},
+    log:{info(){},warn(){},error(){}},
+    profile,
+    isLinux:()=>false,
+    readConfig:key=>store.get(key),
+    writeConfig:(key,value)=>{value===void 0?store.delete(key):store.set(key,value)},
+    SafeStorageBackendChange:class SafeStorageBackendChange extends Error{},
+    SafeStorageDecryptionError:class SafeStorageDecryptionError extends Error{},
+    decryptionChoice:()=>'continue',
   };
-  vm.createContext(ctx);
-  vm.runInContext(slice,ctx);
-  return ctx;
+  return {config,Iv:()=>{try{return getSQLKey(deps)}finally{restore()}}};
 }
+const originalPlatform=Object.getOwnPropertyDescriptor(process,'platform').value;
 function goodStorage(){
   return {
     isEncryptionAvailable:()=>true,

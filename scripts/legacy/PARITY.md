@@ -19,6 +19,8 @@ injection layer and its assertions run against the real module instead of a bund
 | `config-secret-save.test.cjs` | same module → `apply()` + `requireResolved()` |
 | `protected-config.test.cjs` | `src/app/js/haituo-protected-store.js` → `read()`, `write()`, `recover()` (P0-02 write gate, round-trip-verified encryption, quarantine-never-delete) |
 | `sqlkey-encrypt-fallback.test.cjs` | `haituo-protected-store.js` write path (P1-07: an `encryptString` throw must not abort startup) |
+| `translate-core.test.cjs`, `translation-validation.test.cjs` | `src/app/js/haituo-translate-engine.js` (TEXT-01/02/03, ROUTE-01/02/03, POOL-04..07, CACHE-01) behind `src/app/js/haituo-translate-routes.js`; the vm/slice preamble became `require('../src/app/js/haituo-translate-engine.js')` and the splice's bundle-local bindings became mutable seams on that module's exports |
+| `pool-save-panel` (was split out of `translation-pools-pause.test.cjs`) | PANEL-01 → `haituo-settings-panel.js` `poolPatch()`, PANEL-02 → `enqueueSave()`/`savePatch()`; both now run in `scripts/settings-panel.test.cjs` as real clicks on real pool rows (pause toggle, blurred model field, add-row button) instead of a preload slice, so the file itself is gone rather than moved back. `chatTranslationProvider:changed.primary[0]` is pinned by its replacement: a save whose head row is paused must name the second entry, and an all-paused pool must not rewrite the selection at all. The remaining pools tests never touched the splice and stayed in `scripts/translation-pools-pause.test.cjs`. |
 
 These four need only their preamble swapped from "read bundle, slice text, `vm.runInNewContext`" to
 `require('../src/app/js/haituo-settings.js').create({ ... })` / `create({ fs, path, electron, log })` from
@@ -28,10 +30,22 @@ These four need only their preamble swapped from "read bundle, slice text, `vm.r
 
 | suite | behaviour that must come back, and where it goes |
 | --- | --- |
-| `translate-core`, `translation-validation` | `haituoTranslateWithMode`, `haituoRunProvider`, chunking, `finish_reason=length`, pool rotation and validation → `js/haituo-translate.js` behind bridge routes |
 | `voice-endpoint`, `voice-capture-hook` | VOICE-01..05: HTTPS-or-loopback endpoint rule, `audio/transcriptions` path, capture hook memory bounds → bridge route + renderer hook |
 | `attachment-ipc-scope`, `media-permission`, `signal-message-record-sql`, `preview-concurrency`, `screenshot`, `key-recovery`, `network`, `default-embedded-launch`, `web-loading-effect`, `inprocess-view-lifecycle`, `wa-attach-handler`, `wa-crash-isolation`, `wa-rollback`, `preload-completion` | the corresponding caisheng/webview/WhatsApp/attachment blocks from the splice, ported to `js/haituo-bridge.js` routes and the boot/renderer layers |
 | `windows-staging` | replaced, not ported: it asserted the retired `prepare-windows.py` re-splice and that `package.json:version` carried the release number. The new version model (Signal's number stays, `haituoVersion` travels) is covered by `scripts/version-model.test.cjs` and by the `PACKAGED-VERSION` check in `scripts/capture-ui-electron.cjs`. |
+
+## Parked during the 1.7.5 suite retargeting (this branch)
+
+Each row below is a suite (or part of one) whose splice region has no injection-layer owner yet. The behaviour
+stays pinned here so nobody ships the regression twice-removed; the named file is where the port must land, and
+the suite moves back to `scripts/` when it can drive that module instead of `git show acba10a4:` bundle text.
+
+| suite | behaviour pinned, why it cannot run, and the file the port must land in |
+| --- | --- |
+| `signal-composer-sync` | COMPOSER-01..03: the quick-pair composer sync (`haituoQuickPairRef`, `haituoQuickNormalized`) spliced into the Signal renderer bundle. `src/app/bundles/main.js` is publisher bytes again, and `grep -rn "haituoQuickPairRef\|haituoQuickNormalized" src/app/js/` returns nothing — the injected page source does not carry the behaviour yet. Port target: `src/app/js/haituo-renderer.js` (WhatsApp's equivalent already lives in `src/app/js/caisheng-webview-preload.js:659` as `haituoPairQuickComposer`). |
+| `window-start-tray` | WIN-01: launching with `--start-in-tray` must not show the main window. The gate was `if (!process.argv.includes('--start-in-tray'))` around the splice's `show()`; `src/app/js/haituo-window-guards.js` exports `keepShellVisibleAllowed` but no boot-time show gate, and `haituo-boot.js` never reads the flag. Port target: `src/app/js/haituo-boot.js` using `isBackgroundLaunch` from `src/app/js/haituo-window-guards.js`. |
+| `window-second-instance` | WIN-02: a second instance asks the first to add itself as a login item before showing. Sliced from the splice's `second-instance` handler; `haituo-window-guards.js:secondInstanceShouldShow` exists but has no caller in `src/app/js/`, so there is nothing to drive. Port target: `src/app/js/haituo-boot.js` (single-instance lock + `app.setLoginItemSettings`). |
+| `window-auto-launch` | WIN-03: `haituoDisableLegacyAutoLaunch` neutralised Signal's own login-item writes so Haituo owns the flag. That function exists only in the retired splice (`grep -rn haituoDisableLegacyAutoLaunch src/app/js/` is empty). Port target: `src/app/js/haituo-window-guards.js`, wired from `src/app/js/haituo-boot.js`. |
 
 ## Retired build scripts
 

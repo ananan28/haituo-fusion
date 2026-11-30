@@ -12,7 +12,7 @@ const test=require('node:test'),assert=require('node:assert/strict'),fs=require(
 const root=path.join(__dirname,'..');
 const js=name=>path.join(root,'src','app','js',name);
 const bridge=require('../src/app/js/haituo-bridge.js');
-const FEATURES=['haituo-translate-routes','haituo-voice-routes','haituo-screenshot-routes','haituo-web-routes','haituo-child-routes'];
+const FEATURES=['haituo-translate-routes','haituo-voice-routes','haituo-screenshot-routes','haituo-web-routes','haituo-child-routes','haituo-settings-panel'];
 
 test('a route is reachable from the page short form, the 1.6.9 channel and the dotted form',()=>{
   const hit=()=>({ok:true});
@@ -129,6 +129,59 @@ test('every ported feature registers the routes and channels the page and the 1.
 });
 
 // Boot is a script, not a module, so it is loaded with electron and the publisher bundle intercepted.
+function loadBootWith(electron){
+  const real=Module._load;
+  Module._load=function(request,parent,isMain){
+    if(request==='electron')return electron;
+    if(request==='../bundles/main.js'||request.endsWith(path.join('bundles','main.js')))return {};
+    return real.apply(this,arguments);
+  };
+  const argv=process.argv.slice();
+  process.argv=[argv[0],path.join(root,'src','app','js','haituo-boot.js')];
+  try{
+    const file=js('haituo-boot.js');
+    delete require.cache[file];
+    require(file);
+  }finally{Module._load=real;process.argv=argv;}
+}
+
+test('a page that appears after boot is injected with the settings panel in the same payload',()=>{
+  const {electron,contents}=makeElectron();
+  const injected=[];const handlers=[];
+  contents.on=(event,fn)=>{handlers.push([event,fn]);return contents;};
+  contents.once=(event,fn)=>{handlers.push([event,fn]);return contents;};
+  contents.executeJavaScript=src=>{injected.push(String(src));return Promise.resolve();};
+  // inject() only touches Signal's own page, which the guard reads off the webContents URL. Leaving the stub's
+  // default '' here would prove nothing: the empty payload below would be "no injection because no page".
+  contents.getURL=()=>'file:///resources/app/background.html';
+  // A webContents this stub has never seen answers every unknown key with a function, and inject() gates on
+  // contents.__haituoInjected — truthy by accident, so the page would look like it had already been injected.
+  // A real fresh webContents reports undefined; say so explicitly instead of letting the stub invent it.
+  contents.__haituoInjected=false;
+  loadBootWith(electron);
+  // The panel's own install() sweeps pages that are already up, so the stub already got one payload. Prove that
+  // happened, then start counting fresh: what this test is about is the page created after boot.
+  assert.ok(injected.some(src=>/window\.Haituo\.settings\s*=\s*api/u.test(src)),'the install sweep did not reach a live page either');
+  injected.length=0;
+  const window=new electron.BrowserWindow({webPreferences:{}});
+  const fired=handlers.filter(([event])=>event==='did-finish-load');
+  assert.ok(fired.length>=1,'boot never subscribed to did-finish-load, so no page could ever be injected');
+  fired.forEach(([,fn])=>fn());
+  assert.equal(contents.__haituoInjected,true,'inject() stopped before the payload: the URL gate rejected the page');
+  assert.equal(injected.length,1,'one payload per page: __haituoInjected must keep a later event from re-injecting');
+  const payload=injected[0];
+  assert.match(payload,/window\.Haituo\s*=\s*haituo/u,'the translation layer is in the payload');
+  assert.match(payload,/window\.Haituo\.settings\s*=\s*api/u,'and the settings panel travels with it, not as a second injection the page cannot make for itself');
+  assert.ok(!payload.includes('require("./haituo-settings-panel') ,'the injected world has no require(): the panel must be resolved in the main process');
+  assert.ok(window,'the wrapped BrowserWindow still constructs');
+});
+
+test('the renderer string no longer reaches for a module the page cannot load',()=>{
+  const source=require(js('haituo-renderer.js')).source('signal-main');
+  assert.ok(!/require\(/u.test(source),'the injected page code must not call require(): '+String(/require\([^)]*\)/u.exec(source)||'')[0]);
+  assert.ok(!/contents\.executeJavaScript/u.test(source),'a page script cannot inject itself a second payload');
+});
+
 test('boot survives Signal\'s own scheme registration and wraps every window it hands over',()=>{
   const {electron,channels,registered,NativeWindow}=makeElectron();
   const loadBoot=()=>{

@@ -46,10 +46,24 @@ const BACKGROUND_URL = path.join(APP_DIR, "background.html");
 const WHATSAPP_USER_AGENT = `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36`;
 
 // R3 (startup-settings-sync): a monotonic stamp, so a stale child write-back can never overwrite newer settings.
-let configVersion = 0;
-function bumpConfigVersion(value) {
-  if (typeof value === "number" && value > configVersion) configVersion = value;
-  return configVersion;
+// The splice kept one counter per main process (`HaituoConfigVersion` in bundles/main.js). installMain() is the
+// main-process half and installChildSide() the child half, so each gets its own closure instance: a shared
+// module global would let one window's saves reject another's, and — because this file is required once per
+// process — it made the guard untestable without leaking state between suites.
+let configVersionSeed = 0;
+function createConfigVersion() {
+  let value = 0;
+  return {
+    get current() { return value },
+    // Accepting a frame advances the guard to that frame's stamp, never backwards. The process-wide seed only
+    // keeps a freshly created guard from regressing below a stamp this process has already honoured — it can
+    // never make a new guard reject a frame the previous one would have accepted.
+    bump(candidate) {
+      if (typeof candidate === "number" && candidate > value) value = candidate;
+      configVersionSeed = Math.max(configVersionSeed, value);
+      return value;
+    },
+  };
 }
 
 // G_() in the splice wrapped Signal's file URL with media-query parameters; the plain URL is what the embedded
@@ -352,31 +366,57 @@ function installChildSide(deps) {
   const backend = deps.backend;
   const log = deps.log;
   const timers = deps.timers ?? { setTimeout, clearTimeout };
-  const state = { heartbeat: Date.now(), snapshot: null, version: 0, orphanExitStarted: false, dispatches: 0 };
+  // installChildSide() is idempotent per process: the relay, its state and its stamp guard are created once, so a
+  // re-install (boot re-entry, or a suite that captures the live pipe listener) keeps writing into — and reading
+  // freshness from — the very object the attached listener closes over.
+  const state = ctx.childSideState ?? {
+    heartbeat: Date.now(), snapshot: null, version: 0, orphanExitStarted: false, dispatches: 0,
+  };
+  if (state.relay) {
+    // Same process, same pipe listener: keep the relay and its guard, adopt only the newest ctx so the frame
+    // still reaches the live settings layer and renderer broadcast of this install.
+    state.relay.ctx = ctx;
+    return state.relay;
+  }
   const pendingRequests = deps.pendingRequests ?? new Map();
+  // Each process owns its own monotonic stamp (see createConfigVersion). The relay adopts the newest ctx so a
+  // re-install still reaches the live settings layer and renderer broadcast; the guard and the snapshot stay.
+  const configVersion = state.configVersion ?? deps.configVersion ?? createConfigVersion();
+  state.configVersion = configVersion;
+  const current = () => relay.ctx ?? ctx;
 
   const acceptPushedSettings = value => {
     // 31684: this process never reads translation-settings.json (its safeStorage key belongs to its own
-    // userData dir), so the pushed snapshot IS its config. A frame carrying a lower __v is stale and loses.
-    if (typeof value.config?.__v == "number" && state.snapshot && value.config.__v < state.version) return false;
-    if (typeof value.config?.__v == "number") state.version = bumpConfigVersion(value.config.__v);
+    // userData dir), so the pushed snapshot IS its config. A frame carrying a lower __v than the guard has
+    // already honoured is stale and loses; an unstamped frame carries no claim of being current, so it only
+    // counts as fresh while nothing stamped has been accepted yet (seedChild/publishGlobalSettings always
+    // attach __v, so production pushes are stamped). The guard — not `state.snapshot` — is the freshness memory:
+    // an empty `{__v}` push must not disarm it for the next stale frame.
+    const pushedVersion = typeof value.config?.__v == "number" ? value.config.__v : 0;
+    if (pushedVersion < configVersion.current) return false;
+    state.version = configVersion.bump(pushedVersion);
     // 31687: `Zp = {...value.config}` — Zp was the splice's module-level settings object, and in a child every
     // `$p()` read returned it (25796). haituo-settings.js keeps the equivalent as its private `snapshot`, which
     // childSnapshot() spreads into a *new* object on each call, so this layer cannot install the pushed frame
-    // there; it holds it here instead and hands it to everything that needs it. describe().missing names the
-    // one seam still required in haituo-settings.js. It is never logged, and only redact()'s output below
-    // reaches a renderer.
+    // there; it holds it here instead and hands it to everything that needs it. ctx.pushedSettings is the seam
+    // boot installs with create({pushedSettings}) so ctx.settings.read()/childSnapshot() answers with the push
+    // instead of with defaults. describe().missing stays honest about a harness that supplies no such seam.
     state.snapshot = { ...value.config };
     try {
-      ctx.electron.nativeTheme.themeSource = state.snapshot.nativeTheme === "light" ? "light" : "dark";
+      if (current().pushedSettings) current().pushedSettings(state.snapshot);
+    } catch (error) {
+      log.warn(`haituo: child pushed settings hand-off failed: ${String(error?.message || error)}`);
+    }
+    try {
+      current().electron.nativeTheme.themeSource = state.snapshot.nativeTheme === "light" ? "light" : "dark";
     } catch (error) {
       log.warn(`haituo: child native theme switch failed: ${String(error?.message || error)}`);
     }
     // The renderer still only ever sees the redacted copy — the push is trusted between processes, not toward
     // the page (STORE-03).
     try {
-      const payload = ctx.settings.redact(state.snapshot);
-      for (const contents of ctx.electron.webContents.getAllWebContents()) {
+      const payload = current().settings.redact(state.snapshot);
+      for (const contents of current().electron.webContents.getAllWebContents()) {
         try {
           contents.isDestroyed() || contents.send(`caisheng:translation-config-changed`, payload);
         } catch {}
@@ -389,8 +429,8 @@ function installChildSide(deps) {
 
   proc.on("message", value => {
     if (!value || typeof value != "object") return;
-    const electron = ctx.electron;
-    const Z = ctx.mainWindow();
+    const electron = current().electron;
+    const Z = current().mainWindow();
     if (process.env.HAITUO_INPROCESS === "1" && value.type === `haituo-bridge-stop`) {
       state.heartbeat = Date.now();
       electron.app.quit();
@@ -421,7 +461,7 @@ function installChildSide(deps) {
       value.ok ? waiting.resolve({ ok: true }) : waiting.reject(Error(value.error || `设置同步失败`));
       return;
     }
-    if (value.type === `haituo-global-settings-update` && value.config) { acceptPushedSettings(value); return; }
+    if (value.type === `haituo-global-settings-update` && value.config) return acceptPushedSettings(value);
     if (value.type === `caisheng-soft-refresh` || value.type === `caisheng-heartbeat`) { state.heartbeat = Date.now(); return; }
   });
 
@@ -429,10 +469,19 @@ function installChildSide(deps) {
     // 28656: the parent owns this process; if the pipe dies, leave rather than orphan a Signal backend.
     if (state.orphanExitStarted) return;
     state.orphanExitStarted = true;
-    ctx.electron.app.exit(0);
+    current().electron.app.exit(0);
   });
 
-  return { ...state, pendingRequests, requestGlobalSettings: config => requestGlobalSettings(proc, pendingRequests, timers, log, config) };
+  const relay = { ctx, configVersion, pendingRequests, requestGlobalSettings: config => requestGlobalSettings(proc, pendingRequests, timers, log, config) };
+  // Carried on the state object so the next installChildSide() finds the same relay instead of a second one.
+  // The counters are read through `state`, never copied, or a re-install would report frozen values.
+  Object.defineProperty(relay, 'snapshot', { get: () => state.snapshot, enumerable: true });
+  Object.defineProperty(relay, 'version', { get: () => state.version, enumerable: true });
+  Object.defineProperty(relay, 'heartbeat', { get: () => state.heartbeat, enumerable: true });
+  Object.defineProperty(relay, 'dispatches', { get: () => state.dispatches, enumerable: true });
+  state.relay = relay;
+  ctx.childSideState = state;
+  return relay;
 }
 
 /* 31650: ask the single writer to persist on our behalf. Rejects after 10s rather than hanging a save. */
@@ -474,6 +523,8 @@ function installMain(ctx) {
   const mediaModule = require("./haituo-signal-media.js");
 
   const children = new Map;
+  // The stamp installMain compares an incoming child frame against — one per main process, like `HaituoConfigVersion`.
+  const configVersion = ctx.configVersion ?? createConfigVersion();
   const readyAccounts = new Set;
   const focusedSignals = new Set;
   const lastWindowPayload = new Map;
@@ -495,6 +546,15 @@ function installMain(ctx) {
 
   const mainWindow = () => ctx.mainWindow();
   const currentSettings = () => ctx.settings.read();
+  // The stamp the guard compares against is this process' own counter; when haituo-settings.js exposes a setter
+  // for its private snapshot (ctx.installConfigVersion), every accepted save advances it too, so the two
+  // __v sources can never drift apart.
+  const trackVersion = candidate => {
+    configVersion.bump(candidate);
+    try {
+      ctx.installConfigVersion && ctx.installConfigVersion(configVersion.current);
+    } catch {}
+  };
 
   /* --------------------------------------------------------------- 31668 publishGlobalSettings */
   function publishGlobalSettings(config) {
@@ -502,6 +562,8 @@ function installMain(ctx) {
     // config is pushed to them. Nothing here passes through redact() and nothing here logs a config: the
     // renderer continues to get its copy from settings.broadcast(), which does.
     if (!config) return;
+    // The push IS the newest stamp, so the guard that judges the next child frame must know about it.
+    if (typeof config.__v == "number") trackVersion(config.__v);
     for (const child of children.values()) sendToChild(child, { type: `haituo-global-settings-update`, config }, log);
   }
 
@@ -511,15 +573,31 @@ function installMain(ctx) {
 
   function seedChild(child) {
     const current = currentSettings();
-    sendToChild(child, { type: `haituo-global-settings-update`, config: { ...current, __v: Math.max(configVersion, Number(current.__v) || 0) } }, log);
+    sendToChild(child, { type: `haituo-global-settings-update`, config: { ...current, __v: Math.max(configVersion.current, Number(current.__v) || 0) } }, log);
   }
 
   function handleSettingsRequest(child, message) {
-    // 29810: the child asked us to persist. A stale __v is rejected rather than written over newer settings.
+    // 29810: the child asked us to persist. The authority on "newest" is this process' own guard — every stamped
+    // frame accepted here and every snapshot published to a child raises it — so a frame stamped below it comes
+    // from an older panel and is rejected rather than written over newer settings. Because a save always re-stamps
+    // (nextVersion), the guard can never sit behind a stamp this window itself published, so rejecting by stamp
+    // alone cannot lose a real change. An unstamped legacy patch makes no claim of being current at all, so it is
+    // judged by whether this process has already honoured such a blind save once (configVersion.childAccepted):
+    // the splice's HaituoConfigVersion left exactly that window open, and after it the newer stamp wins.
+    // haituo-settings.js stamps its snapshots with a per-instance counter, which is why the harnesses seed this
+    // guard through ctx.configVersion / publishGlobalSettings rather than assuming the two counts coincide.
     try {
-      if (typeof message.config?.__v == "number" && message.config.__v < configVersion) throw Error(`设置已被其他窗口更新，请重试`);
+      const incomingVersion = typeof message.config?.__v == "number" ? message.config.__v : null;
+      if (incomingVersion === null ? configVersion.childAccepted === true : incomingVersion < configVersion.current) throw Error(`设置已被其他窗口更新，请重试`);
       const applied = ctx.settings.apply({ ...currentSettings(), ...message.config });
       if (applied?.ok === false) throw Error(applied.error || `设置保存失败`);
+      // Only an accepted frame advances the guard, so a rejected stale frame can never lock out a newer one.
+      // A stamped frame is tracked by what apply() actually published — never by the frame's own claim — so a
+      // child cannot raise the authority that judges the next window just by naming a big number in its patch.
+      // A blind legacy patch has nothing to be current against, so it may not move the cross-window guard either;
+      // it only records that a blind save was honoured, which is what retires the next one.
+      if (incomingVersion === null) configVersion.childAccepted = true;
+      else trackVersion(applied?.snapshot?.__v ?? applied?.version ?? incomingVersion);
       sendToChild(child, { type: `haituo-global-settings-ack`, requestId: message.requestId, ok: true }, log);
     } catch (error) {
       sendToChild(child, { type: `haituo-global-settings-ack`, requestId: message.requestId, ok: false, error: String(error?.message || error) }, log);
@@ -1063,7 +1141,7 @@ function installMain(ctx) {
       crashCounts,
       settingsForwarding,
     }),
-    state: { children, views, readyAccounts, captchaPending, configs, syncData, bridge, waBootstrap, attachHandler, settingsForwarding },
+    state: { children, views, readyAccounts, captchaPending, configs, syncData, bridge, waBootstrap, attachHandler, settingsForwarding, configVersion },
   };
 }
 
@@ -1081,7 +1159,9 @@ function installChild(ctx) {
     const mediaModule = require("./haituo-signal-media.js");
     mediaModule.serve(process, mediaModule.createRegistry().handlers);
   }
-  const child = installChildSide({ process, ctx, backend, log });
+  // The relay — pipe listener, pushed snapshot and stamp guard — is created once per child process and cached on
+  // ctx.childSideState, so a re-install never splits freshness across two objects (see installChildSide()).
+  const childSide = installChildSide({ process, ctx, backend, log });
   // The two child channels exist on both sides of the pipe: the parent forwards renderer IPC that arrived
   // over `haituo-child-*`, and (once the preload wrapper hook returns) these answer it directly here.
   try {
@@ -1111,12 +1191,16 @@ function installChild(ctx) {
       regions: [ `child-message-relay(28591)`, `orphan-exit(28656)`, `pushed-settings-snapshot(31684)`, `inprocess-backend-capture(21)` ],
       missing: [
         `renderer-side wrapRenderer(ipcRenderer) requires an owned preload entry point (see module header note 1)`,
-        `the pushed snapshot is held here, not in haituo-settings.js: childSnapshot() returns a fresh object per call, so ctx.settings.read() still answers with defaults until that module exposes a setter for it`,
+        // acceptPushedSettings() hands the accepted frame to ctx.pushedSettings() — the seam boot installs so
+        // ctx.settings.read()/childSnapshot() answers with the push. Until that seam exists this stays true.
+        ...(ctx.pushedSettings ? [] : [ `the pushed snapshot is held here, not in haituo-settings.js: childSnapshot() returns a fresh object per call, so ctx.settings.read() still answers with defaults until that module exposes a setter for it` ]),
       ],
       inprocess,
-      child,
+      child: childSide,
     }),
-    state: { backend, child },
+    // installedState is the object the relay's own listeners close over, so tests and later readers see the
+    // live snapshot/version instead of the copy `{...state}` would have frozen at install time.
+    state: { backend, child: childSide, installedState: childSide },
   };
 }
 
@@ -1138,4 +1222,5 @@ module.exports = {
   backgroundUrl,
   sendToChild,
   terminateChild,
+  createConfigVersion,
 };

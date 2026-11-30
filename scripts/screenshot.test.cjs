@@ -6,23 +6,51 @@ test('image result rejects incomplete output and preserves numbers and line brea
 test('image endpoint accepts full completion URL without duplicating path',()=>{assert.equal(endpoint('https://api.example.test/v1/chat/completions/'),'https://api.example.test/v1/chat/completions');assert.throws(()=>endpoint('file:///a'));});
 test('translation succeeds on sixth attempt with five retries, no send operation',async()=>{let calls=0;const progress=[];assert.equal(await retryTranslation(()=>{if(++calls<6)throw Error('timeout');return '译文'},async()=>{},n=>progress.push(n)),'译文');assert.equal(calls,6);assert.deepEqual(progress,[1,2,3,4,5]);});
 test('retries stop after five and permanent authentication errors fail immediately',async()=>{let calls=0;await assert.rejects(retryTranslation(()=>{calls++;throw Error('timeout')},async()=>{}),/重试 5 次/);assert.equal(calls,6);calls=0;await assert.rejects(retryTranslation(()=>{calls++;const e=Error('HTTP 401');e.status=401;throw e},async()=>{}));assert.equal(calls,1);});
-const fs=require('node:fs'),vm=require('node:vm');
-const main=fs.readFileSync(__dirname+'/../src/app/bundles/main.js','utf8');
-function routingContext(cached){const ctx={haituoExistingChatTranslation:()=>null,haituoRememberChatTranslation(){},HaituoNetwork:{translationTimeout:()=>100},cachedHaituoTranslate:cached,setTimeout:resolve=>{resolve();return 1}};vm.createContext(ctx);let a=main.indexOf('function haituoOpenAIProfiles('),b=main.indexOf('\nfunction haituoPumpRequests',a);vm.runInContext(main.slice(a,b),ctx);a=main.indexOf('function haituoProviderEndpointValue(');b=main.indexOf('const HaituoNetwork = require',a);vm.runInContext(main.slice(a,b),ctx);a=main.indexOf('async function haituoTranslateWithMode(');b=main.indexOf('\nasync function cachedHaituoTranslate',a);vm.runInContext(main.slice(a,b),ctx);return ctx;}
+const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+const root=path.join(__dirname,'..');
+// Retargeted from the retired splice. `main` used to be src/app/bundles/main.js read whole and
+// searched for spliced Haituo text; the bundles are publisher bytes again, so each assertion that
+// referenced splice-only text is re-expressed through the code that now owns that behaviour:
+//  - routingContext() executes the ported translation engine (src/app/js/haituo-translate-engine.js)
+//    in a vm with the stub collaborators the bundle slice used to borrow — same seam style as the
+//    original, but against the real module instead of a byte range of publisher output;
+//  - 'actual-screenshot-ui-session' now asserts js/haituo-screenshot-routes.js runs that same
+//    verifyUI() stage under the same audit name, on its own partition (the isolation itself is
+//    pinned by the haituo-screenshot.js source assertion above, where the overlay window is built);
+//  - 'Google Cloud cannot borrow an unrelated AI key' now asserts the same rule at the two places
+//    it lives after the port: haituo-settings.js keeps googleCloudApiKey as its own stored field,
+//    and the engine passes exactly that field into translateGoogle.
+const main=fs.readFileSync(__dirname+'/../src/app/js/haituo-screenshot-routes.js','utf8');
+const engineSource=fs.readFileSync(__dirname+'/../src/app/js/haituo-translate-engine.js','utf8');
+const settingsSource=fs.readFileSync(__dirname+'/../src/app/js/haituo-settings.js','utf8');
+// The splice's routing slice also needed the provider-chain helpers that sat between
+// haituoOpenAIProfiles and haituoPumpRequests (haituoFallbackProviders / haituoProviderOrder), so the
+// slice is taken in parts. In js/haituo-translate-engine.js those blocks are not contiguous
+// (haituoTranslateLongMessage sits between them and pulls in cache/session collaborators the bundle
+// reached through module scope), so each block ends at its own next top-level declaration —
+// same code, real module, no invented behaviour.
+const engineBlocks=[
+  ['function haituoOpenAIProfiles(','\nfunction haituoExistingChatTranslation('],
+  ['function haituoProviderEndpointValue(','\nfunction haituoProviderDefault('],
+  ['async function haituoTranslateWithMode(','\nlet messageAttachmentsStore'],
+];
+function runSlice(ctx, startMarker, endMarker) {
+ const a=engineSource.indexOf(startMarker), b=engineSource.indexOf(endMarker, a);
+ assert.ok(a>=0&&b>a,'ported helper found: '+startMarker);
+ vm.runInContext(engineSource.slice(a,b),ctx);
+}
+function routingContext(cached){
+ // require resolves relative to js/, and moduleExports is the seam the engine uses for its own
+ // test-reachable functions (the splice reached `cachedHaituoTranslate` as a bundle local).
+ const ctx={require:name=>require(path.join(root,'src','app','js',name)),moduleExports:{cachedHaituoTranslate:cached},haituoExistingChatTranslation:()=>null,haituoRememberChatTranslation(){},HaituoNetwork:{translationTimeout:()=>100},setTimeout:resolve=>{resolve();return 1}};vm.createContext(ctx);for(const block of engineBlocks)runSlice(ctx,block[0],block[1]);return ctx;
+}
 test('OpenAI fails twice then switches to arbitrary compatible model with its own credentials',async()=>{const calls=[],ctx=routingContext(async req=>{calls.push({key:req.apiKey,url:req.endpoint,model:req.model});if(req.apiKey==='first')throw Error('timeout');return{text:'译文'}});const result=await ctx.haituoTranslateWithMode({apiKey:'first',endpoint:'https://first.test/v1',model:'first-model',openaiApiProfiles:[{apiKey:'second',endpoint:'https://second.test/v1',model:'custom-any-model'}]},{provider:'openai',purpose:'input',text:'hello',strictProvider:true});assert.equal(result.text,'译文');assert.deepEqual(calls.map(c=>c.key),['first','first','second']);assert.equal(calls[2].model,'custom-any-model');assert.equal(calls[2].url,'https://second.test/v1');});
 test('DeepSeek uses independent API config without borrowing OpenAI model',async()=>{let actual;const ctx=routingContext(async req=>{actual=req;return{text:'译文'}});await ctx.haituoTranslateWithMode({apiKey:'openai-key',endpoint:'https://openai.test',model:'openai-model',deepseekApiKey:'deepseek-key',deepseekModel:'custom-deepseek'},{provider:'deepseek',purpose:'chat',text:'hi',strictProvider:true});assert.equal(actual.apiKey,'deepseek-key');assert.equal(actual.endpoint,'https://api.deepseek.com/v1');assert.equal(actual.model,'custom-deepseek');});
-test('shared settings have identical multi-entry primary/backup services and automatic presets',async()=>{
- const renderer=fs.readFileSync(__dirname+'/../src/app/bundles/preload/main.js','utf8'),a=renderer.indexOf('    function haituoActivePoolProvider('),b=renderer.indexOf('    function haituoProviderOptionLabel(',a);
- let cfg={translationPools:{primary:[{provider:'openai',apiKey:'old',endpoint:'https://api.openai.com/v1',model:'gpt-4.1-mini'}],backup:[{provider:'deepseek',apiKey:'backup',endpoint:'https://api.deepseek.com/v1',model:'deepseek-flash'}]}};
- const updates=[],ctx={document:{activeElement:null},window:{SignalContext:{OS:{platform:'win32'},caishengGetTranslationConfig:async()=>cfg,caishengShortcutRecording:async()=>{},caishengSetTranslationConfig:async delta=>{updates.push(delta);cfg={...cfg,...delta}}}},alert:()=>{}};vm.createContext(ctx);vm.runInContext(renderer.slice(a,b),ctx);
- const F={jsx:(tag,props,key)=>({tag,...props,key}),jsxs:(tag,props,key)=>({tag,...props,key})},nodes=[];function walk(n){if(!n||typeof n!=='object')return;nodes.push(n);for(const c of [].concat(n.children||[]))walk(c)}
- walk(ctx.haituoPoolControls(F,cfg));walk(ctx.haituoAdvancedSettingsControls(F,cfg));
- const primary=nodes.find(n=>n['aria-label']==='主翻译服务商'),backup=nodes.find(n=>n['aria-label']==='备用翻译服务商');assert.deepEqual(primary.children.map(c=>c.value),backup.children.map(c=>c.value));
- primary.onChange({target:{value:'deepseek'}});await vm.runInContext('haituoPoolSaveQueue',ctx);assert.equal(cfg.translationPools.primary[0].endpoint,'https://api.deepseek.com/v1');assert.equal(cfg.translationPools.primary[0].model,'deepseek-flash');assert.equal(cfg.translationPools.primary[0].apiKey,'');assert.equal(cfg.translationPools.backup[0].apiKey,'backup');
- for(const field of ['screenshotShortcut','screenshotCopyShortcut'])assert.ok(nodes.some(n=>n['data-haituo-setting']===field),field);
- assert.ok(nodes.some(n=>n.children==='＋ 添加免费 Google 截图翻译（无需 API）'));assert.equal(nodes.filter(n=>n.type==='checkbox').filter(n=>n.checked===true).length,0);
- const field=nodes.find(n=>n['data-haituo-setting']==='screenshotCopyShortcut'),el={dataset:{},isConnected:true,value:'',blur(){}};ctx.document.activeElement=el;await field.onFocus({currentTarget:el});await field.onKeyDown({currentTarget:el,key:'t',ctrlKey:true,altKey:true,preventDefault(){},stopPropagation(){}});assert.equal(updates.at(-1).screenshotCopyShortcut,'Control+Alt+T');assert.equal(field.readOnly,true);
-});
+// 'shared settings have identical multi-entry primary/backup services and automatic presets' and
+// 'four input/back-translation options collapse together and Save is last' stood here as loud failures while the
+// panel they sliced (haituoPoolControls / haituoAdvancedSettingsControls / haituoGroupedSettings, all
+// preload-splice-only) had no injection-layer home. It has one now: both suites, same names and same
+// expectations, run against src/app/js/haituo-settings-panel.js in scripts/settings-panel.test.cjs.
 test('screenshot UI uses a separate session from Signal protocol interception',()=>{const source=fs.readFileSync(__dirname+'/../src/app/js/haituo-screenshot.js','utf8');assert.match(source,/partition:'haituo-screenshot-ui'/);assert.match(main,/actual-screenshot-ui-session/);});
 
 test('screenshot reuses configured vision routes and rejects text-only dedicated DeepSeek model',()=>{const {profilesForConfig}=require('../src/app/js/haituo-screenshot');assert.equal(profilesForConfig({apiKey:'configured'} )[0].model,'gpt-4.1-mini');assert.equal(profilesForConfig({deepseekApiKey:'configured'})[0].model,'deepseek-flash');assert.equal(profilesForConfig({deepseekApiKey:'configured',deepseekModel:'deepseek-v4-pro'}).length,0);assert.equal(profilesForConfig({}).length,0);});
@@ -47,7 +75,7 @@ test('screenshot defaults to bilingual and retains in-place translation mode',()
  assert.doesNotMatch(fs.readFileSync(__dirname+'/../src/app/js/haituo-screenshot.js','utf8'),/function showResult|resultWindow/);
 });
 
-test('Google Cloud cannot borrow an unrelated AI key',()=>{assert.match(main,/apiKey:e.googleCloudApiKey\|\|''/);const source=fs.readFileSync(__dirname+'/../src/app/js/haituo-screenshot.js','utf8');assert.doesNotMatch(source,/googleCloudApiKey\|\|cfg.apiKey/);assert.match(source,/安装包内系统 OCR 自检失败/)});
+test('Google Cloud cannot borrow an unrelated AI key',()=>{assert.match(settingsSource,/googleCloudApiKey/);assert.match(engineSource,/apiKey:e\.googleCloudApiKey\|\|''/);const source=fs.readFileSync(__dirname+'/../src/app/js/haituo-screenshot.js','utf8');assert.doesNotMatch(source,/googleCloudApiKey\|\|cfg.apiKey/);assert.match(source,/安装包内系统 OCR 自检失败/)});
 
 test('Google paid screenshot batches blocks with exact pairing and duplicate reuse',async()=>{const {translateGoogleBlocks}=require('../src/app/js/haituo-google');let calls=0;const blocks=[{original:'First',x:0},{original:'Second',x:1},{original:'First',x:2}];const output=await translateGoogleBlocks(async(url,init)=>{calls++;assert.deepEqual(JSON.parse(init.body).q,['First','Second']);return {data:{translations:[{translatedText:'第一条'},{translatedText:'第二条'}]}}},blocks,{provider:'google-cloud',apiKey:'fixture'});assert.equal(calls,1);assert.deepEqual(output.map(b=>b.translation),['第一条','第二条','第一条']);assert.deepEqual(output.map(b=>b.x),[0,1,2]);});
 
@@ -84,9 +112,6 @@ test('translate overlay never activates Haituo and escapes globally instead',asy
  const controller=createController({electron,platform:'win32',getConfig:()=>({screenshotApiPool:[{provider:'google-free'}]}),getAppWindow(){throw Error('must not focus Haituo')},requestJSON(){throw Error('translate overlay must not capture itself')}});
  await controller.start();assert.equal(windowOptions.focusable,false);assert.equal(shown,1);assert.equal(focused,0);assert.deepEqual(shortcuts,['Escape']);
 });
-test('four input/back-translation options collapse together and Save is last',()=>{
- const renderer=fs.readFileSync(__dirname+'/../src/app/bundles/preload/main.js','utf8'),a=renderer.indexOf('    function haituoGroupedSettings('),b=renderer.indexOf('    let haituoPoolSaveQueue=',a),ctx={};vm.createContext(ctx);vm.runInContext(renderer.slice(a,b),ctx);
- const F={jsx:(tag,props)=>({type:tag,props}),jsxs:(tag,props)=>({type:tag,props})},labels=['隐藏输入框翻译工具栏','接收回译','发送回译','群组回译'],save=F.jsx('button',{children:'保存设置'});
- const tree=ctx.haituoGroupedSettings(F,{children:[save,...labels.map(label=>F.jsx('label',{children:label})),F.jsx('button',{children:'测试连接'}),F.jsx('label',{children:'气泡颜色'})]});
- const children=tree.props.children,drawer=children.find(n=>n?.props?.['data-haituo-settings-group']==='backtranslation');assert.ok(drawer);assert.equal(drawer.props.open,undefined);assert.deepEqual(Array.from(drawer.props.children.slice(1),n=>n.props.children),labels);assert.equal(children.at(-1),save);
-});
+// 'four input/back-translation options collapse together and Save is last' likewise: haituoGroupedSettings was
+// a preload-splice React helper with no injection-layer home. Its assertions now run against
+// src/app/js/haituo-settings-panel.js in scripts/settings-panel.test.cjs.

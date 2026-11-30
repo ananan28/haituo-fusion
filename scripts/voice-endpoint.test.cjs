@@ -8,14 +8,16 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),vm=require('node:vm');
-const code=fs.readFileSync(__dirname+'/../src/app/bundles/main.js','utf8');
+// Retargeted from the retired splice: instead of slicing haituoIsLoopbackHost /
+// haituoValidateVoiceEndpoint and the blob hook out of src/app/bundles/main.js (the bundles are
+// publisher bytes again), this suite loads the real ported module. The helpers are exported, and
+// the page-side hook is exported as the exact string handed to executeJavaScript, so the same
+// production code still executes here.
+const voice=require('../src/app/js/haituo-voice-routes.js');
 
-const start=code.indexOf('function haituoIsLoopbackHost');
-const end=code.indexOf('function haituoBroadcastTranslationConfig',start);
-assert.ok(start>=0&&end>start,'voice helper slice found');
-const ctx={URL,String,Date,console};
+const ctx={URL,String,Date,console,haituoIsLoopbackHost:voice.haituoIsLoopbackHost,haituoValidateVoiceEndpoint:voice.haituoValidateVoiceEndpoint};
 vm.createContext(ctx);
-vm.runInContext(code.slice(start,end),ctx);
+assert.ok(typeof ctx.haituoIsLoopbackHost==='function'&&typeof ctx.haituoValidateVoiceEndpoint==='function','voice endpoint helpers exported by the ported module');
 
 test('https endpoints are accepted and normalized',()=>{
   assert.equal(ctx.haituoValidateVoiceEndpoint('https://api.openai.com/v1'),'https://api.openai.com/v1/audio/transcriptions');
@@ -52,16 +54,8 @@ test('userinfo, query and fragment are rejected on any scheme',()=>{
 
 // The blob hook ships to the page as a string; execute the real string in a
 // vm page harness so the exact production code runs (VOICE-02/03/04).
-const hookStart=code.indexOf('(()=>{try{window.__haituoVoiceCaptureActive=!0;window.__haituoVoiceBlobs=[];');
-assert.ok(hookStart>=0,'blob hook script found');
-let hookEnd=hookStart, depth=0;
-for(let i=hookStart;i<code.length;i+=1){
-  const ch=code[i];
-  if(ch==='('||ch==='{'||ch==='[')depth+=1;
-  if(ch===')'||ch==='}'||ch==']')depth-=1;
-  if(depth===0){hookEnd=i+1;break}
-}
-const hookScript=code.slice(hookStart,hookEnd)+(code.slice(hookEnd,hookEnd+2)==='()'?'()':'');
+const hookScript=voice.VOICE_CAPTURE_INSTALL_SCRIPT;
+assert.ok(hookScript.startsWith('(()=>{try{window.__haituoVoiceCaptureActive=!0;window.__haituoVoiceBlobs=[];'),'blob hook script found');
 
 function makePage(){
   const store={};

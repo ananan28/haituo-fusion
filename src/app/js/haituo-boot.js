@@ -76,7 +76,7 @@ function inject(contents) {
     return;
   }
   const href = String(contents.getURL() || "");
-  // Only Signal's own window gets our renderer layer. The panels (Zoom, WhatsApp, web workspace) load remote
+  // Only Signal's own window gets our renderer layer. The panels (WhatsApp, web workspace) load remote
   // sites and are driven from their own webContents by js/haituo-wa-resident.js.
   if (!/background\.html|^file:/.test(href)) return;
   if (contents.__haituoInjected) return;
@@ -88,9 +88,23 @@ function inject(contents) {
     note("insertCSS failed: " + error.message);
   }
   try {
-    const source = require("./haituo-renderer.js").source(profile);
+    let source = require("./haituo-renderer.js").source(profile);
+    // The settings panel ships in the same payload as the translation layer. The renderer string cannot build it
+    // itself: js/haituo-settings-panel.js lives in the main process and its generator needs ctx, while the
+    // injected world has no require() — the earlier "the panel appends itself" block was dead code that threw on
+    // the first line and was swallowed by its own catch, so every page came up without a panel. Resolved here at
+    // inject time, after REQUIRED_FEATURES has published ctx.haituoSettingsPanel; a missing module still leaves
+    // the translation layer working and boot-info still reports haituo-settings-panel as pending.
+    const panelSource = (() => {
+      try {
+        return ctx.haituoSettingsPanel && ctx.haituoSettingsPanel.source ? ctx.haituoSettingsPanel.source() : "";
+      } catch {
+        return "";
+      }
+    })();
+    if (panelSource) source += panelSource;
     contents.executeJavaScript(source, true).then(() => {
-      note("renderer layer injected");
+      note(panelSource ? "renderer layer injected (with settings panel)" : "renderer layer injected (no settings panel)");
       // A window that appears between two saves still needs the switches it was configured with.
       pushConfig(contents, settings.snapshot());
     }).catch(error => {
@@ -174,6 +188,12 @@ const bridge = require("./haituo-bridge.js");
 const ctx = {
   profile,
   settings,
+  // The child half of the single-writer rule. haituo-child-routes accepts a pushed snapshot only after its
+  // version guard clears it, then hands it here so the child's own settings.read() answers with what main
+  // decided instead of with defaults — without this seam a child window opens an empty settings form and
+  // translates with the wrong provider. receivePushed never persists and never re-broadcasts, so this cannot
+  // echo a frame back to main.
+  pushedSettings: value => settings.receivePushed(value),
   protectedStore,
   electron,
   mainWindow: () => mainWindow,
@@ -197,8 +217,16 @@ const REQUIRED_FEATURES = [
   "haituo-screenshot-routes",
   "haituo-web-routes",
   "haituo-child-routes",
+  // Last, so it can take over the get/set-translation-config channels the translate domain opens and publish
+  // ctx.haituoSettingsPanel before the web domain's window asks for a body.
+  "haituo-settings-panel",
 ];
 const pendingFeatures = [];
+// The features get ctx itself, not a copy: haituo-settings-panel publishes ctx.haituoSettingsPanel, the web
+// domain reads it back when its window is created, and inject() reads it per page. A shallow copy here made
+// every one of those publications land on an object that died with the install call — the panel installed,
+// logged wired routes, and was simply not there for anybody else to find.
+ctx.bridge = bridge;
 for (const name of REQUIRED_FEATURES) {
   if (!fs.existsSync(path.join(__dirname, name + ".js"))) {
     pendingFeatures.push(name);
@@ -206,7 +234,7 @@ for (const name of REQUIRED_FEATURES) {
     continue;
   }
   try {
-    require("./" + name + ".js").install(Object.assign({ bridge }, ctx));
+    require("./" + name + ".js").install(ctx);
   } catch (error) {
     pendingFeatures.push(name + ": " + String((error && error.message) || error));
     log.error("feature install failed for " + name + ": " + String((error && error.stack) || error));

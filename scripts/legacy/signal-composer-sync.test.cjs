@@ -1,4 +1,12 @@
 'use strict';
+// PARKED (1.7.5 retargeting): this suite reads src/app/bundles/preload/main.js, which is publisher 8.36.0 bytes
+// again — `grep -c haituo src/app/bundles/preload/main.js` is 0, so the top-level anchor assert fails the file
+// before any test runs. The behaviour it pins is Signal's quick-pair composer sync (`haituoQuickPairRef`,
+// `haituoQuickNormalized`, the `}, [ haituoQuickText, t ]);` effect): those were React-closure splices, and no
+// injection-layer module carries them yet — `grep -rn "haituoQuickPairRef|haituoQuickNormalized" src/app/js/`
+// returns nothing. The port must land in src/app/js/haituo-renderer.js (the injected page source owns Signal's
+// composer DOM; see PARITY.md). When it does, restore this file to scripts/ and swap only the preamble: slice the
+// pair-sync effect out of haituo-renderer.js instead of the bundle, keep every assertion word for word.
 // 1.6.0: Signal's quick translation box and the message composer are a pair once
 // a translation has been filled in. Emptying either side must clear the other,
 // with the same protections as WhatsApp: manually rewritten translations are

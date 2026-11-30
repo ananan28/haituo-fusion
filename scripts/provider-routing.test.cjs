@@ -5,108 +5,98 @@
 //   - MyMemory quota warnings must surface as failures, not as translations.
 //   - Microsoft region survives load/save, and provider fields stay reachable.
 //   - Credential/cleanup IPC only accepts app frames; webview navigation is locked.
+//
+// Retargeted for 1.7.5. The preamble read src/app/bundles/main.js / bundles/preload/main.js and vm-executed text
+// slices of the splice; both bundles are publisher bytes again. What now owns each behaviour:
+//  - haituoProviderDefault / haituoProviderEndpointValue / haituoMyMemoryText -> src/app/js/haituo-translate-engine.js
+//    (the port kept them as real module exports, so they execute directly — no slice, no vm);
+//  - the splice-local frame guard haituoIsAppFrame -> isAppFrame in src/app/js/haituo-web-routes.js, which is the
+//    module that registers caisheng:login / caisheng:clear-workspace-data;
+//  - the guest navigation lock -> trackWebviewGuest in src/app/js/haituo-child-routes.js.
+// One assertion set could NOT be re-expressed and moved to scripts/legacy/provider-routing-panel.test.cjs: the
+// Microsoft-region mapping lived in the settings panel spliced into the preload bundle. See PARITY.md.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const vm = require('node:vm');
 
 const root = path.join(__dirname, '..');
-const bundle = fs.readFileSync(path.join(root, 'src', 'app', 'bundles', 'main.js'), 'utf8');
-const preload = fs.readFileSync(path.join(root, 'src', 'app', 'bundles', 'preload', 'main.js'), 'utf8');
+const engine = require('../src/app/js/haituo-translate-engine.js');
+const webRoutes = require('../src/app/js/haituo-web-routes.js');
+const childSource = fs.readFileSync(path.join(root, 'src', 'app', 'js', 'haituo-child-routes.js'), 'utf8');
 const webviewPreload = fs.readFileSync(path.join(root, 'src', 'app', 'js', 'caisheng-webview-preload.js'), 'utf8');
 
-function sliceFn(source, startMarker, endMarker) {
-  const start = source.indexOf(startMarker);
-  assert.notEqual(start, -1, `missing ${startMarker}`);
-  const end = source.indexOf(endMarker, start);
-  assert.notEqual(end, -1, `missing end ${endMarker} after ${startMarker}`);
-  return source.slice(start, end);
-}
-
-const routingCode = sliceFn(bundle, 'function haituoProviderEndpointValue', 'function haituoCompatibleEndpoint');
-const appFrameCode = sliceFn(bundle, 'function haituoIsAppFrame', 'function Jp(');
-
-function routingContext() {
-  const ctx = { Error };
-  vm.createContext(ctx);
-  vm.runInContext(routingCode, ctx);
-  return ctx;
-}
-
 test('1.5.8: Qwen and GLM keep their own endpoint and model defaults', () => {
-  const ctx = routingContext();
-  assert.equal(vm.runInContext(`haituoProviderDefault('qwen','endpoint')`, ctx), 'https://dashscope.aliyuncs.com/compatible-mode/v1');
-  assert.equal(vm.runInContext(`haituoProviderDefault('qwen','model')`, ctx), 'qwen-plus');
-  assert.equal(vm.runInContext(`haituoProviderDefault('glm','endpoint')`, ctx), 'https://open.bigmodel.cn/api/paas/v4');
-  assert.equal(vm.runInContext(`haituoProviderDefault('glm','model')`, ctx), 'glm-4.5');
-  assert.equal(vm.runInContext(`haituoProviderDefault('openai','endpoint')`, ctx), 'https://api.openai.com/v1');
-  assert.equal(vm.runInContext(`haituoProviderDefault('deepseek','model')`, ctx), 'deepseek-flash');
-  assert.equal(vm.runInContext(`haituoProviderDefault('groq','endpoint')`, ctx), 'https://api.groq.com/openai/v1');
-  assert.equal(vm.runInContext(`haituoProviderDefault('unknown','endpoint')`, ctx), 'https://api.openai.com/v1');
-  assert.match(bundle, /haituoProviderDefault\(r, `endpoint`\)/u);
-  assert.match(bundle, /haituoProviderDefault\(r, `model`\)/u);
+  assert.equal(engine.haituoProviderDefault('qwen', 'endpoint'), 'https://dashscope.aliyuncs.com/compatible-mode/v1');
+  assert.equal(engine.haituoProviderDefault('qwen', 'model'), 'qwen-plus');
+  assert.equal(engine.haituoProviderDefault('glm', 'endpoint'), 'https://open.bigmodel.cn/api/paas/v4');
+  assert.equal(engine.haituoProviderDefault('glm', 'model'), 'glm-4.5');
+  assert.equal(engine.haituoProviderDefault('openai', 'endpoint'), 'https://api.openai.com/v1');
+  assert.equal(engine.haituoProviderDefault('deepseek', 'model'), 'deepseek-flash');
+  assert.equal(engine.haituoProviderDefault('groq', 'endpoint'), 'https://api.groq.com/openai/v1');
+  assert.equal(engine.haituoProviderDefault('unknown', 'endpoint'), 'https://api.openai.com/v1');
+  // The splice was checked by searching bundle text for the call sites; the same call sites live in the engine now.
+  const engineSource = fs.readFileSync(path.join(root, 'src', 'app', 'js', 'haituo-translate-engine.js'), 'utf8');
+  assert.match(engineSource, /haituoProviderDefault\(r, `endpoint`\)/u);
+  assert.match(engineSource, /haituoProviderDefault\(r, `model`\)/u);
 });
 
 test('1.5.8: a leftover OpenAI address never receives a Qwen/GLM key', () => {
-  const ctx = routingContext();
-  assert.equal(vm.runInContext(`haituoProviderEndpointValue('qwen','https://api.openai.com/v1')`, ctx), '');
-  assert.equal(vm.runInContext(`haituoProviderEndpointValue('glm','https://api.openai.com')`, ctx), '');
-  assert.equal(vm.runInContext(`haituoProviderEndpointValue('qwen','https://dashscope.aliyuncs.com/compatible-mode/v1')`, ctx), 'https://dashscope.aliyuncs.com/compatible-mode/v1');
-  assert.equal(vm.runInContext(`haituoProviderEndpointValue('openai','https://api.openai.com/v1')`, ctx), 'https://api.openai.com/v1');
-  assert.match(bundle, /haituoProviderEndpointValue\(provider, route\.endpoint\)/u);
+  assert.equal(engine.haituoProviderEndpointValue('qwen', 'https://api.openai.com/v1'), '');
+  assert.equal(engine.haituoProviderEndpointValue('glm', 'https://api.openai.com'), '');
+  assert.equal(engine.haituoProviderEndpointValue('qwen', 'https://dashscope.aliyuncs.com/compatible-mode/v1'), 'https://dashscope.aliyuncs.com/compatible-mode/v1');
+  assert.equal(engine.haituoProviderEndpointValue('openai', 'https://api.openai.com/v1'), 'https://api.openai.com/v1');
+  const engineSource = fs.readFileSync(path.join(root, 'src', 'app', 'js', 'haituo-translate-engine.js'), 'utf8');
+  assert.match(engineSource, /haituoProviderEndpointValue\(provider, route\.endpoint\)/u);
 });
 
 test('1.5.8: only OpenAI and DeepSeek use the OpenAI backup-profile chain', () => {
-  assert.match(bundle, /\[`openai`,`deepseek`\]\.includes\(provider\) && haituoOpenAIProfiles\(route\)\.length/u);
-  assert.doesNotMatch(bundle, /\[`openai`,`deepseek`,`qwen`,`glm`\]\.includes\(provider\)/u);
+  const engineSource = fs.readFileSync(path.join(root, 'src', 'app', 'js', 'haituo-translate-engine.js'), 'utf8');
+  assert.match(engineSource, /\[`openai`,`deepseek`\]\.includes\(provider\) && haituoOpenAIProfiles\(route\)\.length/u);
+  assert.doesNotMatch(engineSource, /\[`openai`,`deepseek`,`qwen`,`glm`\]\.includes\(provider\)/u);
 });
 
 test('1.5.8: MyMemory quota and invalid-pair responses fail instead of showing warnings', () => {
-  const ctx = routingContext();
-  const translate = payload => vm.runInContext(`haituoMyMemoryText(${JSON.stringify(payload)})`, ctx);
-  assert.equal(translate({ responseStatus: 200, responseData: { translatedText: ' 你好 ' } }), '你好');
-  assert.equal(translate({ responseData: { translatedText: 'hello' } }), 'hello');
+  assert.equal(engine.haituoMyMemoryText({ responseStatus: 200, responseData: { translatedText: ' 你好 ' } }), '你好');
+  assert.equal(engine.haituoMyMemoryText({ responseData: { translatedText: 'hello' } }), 'hello');
   assert.throws(
-    () => translate({ responseStatus: 429, responseDetails: 'MYMEMORY WARNING: YOU USED ALL AVAILABLE FREE TRANSLATIONS FOR TODAY' }),
+    () => engine.haituoMyMemoryText({ responseStatus: 429, responseDetails: 'MYMEMORY WARNING: YOU USED ALL AVAILABLE FREE TRANSLATIONS FOR TODAY' }),
     /额度|请求被拒绝/u
   );
   assert.throws(
-    () => translate({ responseStatus: 200, responseData: { translatedText: 'MYMEMORY WARNING: YOU USED ALL AVAILABLE FREE TRANSLATIONS FOR TODAY' } }),
+    () => engine.haituoMyMemoryText({ responseStatus: 200, responseData: { translatedText: 'MYMEMORY WARNING: YOU USED ALL AVAILABLE FREE TRANSLATIONS FOR TODAY' } }),
     /额度|请求被拒绝/u
   );
   assert.throws(
-    () => translate({ responseStatus: 403, responseDetails: 'INVALID LANGUAGE PAIR' }),
+    () => engine.haituoMyMemoryText({ responseStatus: 403, responseDetails: 'INVALID LANGUAGE PAIR' }),
     /额度|请求被拒绝|错误状态/u
   );
-  assert.throws(() => translate({ responseStatus: 500 }), /错误状态 500/u);
-  assert.match(bundle, /haituoMyMemoryText\(await Yp\(r\.href, \{\}, a\)\)/u);
-});
-
-test('Microsoft region is preserved across load, save and renderer sync', () => {
-  assert.match(preload, /region: e\.microsoftRegion \|\| e\.region/u, 'save must keep a loaded region');
-  assert.match(preload, /microsoftRegion: e\.microsoftRegion \?\? e\.region \?\? Pve\.microsoftRegion/u, 'initial load must map region');
-  assert.match(preload, /let t = \{ \.\.\.e, openAIModel: e\.model \?\? Pve\.openAIModel, compatibleEndpoint: e\.endpoint \?\? Pve\.compatibleEndpoint, microsoftRegion: e\.microsoftRegion \?\? e\.region \?\? Pve\.microsoftRegion \}/u, 'config pushes must map region');
-  assert.match(preload, /\[ a\.inputTranslationProvider, a\.chatTranslationProvider \]\.includes\(`microsoft`\)/u, 'the Microsoft region field must actually render');
-  assert.match(preload, /\[ a\.inputTranslationProvider, a\.chatTranslationProvider \]\.some\(value => \[ `qwen`, `glm`, `deepseek` \]\.includes\(value\)\)/u, 'the compatible address field must actually render');
+  assert.throws(() => engine.haituoMyMemoryText({ responseStatus: 500 }), /错误状态 500/u);
+  const engineSource = fs.readFileSync(path.join(root, 'src', 'app', 'js', 'haituo-translate-engine.js'), 'utf8');
+  assert.match(engineSource, /haituoMyMemoryText\(await moduleExports\.Yp\(r\.href, \{\}, a\)\)/u,
+    'the quota check has to sit on the real MyMemory response path, not just next to it');
 });
 
 test('credential and cleanup IPC reject webview frames', () => {
-  const ctx = { Error, URL };
-  vm.createContext(ctx);
-  vm.runInContext(appFrameCode, ctx);
-  assert.equal(vm.runInContext(`haituoIsAppFrame('file:///opt/Haituo/resources/app.asar/renderer/index.html')`, ctx), true);
-  assert.equal(vm.runInContext(`haituoIsAppFrame('http://localhost:1234/index.html')`, ctx), true);
-  assert.equal(vm.runInContext(`haituoIsAppFrame('https://web.whatsapp.com/')`, ctx), false);
-  assert.equal(vm.runInContext(`haituoIsAppFrame('https://web.telegram.org/a/')`, ctx), false);
-  assert.equal(vm.runInContext(`haituoIsAppFrame('not a url')`, ctx), false);
-  assert.match(bundle, /caisheng:login[\s\S]{0,260}haituoIsAppFrame\(e\.senderFrame\?\.url \?\? e\.sender\?\.getURL\?\.\(\) \?\? ``\)/u);
-  assert.match(bundle, /caisheng:clear-workspace-data[\s\S]{0,260}haituoIsAppFrame\(e\.senderFrame\?\.url \?\? e\.sender\?\.getURL\?\.\(\) \?\? ``\)/u);
+  // Executed against the module that registers the channels, exactly like the old slice of haituoIsAppFrame.
+  assert.equal(webRoutes.isAppFrame('file:///opt/Haituo/resources/app.asar/renderer/index.html'), true);
+  assert.equal(webRoutes.isAppFrame('http://localhost:1234/index.html'), true);
+  assert.equal(webRoutes.isAppFrame('https://web.whatsapp.com/'), false);
+  assert.equal(webRoutes.isAppFrame('https://web.telegram.org/a/'), false);
+  assert.equal(webRoutes.isAppFrame('not a url'), false);
+  const source = fs.readFileSync(path.join(root, 'src', 'app', 'js', 'haituo-web-routes.js'), 'utf8');
+  // The splice put the guard inline in each handler; the port put it behind guardLoginOrigin/guardClearOrigin,
+  // both fed by senderUrl(), which resolves event.senderFrame.url first — the same precedence the splice used.
+  assert.match(source, /async function login\(_event, incoming\) \{\s*guardLoginOrigin\(senderUrl\(_event\)\);/u);
+  assert.match(source, /async function clearWorkspaceData\(event, partition\) \{\s*guardClearOrigin\(senderUrl\(event\)\);/u);
+  assert.match(source, /if \(eventOrRequest\.senderFrame\) return String\(eventOrRequest\.senderFrame\.url \|\| ""\)/u);
+  assert.match(source, /return String\(eventOrRequest\.sender\?\.getURL\?\.\(\) \|\| ""\)/u);
 });
 
 test('webview gestures must be trusted and foreign navigation leaves the app', () => {
   assert.match(webviewPreload, /const haituoReportGesture = event => \{ if \(!event\?\.isTrusted\) return;/u);
-  assert.match(bundle, /guest\.on\(`will-navigate`, \(event, url\) => \{/u);
-  assert.match(bundle, /host === `web\.whatsapp\.com` \|\| host === `web\.telegram\.org` \|\| host\.endsWith\(`\.whatsapp\.com`\) \|\| host\.endsWith\(`\.telegram\.org`\)/u);
-  assert.match(bundle, /blocked webview navigation[\s\S]{0,120}q_\(url\)/u);
+  // The splice registered this on the bundle's guest handler; haituo-child-routes.js owns guest wiring now.
+  assert.match(childSource, /guest\.on\("will-navigate", \(navEvent, url\) => \{/u);
+  assert.match(childSource, /host === "web\.whatsapp\.com" \|\| host === "web\.telegram\.org" \|\| host\.endsWith\("\.whatsapp\.com"\) \|\| host\.endsWith\("\.telegram\.org"\)/u);
+  assert.match(childSource, /blocked webview navigation[\s\S]{0,120}shell\.openExternal\(url\)/u);
 });

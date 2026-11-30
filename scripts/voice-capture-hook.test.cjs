@@ -5,22 +5,16 @@
 // data, and is cleared when the capture ends.
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const fs=require('node:fs'),vm=require('node:vm');
-const code=fs.readFileSync(__dirname+'/../src/app/bundles/main.js','utf8');
+const vm=require('node:vm');
+// Retargeted from the retired splice: the install/cleanup scripts used to be located by slicing
+// the executeJavaScript template out of src/app/bundles/main.js. js/haituo-voice-routes.js exports
+// those exact strings, so the real production code still runs here and no assertion changed.
+const voice=require('../src/app/js/haituo-voice-routes.js');
 
-function extract(startNeedle,closeNeedle){
-  const at=code.indexOf(startNeedle);
-  assert.ok(at>=0,'hook source found: '+startNeedle);
-  const open=code.lastIndexOf('executeJavaScript(`',at);
-  assert.ok(open>=0,'executeJavaScript call found for '+startNeedle);
-  const bodyStart=open+'executeJavaScript(`'.length;
-  const close=code.indexOf(closeNeedle,at);
-  assert.ok(close>bodyStart,'closing call found for '+startNeedle);
-  return code.slice(bodyStart,close);
-}
-
-const installScript=extract('window.__haituoVoiceBlobHook=!0','`, !0).catch');
-const cleanupScript=extract('window.__haituoVoiceCaptureActive=!1','`, !0)');
+const installScript=voice.VOICE_CAPTURE_INSTALL_SCRIPT;
+const cleanupScript=voice.VOICE_CAPTURE_CLEANUP_SCRIPT;
+assert.ok(installScript.includes('window.__haituoVoiceBlobHook=!0'),'hook source found: window.__haituoVoiceBlobHook=!0');
+assert.ok(cleanupScript.includes('window.__haituoVoiceCaptureActive=!1'),'cleanup source found: window.__haituoVoiceCaptureActive=!1');
 
 function makePage(){
   const win={};

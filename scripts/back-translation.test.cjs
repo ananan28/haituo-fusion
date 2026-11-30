@@ -1,0 +1,449 @@
+'use strict';
+/*
+回译 (back-translation) on the 8.36.0 injection layer — plain node:test, no jsdom.
+
+1.6.9 shipped two different things under this name and only one of them is a message feature:
+
+  * old-preload.js:9341494 and :7326170 — after a translation was produced, a SECOND request went out with
+    targetLanguage `zh-CN` over that translated text, purpose `chat`, and its answer was written back through
+    window.__haituoShowSignalTranslation?.(`回译：${back}`); a rejected request wrote `回译暂时不可用` instead of going
+    quiet. Both branches re-checked x_().backTranslationEnabled and window.__haituoBackPolicyEpoch first, and the
+    group rule came from groupBackTranslationEnabled. That is what this file restores in haituo-renderer.js.
+  * the composer preview node (#haituo-signal-backtranslation-preview, old-preload.js:944332) and the settings
+    drawer titled 输入框与回译 (old-preload.js:911324) — a floating fixed-position card anchored to the input box,
+    which the panel-owned DOM does not have yet; scripts/PARITY.md carries it as its own work item.
+
+Harness style follows scripts/injection-layer.test.cjs: boot/renderer are loaded with Module._load stubbed and
+electron/contents replaced by Proxies. The page string then runs in a vm against a hand-written fake DOM, so the
+assertions below drive the generated renderer source itself, exactly as executeJavaScript will run it.
+*/
+const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path'),vm=require('node:vm'),Module=require('node:module');
+const root=path.join(__dirname,'..');
+const js=name=>path.join(root,'src','app','js',name);
+const bridge=require('../src/app/js/haituo-bridge.js');
+const engine=require('../src/app/js/haituo-translate-engine.js');
+const rendererSource=require(js('haituo-renderer.js')).source('signal-main');
+const bundlePath=path.join(root,'src','app','bundles','preload','main.js');
+const DEBOUNCE=Number((/(\d+)\s*\);\s*\}\s*\)\s*;\s*\n\s*let watching/u.exec(rendererSource)||[ , '120' ])[1]);
+assert.ok(DEBOUNCE>=50&&DEBOUNCE<=2000,'the injected scan must keep a real debounce, measured '+DEBOUNCE+'ms');
+const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+const settle=async rounds=>{for(let i=0;i<(rounds||6);i+=1)await new Promise(resolve=>setImmediate(()=>setImmediate(resolve)))};
+const ON={autoTranslateIncoming:true,backTranslationEnabled:true,groupBackTranslationEnabled:true};
+
+// ------------------------------------------------------------- the 8.36.0 message DOM, byte-measured
+// Every class below occurs verbatim in the bundle we ship, and every offset is asserted in the preflight test at
+// the bottom of this file, because the whole point of the fix is that these are the markers Signal really emits.
+const bubble=(id,text,extra='')=>'<div class="module-message" data-message-id="'+id+'">'
+  +'<div class="module-message__container module-message__container--incoming">'
+  +'<div class="module-message__text">'+text+'</div>'+extra+'</div>'
+  +'<div class="module-message__metadata"><span class="module-message__metadata__date">10:04</span></div></div>';
+// The author avatar container and the author line are the two nodes 8.36.0 renders only for an incoming message
+// in a group conversation, so they are what a group really looks like on this core.
+const groupBubble=(id,text)=>'<div class="module-message" data-message-id="'+id+'">'
+  +'<div class="module-message__author-avatar-container"></div>'
+  +'<div class="module-message__container module-message__container--incoming">'
+  +'<div class="module-message__author"><span>Nick</span></div>'
+  +'<div class="module-message__text">'+text+'</div></div>'
+  +'<div class="module-message__metadata"><span class="module-message__metadata__date">10:04</span></div></div>';
+// A direct message carries neither marker; .module-message__container--targeted is a mention, not a group.
+const targetedBubble=(id,text)=>'<div class="module-message" data-message-id="'+id+'">'
+  +'<div class="module-message__container module-message__container--incoming module-message__container--targeted">'
+  +'<div class="module-message__text">'+text+'</div></div></div>';
+// The quote block is the trap the old TEXT_SELECTOR walked into: .module-message-body__text is not emitted by
+// this core at all, so a body-only selector list cannot mistake a quote for the message.
+const quotedBubble=id=>'<div class="module-message" data-message-id="'+id+'">'
+  +'<div class="module-message__container module-message__container--incoming">'
+  +'<div class="module-message__quote"><div class="module-message-body__text">Quoted words</div></div>'
+  +'<div class="module-message__text">Hello</div></div></div>';
+
+// --------------------------------------------------------------------------- the tiny DOM the layer needs
+function makeDom(html){
+  const store=[];
+  let seq=0;
+  // document is declared before the closures below reference it, so a node built during parse already resolves it.
+  const document=nodeFor('html');
+  function parse(src){
+    const stack=[{children:[],_pending:false}];
+    const tokens=src.split(/(<[^>]*>)/u).filter(Boolean);
+    for(const token of tokens){
+      if(token.startsWith('</')){stack.pop();continue}
+      if(!/^<\w+/u.test(token)){
+        // plain text between tags: it belongs to whatever element is open
+        const top=stack[stack.length-1];
+        if(top&&top._pending)top._ownText+=token;
+        continue;
+      }
+      const name=/^<(\w+)/u.exec(token)[1];
+      const node=nodeFor(name);
+      const classMatch=/class="([^"]*)"/u.exec(token);
+      if(classMatch)node._classes=new Set(classMatch[1].split(/\s+/u).filter(Boolean));
+      const idMatch=/data-message-id="([^"]*)"/u.exec(token);
+      if(idMatch)node._attrs.set('data-message-id',idMatch[1]);
+      const testId=/data-testid="([^"]*)"/u.exec(token);
+      if(testId)node._attrs.set('data-testid',testId[1]);
+      stack[stack.length-1].children.push(node);
+      if(/\/>$/u.test(token))continue;
+      stack.push(node);
+      // Anything up to the next tag is this element's own text, which is how a body reaches .module-message__text.
+      node._pending=true;
+    }
+    return stack[0].children;
+  }
+  function nodeFor(name){
+    const classes=new Set();
+    const node={
+      tagName:String(name||'div').toUpperCase(),children:[],_parent:null,_classes:classes,_attrs:new Map(),_ownText:'',
+      get classList(){return {contains:c=>this._classes.has(c),add:c=>this._classes.add(c),remove:c=>this._classes.delete(c)}},
+      get className(){return [...this._classes].join(' ')},
+      set className(value){this._classes=new Set(String(value).split(/\s+/u).filter(Boolean))},
+      // A real element holds its own text plus its children's; a mounted node only ever has _ownText.
+      get textContent(){return this._ownText+this.children.map(child=>child.textContent).join('')},
+      set textContent(value){this.children.length=0;this._ownText=String(value)},
+      setAttribute(key,value){this._attrs.set(key,String(value))},
+      getAttribute(key){return this._attrs.has(key)?this._attrs.get(key):null},
+      closest(selector){let at=this;while(at){if(matchesSimple(at,selector))return at;at=at._parent}return null},
+      querySelector(selector){const found=queryAll(this,selector);return found.length?found[0]:null},
+      querySelectorAll(selector){return queryAll(document,selector)},
+      insertAdjacentElement(position,node){
+        const parent=this._parent;
+        if(!parent)return void store.push(['insert-orphans',position]);
+        const index=parent.children.indexOf(this);
+        if(position==='afterend')parent.children.splice(index+1,0,node);
+        else parent.children.push(node);
+        node._parent=parent;
+        document._index();
+        store.push(['insert',position,node]);
+        return node;
+      },
+      appendChild(node){node._parent=this;this.children.push(node);document._index();return node},
+      remove(){const parent=this._parent;if(!parent)return;const i=parent.children.indexOf(this);if(i>=0)parent.children.splice(i,1);this._parent=null;document._index()},
+      contains(node){let at=node;while(at){if(at===this)return true;at=at._parent}return false},
+      addEventListener(){},removeEventListener(){},style:{},dataset:{},
+      get nextElementSibling(){const parent=this._parent;if(!parent)return null;const i=parent.children.indexOf(this);return parent.children[i+1]||null},
+      // The mounted line is found from the message row it was inserted after, so the fake needs both directions.
+      get previousElementSibling(){const parent=this._parent;if(!parent)return null;const i=parent.children.indexOf(this);return parent.children[i-1]||null},
+      get innerText(){return this.textContent},
+    };
+    return node;
+  }
+  function parseSelector(selector){
+    return {simple:String(selector).split(',').map(part=>part.trim()).filter(Boolean)};
+  }
+  // A selector is matched piece by piece: '.a.b' needs both classes, 'div.x' the tag too, '[data-x="y"]' an attr.
+  function matchesSimple(node,token){
+    for(const piece of pieces(token)){
+      if(piece.startsWith('.')){if(!node._classes.has(piece.slice(1)))return false}
+      else if(piece.startsWith('[')){
+        const kv=/\[([^=\]]+)="?([^"\]]*)"?\]/u.exec(piece);
+        if(kv&&node.getAttribute(kv[1])!==kv[2])return false;
+        if(!kv&&!node.getAttribute(piece.slice(1,-1)))return false;
+      }
+      else if(node.tagName!==piece.toUpperCase())return false;
+    }
+    return true;
+  }
+  function pieces(token){
+    const out=[];
+    const re=/^[a-zA-Z][\w-]*|[.#][\w-]+|\[[^\]]+\]/gu;
+    let at=0,m;
+    while((m=re.exec(token))){
+      if(m.index!==at)throw Error('the fake DOM cannot parse the selector piece '+JSON.stringify(token.slice(at,m.index))+' of '+token);
+      out.push(m[0]);
+      at=re.lastIndex;
+    }
+    if(at!==token.length)throw Error('the fake DOM cannot parse the selector '+JSON.stringify(token));
+    return out;
+  }
+  function queryAll(from,selector){
+    const tokens=parseSelector(selector).simple;
+    const out=[];
+    (function walk(node){
+      for(const child of node.children){
+        if(tokens.some(token=>matchesSimple(child,token)))out.push(child);
+        walk(child);
+      }
+    })(from);
+    return out;
+  }
+  document.body=nodeFor('body');
+  document.body._parent=document;
+  document.children.push(document.body);
+  document.documentElement=document;
+  document.addEventListener=()=>{};
+  document.readyState='complete';
+  document.getElementById=id=>queryAll(document,'[id]').find(node=>node.getAttribute('id')===id)||null;
+  for(const top of parse(html)){top._parent=document.body;document.body.children.push(top)}
+  document._index=()=>{seq+=1;return seq};
+  document.querySelectorAll=selector=>queryAll(document,selector);
+  // mount() builds its own node, and the boot badge builds a button; without createElement the injected page
+  // throws inside its .then, the .catch(() => {}) swallows it, and a suite failure reads as "no back request".
+  document.createElement=name=>nodeFor(name);
+  document.contains=node=>{let at=node;while(at){if(at===document)return true;at=at._parent}return false};
+  return {document,store};
+}
+
+// ---------------------------------------------------------------------- the page, driven from the real string
+function mountPage(t,html,options){
+  const opts=options||{};
+  const dom=makeDom(html);
+  const state={config:Object.assign({},ON,opts.config||{}),calls:[],results:[],translate:null};
+  let fetchIndex=0;
+  const stub={
+    document:dom.document,
+    WeakMap,WeakSet,JSON,Object,Array,String,Number,Boolean,Math,Date,RegExp,Error,Promise,Symbol,Map,Set,
+    setTimeout:(fn,ms)=>setTimeout(fn,opts.fast===false?ms:0),clearTimeout:id=>clearTimeout(id),
+    MutationObserver:function Observer(callback){this.observe=function(){};this.disconnect=function(){};stub.__observer=callback},
+    console:{log(){},warn(){},error(){}},
+    fetch(url,init){
+      const name=decodeURIComponent(String(url).split(':///').pop().replace(/^\//u,''));
+      const payload=JSON.parse((init&&init.body)||'null');
+      const slot=fetchIndex++;
+      state.calls.push({name,payload,slot});
+      // The two bootstrap calls the page makes for itself must not eat a scripted translation answer.
+      if(name!=='translate')return Promise.resolve({json:()=>Promise.resolve({ok:true,config:state.config,release:'1.7.5',electron:'33.0',pendingFeatures:[]})});
+      const next=state.results.shift();
+      if(next instanceof Error)return Promise.resolve({json:()=>Promise.reject(next)});
+      if(next&&typeof next.then==='function')return next.then(value=>({json:()=>Promise.resolve(value)}));
+      const answered=next!==undefined?next:(state.translate?state.translate(payload):{ok:false});
+      return Promise.resolve({json:()=>Promise.resolve(answered)});
+    },
+  };
+  stub.window={addEventListener(){},removeEventListener(){},dispatchEvent(){return true},document:dom.document};
+  // The page code does window.Haituo = haituo, so the handle has to come back off the sandbox's own global.
+  const sandbox=vm.createContext(stub);
+  vm.runInContext(rendererSource,sandbox,{filename:'haituo-renderer.js'});
+  // start() only runs from the first policy.refresh, which is exactly what the boot push does in the app.
+  sandbox.window.Haituo.policy.refresh(state.config);
+  const api={
+    sandbox,window:sandbox.window,document:dom.document,state,dom,
+    asks:name=>state.calls.filter(call=>call.name===name),
+    forwards:()=>state.calls.filter(call=>call.name==='translate'&&call.payload&&!call.payload.backTranslation),
+    backs:()=>state.calls.filter(call=>call.name==='translate'&&call.payload&&call.payload.backTranslation),
+    nodes:()=>[...dom.document.querySelectorAll('.haituo-signal-translation')],
+    node:id=>api.nodes().find(node=>node.previousElementSibling&&node.previousElementSibling.getAttribute('data-message-id')===id),
+    render(next){dom.document.body.children.length=0;for(const child of makeDom(next).document.body.children){child._parent=dom.document.body;dom.document.body.children.push(child)}dom.document._index();stub.__observer&&stub.__observer([]);return api},
+    host:()=>[...dom.document.body.children].map(node=>node.textContent).join('\n'),
+    push(next){sandbox.window.Haituo.policy.refresh(next)},
+    epoch:()=>sandbox.window.Haituo.policy.epoch,
+    async settle(ms){await wait(ms===undefined?DEBOUNCE+40:ms);await settle();return api},
+  };
+  t.after(async()=>{await wait(1)});
+  return api;
+}
+
+/* =========================================================== 1: the second request exists and says 回译： */
+test('an incoming translation is followed by a back-translation request rendered as 回译：',async t=>{
+  const api=mountPage(t,bubble('m1','Hello'));
+  api.state.results=[{ok:true,text:'你好'},{ok:true,text:'Hello again'}];
+  await api.settle();
+  assert.equal(api.forwards().length,1,'exactly one forward request per message');
+  assert.deepEqual(api.forwards()[0].payload,{text:'Hello',source:'signal',group:false,policyEpoch:0},'the incoming request keeps its 1.6.9 shape, byte for byte');
+  assert.equal(api.backs().length,1,'and a successful mount is followed by the second request 1.6.9 made');
+  assert.equal(api.node('m1').textContent,'回译：Hello again','the 回译 line replaces the translation line in the same mounted node');
+  assert.equal(api.nodes().length,1,'one node per message: the pair never stacks up as the scanner repeats');
+});
+
+/* ================================================ 2: the back request carries zh-CN over the translation */
+test('the back request carries targetLanguage zh-CN over the translated text, not the original',async t=>{
+  const api=mountPage(t,bubble('m2','Please review the draft before Friday'));
+  api.state.results=[{ok:true,text:'请在周五之前审阅草稿'},{ok:true,text:'Please review the draft before Friday'}];
+  await api.settle();
+  const back=api.backs()[0].payload;
+  assert.equal(back.text,'请在周五之前审阅草稿','its input is the translation that just landed on screen');
+  assert.notEqual(back.text,'Please review the draft before Friday','never the original body a second time');
+  assert.equal(back.targetLanguage,'zh-CN','and it overrides the configured send-target language');
+  assert.equal(back.purpose,'chat','purpose chat selects stored.chatTranslationProvider at the route, like 1.6.9');
+  assert.equal(back.group,false,'the group flag travels with it so the route can apply the same rule');
+  assert.equal(back.policyEpoch,0,'it carries the epoch it was decided under');
+});
+
+/* ============================================== 3: 发送回译 off ⇒ the second request is never issued */
+test('backTranslationEnabled false issues no second request and leaves the translation alone',async t=>{
+  const api=mountPage(t,bubble('m3','Hello'),{config:{backTranslationEnabled:false}});
+  api.state.results=[{ok:true,text:'你好'}];
+  await api.settle();
+  assert.equal(api.forwards().length,1,'receiving still translates on its own switch');
+  assert.equal(api.backs().length,0,'with 发送回译 off the layer must not reach the provider a second time');
+  assert.equal(api.node('m3').textContent,'你好','and the translation stays visible, un-prefixed');
+});
+
+/* ====================================== 4: 群组回译 off gates only the group bubble, both messages shown */
+test('groupBackTranslationEnabled false stops the group back request but not the private one',async t=>{
+  const api=mountPage(t,groupBubble('g1','Hello group')+bubble('p1','Hello private'),{config:{groupBackTranslationEnabled:false}});
+  // Three answers for three requests: the group bubble is asked, the private bubble is asked, and only the
+  // private one is asked a second time. Leaving the queue short would feed the 回译 request {ok:false} and the
+  // failure would look like a missing 回译 pass instead of a missing fixture answer.
+  api.state.results=[{ok:true,text:'群聊译文'},{ok:true,text:'私聊译文'},{ok:true,text:'私聊回译'}];
+  await api.settle();
+  assert.deepEqual(api.forwards().map(call=>call.payload.group),[true,false],'the restored probe tells the two bubbles apart');
+  assert.equal(api.backs().length,1,'only the private message gets its 回译 pass');
+  assert.equal(api.backs()[0].payload.group,false,'and it is the non-group one');
+  assert.equal(api.node('g1').textContent,'群聊译文','the group bubble keeps its translation with no 回译 line');
+  assert.equal(api.node('p1').textContent,'回译：私聊回译','while the private one shows its 回译 in the same node the translation used');
+});
+
+/* ================================================== 5: a failed back request says 回译暂时不可用 */
+test('a failed back request shows 回译暂时不可用 instead of dropping silently',async t=>{
+  const api=mountPage(t,bubble('m5','Hello'));
+  api.state.results=[{ok:true,text:'你好'},new Error('offline')];
+  await api.settle();
+  assert.equal(api.backs().length,1,'the request really went out');
+  assert.equal(api.node('m5').textContent,'回译暂时不可用','and its failure is what the user reads');
+  assert.ok(!api.host().includes('你好'),'the dead 回译 line replaces the translation rather than appending to it');
+});
+
+/* =============================== 6: an answer that arrives after the epoch moved is never rendered */
+test('a back-translation that arrives after the switches moved is not rendered',async t=>{
+  const api=mountPage(t,bubble('m6','Hello'));
+  let release;
+  api.state.results=[{ok:true,text:'你好'},new Promise(resolve=>{release=resolve})];
+  await api.settle();
+  assert.equal(api.backs().length,1,'the back request was in flight when the switch moved');
+  assert.equal(api.node('m6').textContent,'你好','and the translation is on screen under the old epoch');
+  api.push(Object.assign({},api.state.config,{backTranslationEnabled:false}));
+  assert.equal(api.epoch(),1,'the policy epoch did move');
+  assert.equal(api.nodes().length,0,'forget() took the mounted node down with it…');
+  release({ok:true,text:'晚到的回译'});
+  await api.settle();
+  assert.equal(api.nodes().length,0,'…so the answer that lands afterwards renders nothing at all');
+  api.state.config=Object.assign({},api.state.config,{backTranslationEnabled:true});
+  api.push(api.state.config);
+  api.state.results=[{ok:true,text:'你好'},{ok:true,text:'正常回译'}];
+  await api.settle();
+  assert.equal(api.node('m6').textContent,'回译：正常回译','and only a fresh pass under the new epoch produces the 回译 line');
+  assert.ok(!api.host().includes('晚到的回译'),'the late result is dropped, not parked somewhere plausible');
+});
+
+/* ======================================= 7: a row that gains its author line re-decides its group flag */
+test('a bubble that only now renders its author line is re-read as a group message',async t=>{
+  const api=mountPage(t,targetedBubble('late','Hello'),{config:{groupBackTranslationEnabled:false}});
+  api.state.results=[{ok:true,text:'译文'}];
+  await api.settle();
+  assert.equal(api.backs().length,1,'as a private bubble the back pass was allowed');
+  api.render(groupBubble('late','Hello'));
+  await api.settle();
+  assert.equal(api.forwards().length,2,'the row re-decided once it showed its author line instead of reusing the private verdict');
+  assert.equal(api.forwards()[1].payload.group,true,'and it now reports itself as a group message');
+  assert.equal(api.backs().length,1,'so 群组回译 off stops the second request on the very next pass');
+});
+
+/* ============================================ 8: a quote body is never mistaken for the message body */
+test('a quoted block whose markup uses the retired class is not translated as the message',async t=>{
+  const api=mountPage(t,quotedBubble('q8'));
+  api.state.results=[{ok:true,text:'你好'},{ok:true,text:'回译内容'}];
+  await api.settle();
+  assert.equal(api.forwards().length,1,'one message means one request, the quote is not its own attachment');
+  assert.equal(api.forwards()[0].payload.text,'Hello','the body Signal actually emits travelled, not "Quoted words"');
+  assert.equal(api.nodes().length,1,'and exactly one node is mounted for the whole message');
+});
+
+/* ============================ 9: the route layer keys its cache by targetLanguage, so no cache collision */
+test('the receiving side keys the translation cache by targetLanguage, so a back request cannot reuse the forward entry',async ()=>{
+  const forward={text:'Hello world',targetLanguage:'en',provider:'google-free',purpose:'input'};
+  const back={text:'你好世界',targetLanguage:'zh-CN',provider:'google-free',purpose:'chat'};
+  assert.notEqual(engine.haituoTranslationCacheKey(forward),engine.haituoTranslationCacheKey(back),'the per-request cache key carries targetLanguage (engine:118)');
+  assert.notEqual(engine.haituoSharedChatCacheKey({...forward,messageScope:'chat-1'}),engine.haituoSharedChatCacheKey({...back,messageScope:'chat-1'}),'and so does the shared chat key (engine:123)');
+  const sameAsBack={text:'你好世界',targetLanguage:'zh-CN',provider:'deepl',purpose:'chat'};
+  assert.equal(engine.haituoSharedChatCacheKey(back),engine.haituoSharedChatCacheKey(sameAsBack),'the shared key is provider-blind, which is why the target has to be in it');
+  const dir={text:'Hello world',targetLanguage:'en',provider:'google-free',purpose:'input'};
+  assert.notEqual(engine.haituoSharedChatCacheKey(dir),engine.haituoSharedChatCacheKey(back),'a forward answer cached for this text is a different address from the back request over it');
+});
+
+/* ============================= 10: the real route honours the request target over the configured one */
+test('translateBody lets the request targetLanguage override the configured one and routes chat by purpose',async ()=>{
+  const noop=()=>{};
+  const stub=target=>new Proxy(Object.assign({
+    on:noop,once:noop,off:noop,removeListener:noop,emit:noop,send:noop,set:noop,get:()=>undefined,
+    getPath:()=>os.tmpdir(),isReady:()=>true,isDone:()=>true,isDestroyed:()=>false,isMainFrame:()=>true,
+    getURL:()=>'file:///index.html',insertCSS:noop,executeJavaScript:()=>Promise.resolve(),
+    getAllWebContents:()=>[],getAllWindows:()=>[],setWindowOpenHandler:noop,
+  },target||{}),{get:(obj,key)=>key in obj?obj[key]:(key==='then'?undefined:noop),set:(obj,key,value)=>{obj[key]=value;return true}});
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'haituo-backtranslate-'));
+  const cacheFile=path.join(directory,'cache.json');
+  const stored={
+    autoTranslateIncoming:true,backTranslationEnabled:true,groupBackTranslationEnabled:true,
+    targetLanguage:'en',myLanguage:'zh',chatTranslationProvider:'libre',inputTranslationProvider:'libre',
+    endpoint:'http://127.0.0.1:9/libre',apiKey:'',timeoutMs:1000,translationPools:null,__v:1,
+  };
+  const settings={read:()=>stored,snapshot:()=>stored,redact:c=>c,unredact:c=>c,apply:()=>({ok:true}),
+    broadcast:noop,onChange:noop,path:directory,cacheFile};
+  const protectedStore={read:(file,fallback)=>{try{return JSON.parse(fs.readFileSync(file,'utf8'))}catch{return fallback}},
+    write:(file,value)=>{fs.writeFileSync(file,JSON.stringify(value));return true},key:'k'};
+  const requests=[];
+  // The provider seam: haituo-translate-engine.js:188 hands every service call to requestJSON, so replacing the
+  // engine's own documented seam (moduleExports.Xp — see the comment above install(), 'a regression suite can
+  // replace engine.Xp … and the production paths pick it up') proves what translateBody really sends, including
+  // the target language, without a network or a retry budget.
+  const realXp=engine.Xp;
+  engine.Xp=async e=>{
+    requests.push({text:e.text,targetLanguage:e.targetLanguage,provider:e.provider,purpose:e.purpose});
+    return {text:'译文['+e.targetLanguage+']:'+String(e.text).slice(0,4),provider:e.provider};
+  };
+  const electron={app:stub({name:'海拓',getVersion:()=>'8.36.0',isPackaged:false}),ipcMain:stub({handle:()=>true,on:()=>true}),
+    protocol:stub({registerSchemesAsPrivileged:()=>true,handle:()=>true}),
+    webContents:stub({fromId:()=>stub({__haituoInjected:true,getURL:()=>'file:///index.html',isDestroyed:()=>false}),getAllWebContents:()=>[]}),
+    net:stub({Response:function Response(body,init){this.body=body;this.init=init}}),
+    session:stub({fromPartition:()=>stub({}),defaultSession:stub({})}),screen:stub({}),Menu:stub({}),shell:stub({}),
+    dialog:stub({}),globalShortcut:stub({}),clipboard:stub({}),nativeImage:stub({}),safeStorage:stub({isEncryptionAvailable:()=>true})};
+  const ctx={profile:'signal-main',settings,protectedStore,electron,mainWindow:()=>null,windows:[],inject:()=>{},attach:noop,
+    release:'1.7.5',protocol:'8.36.0',pkg:{version:'8.36.0',haituoVersion:'1.7.5'},
+    log:{info:noop,warn:noop,error:message=>{throw Error('install logged '+message)}},bridge,errors:[]};
+  const realLoad=Module._load;
+  try{
+    Module._load=function(request,parent,isMain){
+      if(request==='electron')return electron;
+      return realLoad.apply(this,arguments);
+    };
+    require(js('haituo-translate-routes.js')).install(ctx);
+    const route=bridge.resolve('translate');
+    assert.ok(route,'the page calls "translate" and the bridge resolves that spelling');
+    const event={contentsId:7,url:'file:///index.html'};
+    const forward=await route({text:'Hello world',source:'signal',group:false,policyEpoch:0,targetLanguage:'en',purpose:'input'},event,ctx);
+    assert.equal(forward.text,'译文[en]:Hell','the configured send target reaches the provider');
+    const back=await route({text:forward.text,source:'signal',group:false,policyEpoch:0,targetLanguage:'zh-CN',purpose:'chat',backTranslation:true},event,ctx);
+    assert.equal(back.text,'译文[zh-CN]:译文[e','the request target beat stored.targetLanguage "en" (routes:245 spreads the request last)');
+    assert.deepEqual(requests.map(request=>request.targetLanguage),['en','zh-CN'],'two distinct provider calls, in order');
+    assert.deepEqual(requests.map(request=>request.provider),['libre','libre'],'and the chat provider the user configured is the one asked');
+    assert.equal(requests[1].text,'译文[en]:Hell','the second call is fed the first answer, exactly like S_(translated, …) at old-preload.js:9341494');
+    const again=await route({text:forward.text,source:'signal',group:false,policyEpoch:1,targetLanguage:'zh-CN',purpose:'chat',backTranslation:true},event,ctx);
+    assert.equal(again.cached,true,'the repeat hit the cache the first back call wrote');
+    assert.equal(requests.length,2,'no third provider call: the back entry lives beside the forward one, not on top of it');
+  }finally{
+    engine.Xp=realXp;
+    Module._load=realLoad;
+    fs.rmSync(directory,{recursive:true,force:true});
+  }
+});
+
+/* ========================================= preflight: the offsets every selector claim above rests on */
+test('preflight: the 8.36.0 bytes carry the new markers and none of the old ones',()=>{
+  const files=[];
+  (function walk(dir){for(const entry of fs.readdirSync(dir,{withFileTypes:true})){const full=path.join(dir,entry.name);if(entry.isDirectory())walk(full);else files.push(full)}})(path.join(root,'src','app','bundles'));
+  assert.ok(files.length>=30,'the shipped bundles are all measured, saw '+files.length+' files');
+  const offsets=needle=>files.map(file=>[path.relative(root,file),fs.readFileSync(file,'utf8').indexOf(needle)]).filter(pair=>pair[1]!==-1);
+  // Dead on this core: 1.6.9's three group probes and the retired body class. -1 in every bundle file, listed here
+  // so a future publisher rename fails this test instead of quietly making group detection wrong again.
+  for(const dead of ['module-message__authorDisplayName','module-message__modules__author-name','module-message__container--group']){
+    assert.deepEqual(offsets(dead),[],dead+' must stay absent from the shipped bytes; it is only a WhatsApp/child fallback');
+  }
+  assert.deepEqual(offsets('module-message-body__text'),[],('.module-message-body__text is emitted by nothing we ship, so it is only ever a separate last-resort lookup (TEXT_SELECTORS[1]), never in the primary list'));
+  // Live: the markers the fixtures above are built from, with the offsets measured in preload/main.js.
+  const live={'module-message__author':2037563,'module-message__author-avatar-container':2055364,'module-message__text':2049818,
+    'module-message__container--incoming':2068166,'module-message__container--outgoing':2068104,'module-message__container--targeted':2067940,
+    'module-message__metadata':1669631,'module-message--outgoing':2071109};
+  const main=offsets('module-message__author');
+  assert.equal(main.length,1,'the message DOM lives in preload/main.js only');
+  assert.equal(main[0][0],path.join('src','app','bundles','preload','main.js'));
+  const bundle=fs.readFileSync(bundlePath,'utf8');
+  for(const [selector,offset] of Object.entries(live)){
+    assert.equal(bundle.indexOf(selector),offset,'bundle offset moved for '+selector+': measured '+bundle.indexOf(selector)+', expected '+offset);
+  }
+  assert.equal(fs.statSync(bundlePath).size,6920533,'the frozen bundle gate still holds these bytes');
+  // And the layer must actually probe what the bytes emit, while keeping the old names as harmless fallbacks.
+  for(const marker of ['.module-message__author-avatar-container','.module-message__author','.module-message__authorDisplayName',
+    '.module-message__modules__author-name','.module-message__container--group','policy.allows("back"','回译：','回译暂时不可用','targetLanguage: "zh-CN"']){
+    assert.ok(rendererSource.includes(marker),'haituo-renderer.js lost '+marker);
+  }
+  assert.ok(!rendererSource.includes('回译：${'),'the prefix is written once, never rebuilt per render');
+  assert.equal(bundle.indexOf('回译'),-1,'回译 is ours: nothing of it may be spliced into the publisher bundle');
+});

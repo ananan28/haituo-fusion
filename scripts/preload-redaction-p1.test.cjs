@@ -6,27 +6,17 @@
 //          and the wire in plaintext.
 //   P1-05: bounced sentinels were resolved by value matching / dedup, merging
 //          distinct keys or dropping sentinel entries wholesale.
-// The real functions are sliced out of the shipped minified preload bundle
-// and run in a vm context, so the tests exercise production code, not
-// re-implementations. Sentinels embed the stable config path they replace
-// (__HAITUO_REDACTED__:<dotted.path>), mirrored by the main process.
+// Retargeted: this suite used to slice `const haituoRedactedSecretV` .. `function x_()` out of
+// bundles/preload/main.js and vm-run it. That splice region is gone — the bundle is publisher bytes again
+// (`grep -c haituo src/app/bundles/preload/main.js` is 0) — and the same code now ships as redact()/unredact()
+// inside src/app/js/haituo-settings.js, exported through create(deps). The marker the old preamble searched
+// for was the preload-local spelling; the main-process original it mirrors is `const HaituoRedactedSecret`,
+// which is what haituo-settings.js declares. Sentinels still embed the stable config path they replace
+// (__HAITUO_REDACTED__:<dotted.path>). Every assertion below is unchanged from the parked suite.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
-const vm = require('node:vm');
 
-const bundle = fs.readFileSync(path.join(__dirname, '..', 'src', 'app', 'bundles', 'preload', 'main.js'), 'utf8');
-
-function sliceFn(startMarker, endMarker) {
-  const start = bundle.indexOf(startMarker);
-  assert.notEqual(start, -1, `missing ${startMarker}`);
-  const end = bundle.indexOf(endMarker, start);
-  assert.notEqual(end, -1, `missing end ${endMarker} after ${startMarker}`);
-  return bundle.slice(start, end);
-}
-
-const redactionCode = sliceFn('const haituoRedactedSecretV', 'function x_()');
+const { create } = require('../src/app/js/haituo-settings.js');
 
 const PREFIX = '__HAITUO_REDACTED__';
 const sentinel = path => `${PREFIX}:${path}`;
@@ -79,17 +69,24 @@ const ALL_SECRETS = [
   ...ORIGINAL.screenshotApiPool.map(p => p.apiKey).filter(Boolean)
 ];
 
-function makeCtx() {
-  const ctx = { console, JSON };
-  vm.createContext(ctx);
-  vm.runInContext(redactionCode, ctx);
-  return ctx;
+// unredact() resolves against the stored config the same way production does: read() returns whatever the
+// store holds for this profile, so the fixture hands it a plain object instead of a settings file. No key
+// material here is real.
+function makeSettings(stored) {
+  return create({
+    app: { getPath: () => '/fixture-appdata', isReady: () => true },
+    electron: { webContents: { getAllWebContents: () => [] } },
+    profile: 'signal-main',
+    store: { read: () => JSON.parse(JSON.stringify(stored)), write: () => true, describeError: e => String(e) },
+    log: { info() {}, warn() {}, error() {} },
+  });
 }
 
 const clone = value => JSON.parse(JSON.stringify(value));
 
-function redact(ctx, cfg) {
-  return ctx.haituoRedactConfigSecrets(clone(cfg));
+function redact(cfg) {
+  // redact() already returns a fresh object ({ ...config } plus rebuilt arrays), like the sliced preload fn.
+  return makeSettings(ORIGINAL).redact(cfg);
 }
 
 function noSentinelLeft(value) {
@@ -97,8 +94,7 @@ function noSentinelLeft(value) {
 }
 
 test('P1-04: every non-empty pool apiKey redacts to a stable path sentinel, never plaintext', () => {
-  const ctx = makeCtx();
-  const out = redact(ctx, ORIGINAL);
+  const out = redact(clone(ORIGINAL));
   assert.equal(out.translationPools.primary[0].apiKey, sentinel('translationPools.primary.0'));
   assert.equal(out.translationPools.backup[0].apiKey, sentinel('translationPools.backup.0'));
   assert.equal(out.screenshotApiPool[0].apiKey, sentinel('screenshotApiPool.0'));
@@ -110,8 +106,7 @@ test('P1-04: every non-empty pool apiKey redacts to a stable path sentinel, neve
 });
 
 test('top-level scalar secrets still redact to path sentinels (regression)', () => {
-  const ctx = makeCtx();
-  const out = redact(ctx, ORIGINAL);
+  const out = redact(clone(ORIGINAL));
   for (const field of TOP_LEVEL_SECRET_FIELDS) assert.equal(out[field], sentinel(field), field);
   assert.equal(out.openaiApiKeys[0], sentinel('openaiApiKeys.0'));
   assert.equal(out.openaiApiKeys[1], sentinel('openaiApiKeys.1'));
@@ -126,8 +121,7 @@ test('top-level scalar secrets still redact to path sentinels (regression)', () 
 });
 
 test('redaction preserves array lengths exactly', () => {
-  const ctx = makeCtx();
-  const out = redact(ctx, ORIGINAL);
+  const out = redact(clone(ORIGINAL));
   assert.equal(out.openaiApiKeys.length, 3);
   assert.equal(out.openaiApiProfiles.length, 3);
   assert.equal(out.translationPools.primary.length, 2);
@@ -137,27 +131,23 @@ test('redaction preserves array lengths exactly', () => {
 });
 
 test('P1-05: mixed real and sentinel array entries restore by position, real keys untouched', () => {
-  const ctx = makeCtx();
-  const cached = { openaiApiKeys: [ 'cached-key-A', 'cached-key-B' ], apiKey: 'cached-main' };
-  const out = ctx.haituoUnredactConfigSecrets({
+  const out = makeSettings({ openaiApiKeys: [ 'cached-key-A', 'cached-key-B' ], apiKey: 'cached-main' }).unredact({
     openaiApiKeys: [ sentinel('openaiApiKeys.0'), 'brand-new-real-key' ],
     apiKey: sentinel('apiKey')
-  }, cached);
+  });
   assert.deepEqual(JSON.parse(JSON.stringify(out.openaiApiKeys)), [ 'cached-key-A', 'brand-new-real-key' ]);
   assert.equal(out.apiKey, 'cached-main');
   noSentinelLeft(out);
 });
 
 test('P1-05: distinct key sentinels are never merged into one', () => {
-  const ctx = makeCtx();
-  const cached = {
+  const out = makeSettings({
     openaiApiKeys: [ 'key-alpha-unique', 'key-beta-unique' ],
     translationPools: { primary: [ { apiKey: 'pool-alpha-unique' }, { apiKey: 'pool-beta-unique' } ] }
-  };
-  const out = ctx.haituoUnredactConfigSecrets({
+  }).unredact({
     openaiApiKeys: [ sentinel('openaiApiKeys.0'), sentinel('openaiApiKeys.1') ],
     translationPools: { primary: [ { apiKey: sentinel('translationPools.primary.0') }, { apiKey: sentinel('translationPools.primary.1') } ] }
-  }, cached);
+  });
   assert.deepEqual(JSON.parse(JSON.stringify(out.openaiApiKeys)), [ 'key-alpha-unique', 'key-beta-unique' ]);
   assert.equal(out.translationPools.primary[0].apiKey, 'pool-alpha-unique');
   assert.equal(out.translationPools.primary[1].apiKey, 'pool-beta-unique');
@@ -165,13 +155,11 @@ test('P1-05: distinct key sentinels are never merged into one', () => {
 });
 
 test('P1-05: a sentinel whose original is gone deletes the field instead of leaking the sentinel', () => {
-  const ctx = makeCtx();
-  const cached = { deepseekApiKey: 'ds-stored-real', openaiApiKeys: [ 'only-index-0' ] };
-  const out = ctx.haituoUnredactConfigSecrets({
+  const out = makeSettings({ deepseekApiKey: 'ds-stored-real', openaiApiKeys: [ 'only-index-0' ] }).unredact({
     deepseekApiKey: sentinel('deepseekApiKey'),
     groqApiKey: sentinel('groqApiKey'),
     openaiApiKeys: [ sentinel('openaiApiKeys.0'), sentinel('openaiApiKeys.7') ]
-  }, cached);
+  });
   assert.equal(out.deepseekApiKey, 'ds-stored-real');
   assert.ok(!('groqApiKey' in out), 'field with no cached original must be deleted from the patch');
   assert.deepEqual(JSON.parse(JSON.stringify(out.openaiApiKeys)), [ 'only-index-0' ], 'orphaned sentinel element drops, real neighbor keeps its position');
@@ -179,9 +167,8 @@ test('P1-05: a sentinel whose original is gone deletes the field instead of leak
 });
 
 test('full-config round trip: unredact(redact(original), original) deep-equals the original', () => {
-  const ctx = makeCtx();
-  const redacted = redact(ctx, ORIGINAL);
-  const restored = ctx.haituoUnredactConfigSecrets(clone(redacted), ORIGINAL);
+  const redacted = redact(clone(ORIGINAL));
+  const restored = makeSettings(ORIGINAL).unredact(clone(redacted));
   assert.deepEqual(JSON.parse(JSON.stringify(restored)), ORIGINAL);
   noSentinelLeft(restored);
 });
