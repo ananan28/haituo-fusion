@@ -330,6 +330,47 @@ expression that reads the `u` property of a RegExp and calls `.test` on `undefin
 screens the whole harness for that flag-as-property shape, because `node --check` cannot see it and only a mac build
 can reach it.
 
+### What a pane's visibility actually means, and how a failing gate proves it
+
+Windows' five-account regression reached `MULTI-SIGNAL` for the first time in run 46473021331 and died at its second
+pane. `scripts/windows-multi-signal-check.cjs:inspect` read `document.visibilityState` and the field alone was wrong:
+marker, size, text length, body visibility, hit-testing and the loading screen all passed. That sentence has three
+possible authors, and a page cannot tell them apart:
+
+* `bridge.syncVisibility` in `js/haituo-child-routes.js:1024` — the main process only shows a pane when its id equals
+  `selectedAccount?.id` *and* the rail published numeric geometry; the `visible` expression reads
+  `id === selected && root && !root.isDestroyed() && root.isVisible() && !root.isMinimized() && selectedAccount?.width > 0 && selectedAccount?.height > 0`.
+* Electron's widget — a view can be declared visible and still not be shown, if the window it belongs to is hidden,
+  minimized, or the view was never attached.
+* The shell window itself — `root.isVisible()` and `!root.isMinimized()` are read from the same expression, so a
+  window that cannot paint hides every pane regardless of what the rail asked for.
+
+So `js/haituo-child-routes.js` ships a read-only route, `child-panes`, that returns all three: the selected id, the
+geometry `selectedAccount` carries, and per pane its `declared` flag, Electron's own widget answer, its bounds, and
+whether the view's URL is the embedded background page. The gate's throw message and the report both quote the witness
+and the pane's focus record (`<html data-haituo-focus>`, `focusPushes`, `focusActive` from `haituoPageBridge.state()`),
+so a CI failure reads as "main process refused to show it" or "main process showed it but the widget did not" rather
+than "Selected child not usable: {...}". `scripts/child-pane-witness.test.cjs` slices the witness from the shipped
+bytes and tests it against views whose `getBounds`, `getVisible` and `getURL` each answer normally, refuse, or do not
+exist, and asserts the function contains no `setVisible(`, no write to `__haituoVisible` or `selectedAccount` and no
+`throw` — a witness that could show a pane would let a failing test pass.
+
+The ordering that produced that failure is fixed in the same file: Electron hands back a `WebContentsView` that is
+visible, so the old creation path ran `addChildView(view)` → `setBounds(full)` → `setVisible(false)` and stacked a
+blank full-window pane over the account the user was reading while the next profile started. It now runs
+`setVisible(false)` → `addChildView(view)` → `setBounds(full)`, and repeats `setVisible(false)` after the
+`haituo-window-layout.attach` call.
+
+### A step that is killed leaves nothing
+
+The same run killed `Frozen Signal profile/startup regression` at its four-minute budget with no output at all: the
+mac harness wrote `inprocess-native.json` once, at the end, so a timeout produced a red step and no evidence.
+`scripts/inprocess-native-check.cjs`'s `check()` now stamps every entry with `ms`, prints
+`INPROCESS_CHECK_START <id>` when it enters and `INPROCESS_CHECK <id> ok|FAIL <ms>` when it leaves, keeps the last
+in-flight id in `report.running`, and rewrites the report file after each check. Log lines survive a kill where an
+artifact does not, so the next timeout names the check that was running instead of the suite. This is measurement
+only: no budget was raised and no gate was removed.
+
 ## The startup guest fixture (workflow step 13)
 
 Step 13 of `.github/workflows/resident165.yml` runs `scripts/wa-guest-native-check.cjs`, which launches the packaged
