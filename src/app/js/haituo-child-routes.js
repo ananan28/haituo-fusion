@@ -166,6 +166,10 @@ function parkHiddenPane(view, id, log) {
   if (box && box.x <= -width) return false;
   try {
     view.setBounds({ x: -width, y: 0, width, height });
+    // Counted and timed, because parking is one of the two things this layer writes to a hidden pane's geometry
+    // that the 1.6.9 splice never did, and a pane that boots slowly is the symptom it could plausibly cause.
+    view.__haituoParkCount = (view.__haituoParkCount || 0) + 1;
+    view.__haituoParkedAt = Date.now();
     return true;
   } catch (error) {
     log.warn(`inprocess pane (${id}) could not be moved out of the visible slot: ${error?.message ?? error}`);
@@ -1241,6 +1245,14 @@ function installMain(ctx) {
           log.warn(`inprocess media backend for ${workspaceId} could not attach: ${error?.message ?? error}`);
         }
       }
+      view.__haituoBoot = { loadUrlAt: Date.now() };
+      /* Stamped here rather than measured later, because run 46524251997's Windows lane died before pane
+       * `signal-ci-multi-2` had a page to attach to — the harness's 65 s search gave up while the boot log says
+       * panes 1, 3, 4 and 5 each reached `did-finish-load` first. Which pane is slow, and how long it spent hidden
+       * and parked before anything painted, is the difference between "this Windows box boots five Signal cores
+       * concurrently and the queue backs up" and "the second pane is special". One line per pane, and it is the
+       * same line that already reports url, storage and partition.
+       */
       view.webContents.loadURL(backgroundUrl()).catch(error => log.error(`inprocess view load failed: ${error.message}`));
     },
     push(workspaceId, channel, args) {
@@ -1266,6 +1278,7 @@ function installMain(ctx) {
         }
         const wasVisible = view.__haituoVisible;
         view.__haituoVisible = visible;
+        if (visible) view.__haituoShownAt = Date.now();
         /* views::View::SetVisible does nothing when the flag already says visible, and that is how a pane ends up
          * on screen while its page still reports document.visibilityState === "hidden". Measured on Windows in run
          * 46477572027: pane two had the right bounds, the shell's own focus verdict (data-haituo-focus=true) and
@@ -1634,11 +1647,21 @@ function installMain(ctx) {
         // child list, and this cannot be measured locally. Being explicit twice costs nothing; an unhidden pane
         // costs him the account he was reading.
         view.setVisible(false);
+        view.webContents.on("dom-ready", () => { view.__haituoDomReadyAt = Date.now(); });
         // Attaching a child window to the same content view is one of the two moments a pane that is already
         // shown can lose its visibility notification (the other is the shell window coming back), so the visible
         // pane is re-asserted here rather than only when this new one finishes loading.
         bridge.syncVisibility(selectedAccount?.id, "create");
         view.webContents.on("did-finish-load", () => {
+          /* How long this pane took, and what its geometry was while it took it. `declaredVisible` and `parkMs` are
+           * read before the reset below, because that reset is 1.6.9's own behaviour and reporting it as the pane's
+           * state at load time would describe nothing.
+           */
+          const boot = view.__haituoBoot || {};
+          const now = Date.now();
+          const span = stamp => (Number.isFinite(stamp) ? now - stamp : null);
+          const declaredVisible = view.__haituoVisible === true;
+          const parkMs = Number.isFinite(view.__haituoParkedAt) ? Math.max(0, (view.__haituoShownAt || now) - view.__haituoParkedAt) : null;
           view.__haituoVisible = false;
           view.__haituoAppearance = null;
           // Said from the main process, because a page-side check can only look at a pane DevTools lists. This one
@@ -1651,7 +1674,7 @@ function installMain(ctx) {
           } catch {
             paneStorage = "(unreadable)";
           }
-          log.info(`inprocess pane (${id}) finished loading: url=${view.webContents.getURL?.() || "(none)"}, storage=${paneStorage}, partition=${measuredPartition || "(none)"}`);
+          log.info(`inprocess pane (${id}) finished loading: url=${view.webContents.getURL?.() || "(none)"}, storage=${paneStorage}, partition=${measuredPartition || "(none)"}, bootMs=${span(boot.loadUrlAt)}, sinceDomReadyMs=${span(view.__haituoDomReadyAt)}, sinceShownMs=${span(view.__haituoShownAt)}, parkCount=${view.__haituoParkCount || 0}, parkMs=${parkMs}, declaredVisible=${declaredVisible}`);
           viewSecurity.resetFocus(view.webContents);
           bridge.syncVisibility(selectedAccount?.id, "create");
         });

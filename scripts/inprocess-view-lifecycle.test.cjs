@@ -128,3 +128,60 @@ test('and still says so when a live pane never loads a page',()=>{
   assert.match(lines[0],/signal-b/u,'the account is named, not just the symptom');
   assert.match(lines[0],/never announced its own SQL/u);
 });
+
+/* Run 46524251997, Windows step 12: the harness never reached `signal-ci-multi-2` inside its 65 s search, while the
+ * app's own boot log shows all five panes getting to this line and pane 2 last. The timings that would tell a slow
+ * page from a page nobody showed are exactly what the 1.6.9-parity sentence never carried, so the handler now stamps
+ * them. These two tests execute the shipped handler body — a field that only exists in the comment cannot pass.
+ */
+function finishLoadBody(){
+  const fs=require('node:fs'),path=require('node:path');
+  const source=fs.readFileSync(path.join(__dirname,'..','src','app','js','haituo-child-routes.js'),'utf8');
+  const head='view.webContents.on("did-finish-load", () => {';
+  const at=source.indexOf(head);
+  assert.ok(at>0,'the pane must still report its own load through this one handler');
+  const end=source.indexOf('        });',at);
+  assert.ok(end>at,'and the handler has to stay sliceable: '+JSON.stringify({at,end}));
+  return source.slice(at+head.length,end);
+}
+
+test('a pane that finished loading says how long it took and whether it was ever shown',()=>{
+  const body=finishLoadBody();
+  const run=new Function('view','id','log','viewSecurity','bridge','selectedAccount','measuredPartition',body);
+  const now=Date.now();
+  const lines=[],synced=[];
+  const view={
+    webContents:{getURL:()=>'file:///app/background.html',session:{storagePath:'/tmp/Partitions/persist:caisheng-account-2'}},
+    __haituoBoot:{loadUrlAt:now-9000},__haituoDomReadyAt:now-200,__haituoShownAt:now-50,__haituoParkCount:2,__haituoParkedAt:now-5000,__haituoVisible:true,
+  };
+  run(view,'signal-ci-multi-2',{info:m=>lines.push(String(m)),warn(){},error(){}},{resetFocus(){}},
+    {syncVisibility:(who,why)=>synced.push(who+'/'+why)},{id:'signal-ci-multi-2'},'persist:caisheng-account-2');
+  assert.equal(lines.length,1,'the load is still reported once');
+  const said=lines[0];
+  const field=name=>{const hit=said.split(', ').find(part=>part.startsWith(name+'='));return hit?hit.slice(name.length+1):undefined};
+  assert.match(said,/^inprocess pane \(signal-ci-multi-2\) finished loading: url=file:\/{3}app\/background\.html/u,'the 1.6.9 sentence is intact: '+said);
+  assert.ok(Number(field('bootMs'))>=9000&&Number(field('bootMs'))<9500,'bootMs measures from the loadURL call: '+said);
+  assert.ok(Number(field('sinceDomReadyMs'))>=200,'and the last two stamps say which of the two waits was long: '+said);
+  assert.ok(Number(field('sinceShownMs'))>=50,' '+said);
+  assert.equal(field('parkCount'),'2','how many times this pane was parked behind another one: '+said);
+  const park=Number(field('parkMs'));
+  assert.ok(park>=4900&&park<=5100,'parkMs is the time between being hidden and being shown again — the number that separates a slow page from a pane nobody ever showed: '+said);
+  assert.equal(field('declaredVisible'),'true','the claim is read before the reset, because the reset is 1.6.9 own behaviour and reporting it would describe nothing: '+said);
+  assert.equal(view.__haituoVisible,false,'and the reset still runs afterwards, so the pane starts unclaimed as it always did');
+  assert.deepEqual(synced,['signal-ci-multi-2/create'],'the visible pane is still re-asserted at load: '+JSON.stringify(synced));
+});
+
+test('a pane with no geometry history reads as unmeasured, never as instant',()=>{
+  const run=new Function('view','id','log','viewSecurity','bridge','selectedAccount','measuredPartition',finishLoadBody());
+  const lines=[];
+  run({webContents:{getURL:()=>undefined,session:{}}},'signal-ci-multi-1',{info:m=>lines.push(String(m)),warn(){},error(){}},
+    {resetFocus(){}},{syncVisibility(){}},null,'');
+  const said=lines[0];
+  const field=name=>{const hit=said.split(', ').find(part=>part.startsWith(name+'='));return hit?hit.slice(name.length+1):undefined};
+  assert.equal(field('bootMs'),'null','a pane that was never asked to load does not report a zero boot: '+said);
+  assert.equal(field('sinceDomReadyMs'),'null','nor a dom-ready it did not see: '+said);
+  assert.equal(field('parkMs'),'null','nor time parked that it cannot prove: '+said);
+  assert.equal(field('parkCount'),'0','but a count is a count, and zero is the honest answer: '+said);
+  assert.equal(field('declaredVisible'),'false','and an unclaimed pane says so: '+said);
+  assert.match(said,/partition=\(none\)/u,'the fields the 1.6.9 line already carried are unchanged: '+said);
+});

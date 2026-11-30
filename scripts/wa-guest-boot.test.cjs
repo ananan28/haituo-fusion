@@ -664,3 +664,176 @@ test('the fixture writes its verdict as it learns it, and keeps inside the launc
   assert.match(fixture,/clearInterval\(heartbeat\)/u,'the finally stops it before writing the authoritative verdict');
   assert.match(fixture,/await until\(\(\)=>guests\.size===6[^\n]*slotState/u,'a wait that times out names the slots it was still waiting for');
 });
+
+/* Run 46524251997, macOS step 13: the launcher's own log ends with the layer's crash-isolation warning
+ * (`[haituo-boot] layer: WhatsApp guest renderer exited; isolated recovery`) followed by the frozen core's
+ * `Render process is gone: Error: Reason: killed, Exit Code: 2`, yet the report the fixture had been rewriting every
+ * 2 s had twelve dom-ready rounds and no `render-process-gone` at all, and its elapsedMs stopped at 14,956 while the
+ * launcher killed at 90,000. So the step is now instrumented for the two questions the log cannot answer: which
+ * renderer died, and whether the main process was blocked or merely waiting. All three tests below execute the
+ * shipped bytes of js/haituo-wa-guest-fixture.js, sliced out of the file, so a comment cannot pass them.
+ */
+test('the guest is watched before the layer is handed it, so a death inside attach is still recorded',()=>{
+  /* The file ships CRLF after a Windows checkout, so only the line breaks are normalised: what gets sliced and
+   * executed below is the shipped code itself. */
+  const fixture=fs.readFileSync(js('haituo-wa-guest-fixture.js'),'utf8').replace(/\r\n/gu,'\n');
+  const head="host.webContents.on('did-attach-webview',(_event,guest)=>{\n";
+  const at=fixture.indexOf(head);
+  assert.ok(at>0,'the fixture must still attach its guest in this one hook');
+  const bodyStart=at+head.length;
+  const bodyEnd=fixture.indexOf('\n  });',bodyStart);
+  assert.ok(bodyEnd>bodyStart,'and the hook body has to stay sliceable: '+JSON.stringify({bodyStart,bodyEnd}));
+  const body=fixture.slice(bodyStart,bodyEnd);
+  const partition='persist:caisheng-whatsapp-startup-fixture-sliced-5';
+  const guestSession={};
+  const guests=new Map();
+  const fixtures=new Map([[partition,{slot:5,url:'https://web.whatsapp.com/haituo-startup-fixture?slot=5'}]]);
+  const report={errors:[],events:[]};
+  const writes=[];
+  const persist=()=>writes.push(JSON.parse(JSON.stringify(report)));
+  const guest=Object.assign(listenerBag(),{session:guestSession,setBackgroundThrottling(){this.throttled=false}});
+  const seen=[];
+  const bootstrap={installSession(){},attach(){seen.push({
+      gone:guest.listenerCount('render-process-gone'),dom:guest.listenerCount('dom-ready'),
+      loads:guest.listenerCount('did-finish-load'),ipc:guest.listenerCount('ipc-message'),
+      preload:guest.listenerCount('preload-error')});return true}};
+  new Function('fixtures','session','guests','report','persist','bootstrap','host','guest',body)(
+    fixtures,{fromPartition:key=>key===partition?guestSession:{}},guests,report,persist,bootstrap,{webContents:{}},guest);
+  assert.equal(seen.length,1,'the hook ran the shipped bytes, not a copy of them');
+  assert.deepEqual(seen[0],{gone:1,dom:1,loads:1,ipc:1,preload:1},
+    'all five watches are on the guest before bootstrap.attach takes it, which is what run 46524251997 could not prove: '+JSON.stringify(seen[0]));
+  assert.equal(guests.get(5).slot,5,'and the slot is in the table before the attach, so a crash inside attach has somewhere to land');
+  // The layer has the guest now. A death must still reach this fixture's own report.
+  guest.emit('dom-ready');
+  guest.emit('render-process-gone',null,{reason:'killed',exitCode:2});
+  assert.equal(guests.get(5).dom,1,'a dom-ready after attach still counts');
+  assert.equal(guests.get(5).crashes,1,'and so does the renderer dying');
+  assert.deepEqual(report.events,[{type:'dom-ready',slot:5,count:1},{type:'render-process-gone',slot:5,reason:'killed',exitCode:2}],
+    'both are in the report the launcher reads back: '+JSON.stringify(report.events));
+  /* Only the crash and the preload error write on their own: dom-ready rides the 2 s heartbeat, because a page that
+   * comes and goes must not turn the report into a log. What matters for the killed run is that the death reaches
+   * disk the moment it happens.
+   */
+  assert.equal(writes.length,1,'the renderer death writes at once, and nothing before it did: '+writes.length);
+  assert.deepEqual(writes[0].events[1],{type:'render-process-gone',slot:5,reason:'killed',exitCode:2},
+    'the write carries the crash, with its reason and exit code: '+JSON.stringify(writes[0].events[1]));
+});
+
+test('the app-level witness names which slot died, which the step log cannot',()=>{
+  /* The file ships CRLF after a Windows checkout, so only the line breaks are normalised: what gets sliced and
+   * executed below is the shipped code itself. */
+  const fixture=fs.readFileSync(js('haituo-wa-guest-fixture.js'),'utf8').replace(/\r\n/gu,'\n');
+  const head='const deaths=[];\n';
+  const at=fixture.indexOf(head);
+  assert.ok(at>0,'the witness block has to stay in the shipped fixture');
+  const close='\n });';
+  const bodyEnd=fixture.indexOf(close,at);
+  assert.ok(bodyEnd>at,'and stay sliceable: '+JSON.stringify({at,bodyEnd}));
+  const body=fixture.slice(at,bodyEnd+close.length);
+  const app=listenerBag();
+  const guests=new Map();
+  const held={id:99,getType:()=>'webview',getURL:()=>'https://web.whatsapp.com/haituo-startup-fixture?slot=5'};
+  guests.set(5,{slot:5,guest:held});
+  const report={events:[]};
+  const writes=[];
+  const began=Date.now()-5000;
+  new Function('app','guests','began','persist','report',body)(
+    app,guests,began,()=>writes.push(JSON.parse(JSON.stringify(report))),report);
+  const stranger={id:12,getType:()=>'window',getURL(){throw Error('Object has been destroyed')}};
+  app.emit('render-process-gone',null,held,{reason:'killed',exitCode:2});
+  app.emit('render-process-gone',null,stranger,{reason:'crashed',exitCode:5});
+  app.emit('render-process-gone',null,{id:13,getType:()=>'backgroundPage',getURL:()=>''},{});
+  assert.ok(app.listenerCount('render-process-gone')>=1,'the witness rides the same event both shipped handlers use');
+  assert.deepEqual(report.deaths.map(x=>[x.slot,x.contentsId,x.type,x.reason,x.exitCode]),
+    [[5,99,'webview','killed',2],[null,12,'window','crashed',5],[null,13,'backgroundPage','unknown',null]],
+    'each death says whether it was one of the six and what Electron called it: '+JSON.stringify(report.deaths.map(x=>[x.slot,x.contentsId,x.type,x.reason,x.exitCode])));
+  /* The stranger's url throws and its type does not, which is the shape of a contents Electron has already torn
+   * down. Reading them under one guard threw the type away with it, and a witness that answers "(unreadable)" for
+   * both cannot tell a fixture guest from the shell.
+   */
+  assert.equal(report.deaths[1].url,'(unreadable)','the failed read is named as failed, not blank: '+JSON.stringify(report.deaths[1]));
+  assert.notEqual(report.deaths[1].type,'(unreadable)','and the read that worked survives next to it: '+JSON.stringify(report.deaths[1]));
+  assert.ok(report.deaths[0].ms>=5000,'and the stamp is against the run clock, not the wall clock: '+report.deaths[0].ms);
+  assert.equal(writes.length,3,'every death is persisted as it happens: '+writes.length);
+});
+
+test('the slot snapshot is what makes the readiness multiplier readable',()=>{
+  /* The shipped fixture counts handshakes on its own listener; the layer's log line is a different counter. Only
+   * putting the fixture's numbers into the report can tell "the preload announced five times per document" from
+   * "the layer listens to one guest five times", which is the difference between a page fact and a leak.
+   */
+  const fixture=fs.readFileSync(js('haituo-wa-guest-fixture.js'),'utf8').replace(/\r\n/gu,'\n');
+  const head='const snapshot=';
+  const at=fixture.indexOf(head);
+  assert.ok(at>0,'the snapshot has to stay in the shipped fixture');
+  const end=fixture.indexOf('\n',at);
+  assert.ok(end>at,'and stay sliceable: '+JSON.stringify({at,end}));
+  const guests=new Map([[1,{slot:1,dom:4,handshakes:1,loads:4,crashes:0}],[5,{slot:5,dom:2,handshakes:1,loads:2,crashes:1}]]);
+  const report={events:[]};
+  const writes=[];
+  new Function('guests','report','persist',fixture.slice(at,end)+'\nsnapshot()')(guests,report,()=>writes.push(JSON.parse(JSON.stringify(report))));
+  assert.deepEqual(report.slots,[{slot:1,dom:4,handshakes:1,loads:4,crashes:0},{slot:5,dom:2,handshakes:1,loads:2,crashes:1}],
+    'every counter the fixture holds reaches the artifact: '+JSON.stringify(report.slots));
+  assert.equal(writes.length,1,'and the snapshot is itself a write, so a run killed right after one still leaves it');
+  assert.equal(fixture.split('snapshot();').length-1,3,'the snapshot is taken at the gate, before the crash round and before the verdict');
+});
+
+test('the crash round distinguishes a blocked main process from a silent await',async()=>{
+  /* The file ships CRLF after a Windows checkout, so only the line breaks are normalised: what gets sliced and
+   * executed below is the shipped code itself. */
+  const fixture=fs.readFileSync(js('haituo-wa-guest-fixture.js'),'utf8').replace(/\r\n/gu,'\n');
+  const startNeedle='report.crashRound={slot:5,';
+  const endNeedle='crashProbe=null;persist();';
+  const at=fixture.indexOf(startNeedle);
+  const end=fixture.indexOf(endNeedle,at);
+  assert.ok(at>0&&end>at,'the crash round has to stay sliceable: '+JSON.stringify({at,end}));
+  const body=fixture.slice(at,end+endNeedle.length);
+  const run=(over={})=>{
+    const writes=[];
+    const report={events:[]};
+    const crashed={slot:5,dom:2,crashes:0,guest:{forcefullyCrashRenderer(){crashed.crashes=1;crashed.dom=3}}};
+    if(over.crashCall)crashed.guest.forcefullyCrashRenderer=()=>{throw over.crashCall};
+    const until=over.until===undefined?async()=>{await new Promise(resolve=>globalThis.setTimeout(resolve,600))}:over.until;
+    const timers=[];
+    const setInterval=((fn,ms)=>{const id=globalThis.setInterval(fn,ms);timers.push(id);return id});
+    const state={writes,crashed,stop(){for(const id of timers)globalThis.clearInterval(id)}};
+    state.finished=new Function('report','persist','began','crashed','until','crashProbe','before','setInterval','clearInterval',
+      'return (async()=>{'+body+'})()')(report,()=>writes.push(JSON.parse(JSON.stringify(report))),Date.now()-9000,crashed,until,null,2,setInterval,globalThis.clearInterval);
+    return state;
+  };
+  /* A renderer that is never reaped: the loop keeps turning, so the newest write carries a later loop tick than the
+   * return stamp. That is the shape of an await that never settles, and it is what a hung-but-alive step looks like.
+   */
+  const held=run({until:()=>new Promise(()=>{})});
+  try{
+    await new Promise(resolve=>setTimeout(resolve,700));
+    const last=held.writes[held.writes.length-1];
+    assert.equal(last.crashRound.beforeDom,2,'the round records the page count the recovery has to beat: '+JSON.stringify(last.crashRound));
+    assert.equal(typeof last.crashRound.armedMs,'number','the round is stamped before the crash is asked for: '+JSON.stringify(last.crashRound));
+    assert.equal(typeof last.crashRound.callReturnedMs,'number','and the synchronous call coming back gets its own stamp');
+    assert.equal(typeof last.crashRound.loopTickMs,'number','while the loop still turns the probe writes, which is what run 46524251997 could not do');
+    assert.ok(last.crashRound.loopTickMs>=last.crashRound.callReturnedMs,'the loop outlived the call, so the silence is in what it waits for: '+JSON.stringify(last.crashRound));
+    const ticks=new Set(held.writes.map(w=>w.crashRound.loopTickMs).filter(Number.isFinite));
+    assert.ok(ticks.size>=2,'the probe is a moving number, not one stamp: '+JSON.stringify([...ticks]));
+    assert.equal('recoveredMs'in last.crashRound,false,'and nothing past the wait is claimed: '+JSON.stringify(last.crashRound));
+  }finally{held.stop()}
+  /* A crash call that never returns: the write must stop at armedMs, because a blocked main process cannot write
+   * anything after it. Throwing is how that is simulated here without hanging the suite on a real deadlock.
+   */
+  const stuck=run({crashCall:Error('simulated: the crash call did not come back')});
+  await stuck.finished.catch(()=>{});
+  const tail=stuck.writes[stuck.writes.length-1];
+  assert.equal(typeof tail.crashRound.armedMs,'number','the round is still announced before the call: '+JSON.stringify(tail.crashRound));
+  assert.equal('callReturnedMs'in tail.crashRound,false,'and a call that does not return leaves no return stamp, which is the half of a frozen report to look for');
+  assert.equal('recoveredMs'in tail.crashRound,false,'no recovery either');
+  stuck.stop();
+  /* The happy path leaves the whole ladder behind, so a recovered crash reads as a recovery instead of as silence. */
+  const ok=run();
+  await ok.finished;
+  const done=ok.writes[ok.writes.length-1];
+  assert.deepEqual(['armedMs','callReturnedMs','recoveredMs'].filter(key=>!Number.isFinite(done.crashRound[key])),[],
+    'a recovered crash leaves all three stamps behind: '+JSON.stringify(done.crashRound));
+  assert.ok(done.crashRound.recoveredMs>=done.crashRound.callReturnedMs,'and in order: '+JSON.stringify(done.crashRound));
+  assert.deepEqual(done.crashRound.loopTickMs===undefined?['missing']:[],[],'the probe stamped the round while it ran: '+JSON.stringify(done.crashRound));
+  ok.stop();
+});

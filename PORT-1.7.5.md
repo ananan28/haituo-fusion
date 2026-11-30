@@ -955,6 +955,100 @@ visibility notification is missing (a push-path question, where `parkHiddenPane`
 live), and `painted:0` with `stopped:true` means it does not draw at all (a compositor question, where the
 off-screen rectangle is the only measured difference from a line that passed).
 
+
+## Run 46524251997: step 13 answered at last, and the answer is a hang rather than a slow test
+
+This run tested `da854b6`. macOS repeated its green step 12 — all four checks (`FIVE-INDEPENDENT-CHILD-VIEWS`,
+`FIFTEEN-ACCOUNT-SWITCHES`, `OPEN-CLOSE-SETTINGS`, `STARTUP-EVIDENCE-WRITTEN`) — and for the first time its step 13
+artifact contains `wa-guest-startup.json` (5,913 bytes) instead of only the captured stdout. The write-as-you-learn
+change works: the report on disk holds ten checks, every one `ok:true`
+(`SLOW-RESOURCE-NO-STARTUP-OVERLAY`, `GUEST-0…5-SANDBOX-PRELOAD`, `SIX-GUEST-RELOAD-0…2`), `errors: []`, and the
+phase trail `six-initialized@1370 > six-page-reads@14447 > reloaded-0@14652 > reloaded-1@14810 > reloaded-2@14956`,
+with `slowWaitMs:13000` and `elapsedMs:14956`.
+
+What the report does *not* have is the point. There is no `ok` and no `fatal`, which means the run never reached the
+line that sets either — and the last write is stamped 14,956 ms while the launcher killed the child at 90,000 ms.
+The heartbeat that writes this file is a 2 s interval on the same main-process loop, so a run that is merely
+awaiting a promise that never settles keeps stamping new writes all the way to the kill. It stopped at 14,956. The
+main process stopped turning over, roughly at the moment the crash round began, and everything after that sentence
+is a guess until the run says otherwise.
+
+The second thing the artifact cannot say is *which* renderer died. Its log ends with the layer's own isolation line
+(`[haituo-boot] layer: WhatsApp guest renderer exited; isolated recovery`), then the core's fatal
+(`Render process is gone: Error: Reason: killed, Exit Code: 2`), and the stack under it reads
+`at EventEmitter.<anonymous> (bundles:///main.js:12:2286) → at WebContents.<anonymous> (node:electron/js2c/browser_init…)`
+— so the app-level event was emitted *from* a webContents event. Yet the fixture's per-guest listener, which
+listens to that same event on all six guests and persists when it fires, recorded nothing: `events` holds 24
+dom-ready entries (six slots × four documents) and zero crashes. Either the renderer that died is not one of the
+six — the frozen core owns the shell window too — or our own listener did not run.
+
+This batch instruments exactly those two open questions, and every claim below is executed against the shipped
+bytes in `scripts/wa-guest-boot.test.cjs` (18 tests, all green) rather than asserted in prose:
+
+1. the five per-guest watches are now registered **before** `bootstrap.attach(guest, …)`, and the test calls the
+   sliced hook and reads the listener counts at the instant attach is entered (`{gone:1,dom:1,loads:1,ipc:1,preload:1}`),
+   so a guest taken over — or lost — inside attach still reports what it did;
+2. an app-level witness fingerprints every death: which slot held those contents, its id, `getType()`, its url, the
+   reason and exit code, and the ms against the run clock. Each read is guarded on its own, because a contents
+   Electron has begun tearing down can answer `getType()` and throw on `getURL()`; collapsing both into
+   `"(unreadable)"` is how a guest would have been misread as an unknown renderer.
+3. the crash round carries `armedMs` (before the call), `callReturnedMs` (only if the synchronous call came back)
+   and a 250 ms `loopTickMs` probe. Those three distinguish the two shapes the next artifact can have: `armedMs`
+   with no `callReturnedMs` is a block inside Electron's crash call; `callReturnedMs` with ticks running to the kill
+   is an alive loop waiting on something silent. The test drives all three shapes out of the sliced block.
+4. `report.slots` is snapshotted three times, because this run's log carries **120**
+   `WA sandbox preload + isolated observer ready` lines for 24 documents — a ×5 multiplier the artifact cannot
+   yet explain. The fixture's own `handshakes` counter can: it is this file's listener, one per document, so five
+   log lines against `handshakes:1` means the layer listens to the same guest repeatedly and five against
+   `handshakes:5` means the preload announces repeatedly. A repeated registration would be a leak, not noise, and
+   it is now measurable instead of conspicuous.
+
+Windows moved the other way: step 12 failed **earlier** than the previous run. `multi-signal-report.json` has
+`checks: []` and
+`fatal: "Error: Child profile did not initialize: signal-ci-multi-2 | pages seen: [… loading":true …] | /json/list
+reads that did not answer: 0 (0ms total, last [])"` thrown from `findChild`
+(`scripts/windows-multi-signal-check.cjs:60`) at the end of its 65 s window. That gate is `value?.profile===id &&
+!value.loading` — the child must have published its identity *and* dropped its loading screen. Run 46520964203 got
+past that and failed the visibility check; this one never got in.
+
+The boot log says why the wait looks so much like pane 2 specifically. Load order on Windows was
+1 (line 250) → 3 (395) → 4 (428) → 5 (463) → **2 (593)**, while macOS loaded 1→2→3→4→5 (76/118/162/206/248). The
+injection lines split the same way: 3, 4 and 5 inject at 392/393/394 and again at 427/460/495; pane 2 injects once,
+at 624. Between its load and its injection sit lines 594–623, the protected-store decrypt storm
+(72 `decryption failed for translation-settings.json` and 288 `refusing to overwrite` across this one log) — the
+deferred bug, arriving on the very path the harness is waiting for. Then the layer's witness at line 625:
+
+```
+inprocess pane (signal-ci-multi-2) is declared visible but its own page still reads
+document.visibilityState="hidden" after 3 read(s) and 3 repair(s) [flag > resize > re-attach(done)]:
+frame={"painted":0,"stopped":true,"visibility":"hidden","focus":false,"ms":314,"journal":["hidden@37145"]}
+{"selected":"signal-ci-multi-2","geometry":{"x":0,"y":126,"width":784,"height":419,"rightGap":0,"bottomGap":0},
+ "root":{"visible":true,"minimized":false,"focused":true,"destroyed":false,…},"paneCount":5,
+ "panes":[{"id":"signal-ci-multi-1","declared":false,"widget":"hidden","bounds":{"x":-784,"y":0,…}},
+          {"id":"signal-ci-multi-2","declared":true,"widget":"shown","bounds":{"x":0,"y":126,…}, …}
+```
+
+and at 639 the teardown: the other four embedded backends exit 117–149 ms after their stop request, and
+`signal-ci-multi-2` needs the 20,001 ms fallback kill.
+
+So the ambiguity the last section complained about resolved itself in one direction: 46520964203 read
+`frame="unreadable"` (the pane could not run script) and this one reads `painted:0, stopped:true` (the page runs
+script, answers in 314 ms, and Chromium produces no frames for it). That is the second of the three states, and per
+the comparison above it puts the search on the compositor side — the two 1.7.5-only geometry writes,
+`parkHiddenPane`'s `x:-width` rectangle and the create-time layout attach, with the pane visibly declared shown,
+correctly bounded, and the root window live.
+
+What this run still does not prove, stated plainly: the boot log has no wall timestamps, so "pane 2 loaded at line
+593" cannot be placed inside or outside the harness's 65 s window from this artifact — the load order is evidence
+of lateness, not of the timeout's cause. That is exactly what the new `bootMs`/`sinceDomReadyMs`/`sinceShownMs`/
+`parkCount`/`parkMs`/`declaredVisible` fields on the pane's own load line are for, and `scripts/inprocess-view-
+lifecycle.test.cjs` now drives the shipped `did-finish-load` handler to prove they measure what they say (including
+that an unmeasured pane reads `null` rather than `0`). No budget was raised and no assertion was deleted in this
+batch; the 65 s and 90 s ceilings are the ones that failed.
+
+Neither platform is green: macOS hangs at step 13, Windows loses pane 2 at step 12. Nothing in this section is
+delivery.
+
 ## Non-negotiables
 
 1. Never edit `src/app/bundles/**`, `background.html`, `stylesheets/manifest.css`, or `src/app/package.json`'s
