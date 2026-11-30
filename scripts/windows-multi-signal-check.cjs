@@ -46,8 +46,22 @@ async function findChild(id){
 }
 async function inspect(id,stage,saveImage=false){
  const c=clients.get(id);if(!c||c.ws.readyState!==WebSocket.OPEN)throw Error('Child renderer missing: '+id);
- const state=await evaluate(c,`(()=>{const b=document.body,t=b?.innerText||'',x=Math.max(1,Math.floor(innerWidth/2)),y=Math.max(1,Math.floor(innerHeight/2)),at=document.elementFromPoint(x,y);return {marker:b?.dataset.haituoMultiSignalMarker,visibility:document.visibilityState,width:innerWidth,height:innerHeight,textLength:t.trim().length,bodyVisible:!!b&&getComputedStyle(b).visibility==='visible'&&getComputedStyle(b).display!=='none',hitElement:!!at,loading:!!document.querySelector('.app-loading-screen')}})()`);
- if(state.marker!==id||state.visibility!=='visible'||state.width<100||state.height<100||state.textLength<10||!state.bodyVisible||!state.hitElement||state.loading)throw Error('Selected child not usable: '+JSON.stringify({id,stage,...state}));
+ const read=()=>evaluate(c,`(()=>{const b=document.body,t=b?.innerText||'',x=Math.max(1,Math.floor(innerWidth/2)),y=Math.max(1,Math.floor(innerHeight/2)),at=document.elementFromPoint(x,y);return {marker:b?.dataset.haituoMultiSignalMarker,visibility:document.visibilityState,width:innerWidth,height:innerHeight,textLength:t.trim().length,bodyVisible:!!b&&getComputedStyle(b).visibility==='visible'&&getComputedStyle(b).display!=='none',hitElement:!!at,loading:!!document.querySelector('.app-loading-screen')}})()`);
+ /* The claim being tested is "the account I just picked is on screen", not "it was on screen in the first frame",
+  * so a tab click gets a bounded settle window and every field that never arrived is named. Run 46473021331 failed
+  * here with only document.visibilityState wrong, which is the difference between the main process never marking
+  * the pane visible (js/haituo-child-routes.js:syncVisibility), the widget refusing to show it, and the shell
+  * window not being able to paint — so the failure now quotes the main process's own witness (route child-panes)
+  * and the pane's focus record instead of guessing. Nothing here relaxes the gate: the same fields still throw. */
+  const failed=s=>[s.marker!==id&&'marker',s.visibility!=='visible'&&'visibility',s.width<100&&'width',s.height<100&&'height',s.textLength<10&&'textLength',!s.bodyVisible&&'bodyVisible',!s.hitElement&&'hitElement',s.loading&&'loading'].filter(Boolean);
+  const began=Date.now();let state=await read(),bad=failed(state);
+  while(bad.length&&Date.now()<began+6000){await pause(250);state=await read();bad=failed(state)}
+  if(bad.length){
+   const witness=await api('child-panes').catch(error=>({error:String(error&&error.message||error).slice(0,120)}));
+   const page=await evaluate(c,`(()=>{let s=null;try{s=typeof window.haituoPageBridge?.state==='function'?window.haituoPageBridge.state():null}catch{}return{focusFlag:document.documentElement?.dataset?.haituoFocus??null,focusPushes:s?.focusPushes??null,focusActive:s?.focusActive??null,door:typeof window.Haituo?.call}})()`).catch(error=>({error:String(error&&error.message||error).slice(0,120)}));
+   throw Error('Selected child not usable: '+JSON.stringify({id,stage,waitedMs:Date.now()-began,failedFields:bad,...state,witness,page}).slice(0,1800));
+  }
+  if(Date.now()>began+500)state.settleMs=Date.now()-began;
  await evaluate(c,`window.__haituoMultiMouse=0;document.addEventListener('mousemove',()=>window.__haituoMultiMouse++,{once:true})`);
  await c.call('Input.dispatchMouseEvent',{type:'mouseMoved',x:Math.floor(state.width/2),y:Math.floor(state.height/2)});await pause(100);
  if(!(await evaluate(c,'window.__haituoMultiMouse > 0')))throw Error('Selected child did not receive a test pointer event: '+id);

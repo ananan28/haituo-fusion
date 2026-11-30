@@ -1267,6 +1267,14 @@ function installMain(ctx) {
         viewSecurity.install(view.webContents, backgroundUrl(), url => electron.shell.openExternal(url).catch(() => {}));
         require("./haituo-context-menu.js").install({ electron, contents: view.webContents, getWindow: () => Z, log: message => log.warn(message) });
         bridge.register(id, view);
+        /* Electron hands back a view that is visible, so attaching before hiding stacked a blank full-window pane
+         * on top of the account he is already reading. That is not only a flash: run 46473021331's Windows
+         * five-account regression found the second pane reporting document.visibilityState === "hidden" with every
+         * other field fine, right after the rail started the third, fourth and fifth profiles. Hide first, then
+         * attach, then let syncVisibility own the rectangle — a pane occupies the window only when the shell says
+         * it is the selected one.
+         */
+        view.setVisible(false);
         Z?.contentView?.addChildView(view);
         const bounds = Z?.getContentBounds();
         bounds && view.setBounds({ x: 0, y: 0, width: bounds.width, height: bounds.height });
@@ -1277,6 +1285,9 @@ function installMain(ctx) {
          * and the module is idempotent per window. See js/haituo-window-layout.js.
          */
         if (Z) require("./haituo-window-layout.js").attach({ window: Z, platform: process.platform, sync: () => bridge.syncVisibility(selectedAccount?.id), log: message => log.warn(message) });
+        // Said again after the attach: whether the hide sticks is a property of the view being in the window's
+        // child list, and this cannot be measured locally. Being explicit twice costs nothing; an unhidden pane
+        // costs him the account he was reading.
         view.setVisible(false);
         view.webContents.on("did-finish-load", () => {
           view.__haituoVisible = false;
@@ -1469,6 +1480,40 @@ function installMain(ctx) {
     return { ok: true };
   }
 
+  /* ------------------------------------------------ haituo-child-panes: this process's own account of a pane
+   * A regression that reads document.visibilityState can prove a pane is hidden but not who hid it, and there are
+   * three separate answers: this process sets the flag (bridge.syncVisibility, which also owns the geometry it used),
+   * Electron's widget decides what the page actually sees, and the shell window decides whether any of it can paint.
+   * Returning all three turns "Selected child not usable" into a named cause instead of a fourth guess. It is
+   * read-only on purpose — a witness that could show a pane would let a test pass without the product working.
+   */
+  function paneWitness() {
+    const root = mainWindow();
+    let rootBounds = null;
+    try { rootBounds = root ? root.getContentBounds() : null } catch { rootBounds = null }
+    const panes = [];
+    for (const [ id, view ] of views) {
+      let bounds = null;
+      try { bounds = view.getBounds() } catch { bounds = null }
+      let widget = "unsupported";
+      if (typeof view.getVisible == "function") {
+        try { widget = view.getVisible() ? "shown" : "hidden" } catch (error) { widget = `unreadable: ${error?.message ?? error}` }
+      }
+      let url = "";
+      try { url = String(view.webContents?.getURL?.() || "") } catch { url = "(unreadable)" }
+      panes.push({ id, declared: !!view.__haituoVisible, widget, bounds, page: url.includes("background.html") ? "background" : url.slice(0, 60) || "(none)" });
+    }
+    return {
+      selected: selectedAccount?.id ?? null,
+      geometry: selectedAccount ? {
+        x: selectedAccount.x, y: selectedAccount.y, width: selectedAccount.width, height: selectedAccount.height,
+        rightGap: selectedAccount.rightGap ?? null, bottomGap: selectedAccount.bottomGap ?? null,
+      } : null,
+      root: root ? { visible: root.isVisible(), minimized: root.isMinimized(), focused: root.isFocused(), destroyed: root.isDestroyed(), bounds: rootBounds } : null,
+      paneCount: panes.length, panes,
+    };
+  }
+
   /* -------------------------------------------------------------- 29904 caisheng:stop-signal-profile */
   async function stopProfile(eventOrId, maybeId) {
     const id = typeof eventOrId === "string" ? eventOrId : maybeId;
@@ -1628,6 +1673,7 @@ function installMain(ctx) {
   registerRoute(`child-invoke`, (payload, event) => childInvoke(event, payload));
   registerRoute(`child-send`, (payload, event) => (childSend(event, payload), { ok: true }));
   registerRoute(`child-accounts`, () => ({ accounts: [...children.keys()].filter(id => children.get(id)?.connected) }));
+  registerRoute(`child-panes`, paneWitness);
 
   /* ------------------------------------- the settings-forwarding seam (see header note 2) */
   const settingsForwarding = {

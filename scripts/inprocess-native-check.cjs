@@ -280,7 +280,13 @@ function processInventory(){
  }
  return rows;
 }
-async function check(id,work){try{const result=await work();report.checks.push({id,ok:true,result})}catch(e){report.checks.push({id,ok:false,error:String(e.stack||e)})}}(async()=>{try{
+/* Run 46473021331 was killed by the step's own four-minute budget and left nothing on disk, so the CI log could
+ * not say which check was running. Every check now stamps itself, prints one line as it finishes (the log survives
+ * a kill where the report file does not) and rewrites the report, so a timeout names the check that was still
+ * inside report.running rather than the whole suite. */
+function dumpReport(){try{fs.writeFileSync(path.join(out,'inprocess-native.json'),JSON.stringify(report,null,2))}catch{}}
+function redact(text){return String(text).replace(/Bearer\s+[A-Za-z0-9_.-]+/g,'Bearer [redacted]').replace(/((?:token|apiKey|api_key|secret|authorization|password)["']?\s*[:=]\s*)[^,}\s"]+/gi,'$1[redacted]').slice(0,4000)}
+async function check(id,work){const began=Date.now();report.running={id,startedAt:new Date().toISOString()};dumpReport();console.log('INPROCESS_CHECK_START',id);try{const result=await work();report.checks.push({id,ok:true,ms:Date.now()-began,result});console.log('INPROCESS_CHECK',id,'ok',Date.now()-began+'ms')}catch(e){report.checks.push({id,ok:false,ms:Date.now()-began,error:redact(e&&e.stack||e)});console.log('INPROCESS_CHECK',id,'FAIL',Date.now()-began+'ms',redact(e&&e.message||e).slice(0,200))}report.running=null;report.checkMs=report.checkMs?report.checkMs+(Date.now()-began):Date.now()-began;dumpReport()}(async()=>{try{
  await check('MAIN-DEFAULT-EMBEDDED-START',async()=>{const state=await start();report.bootNotes=bootNotes(report.logFile);if(!state.installed||state.loading)throw Error(JSON.stringify(state));return state});
  /* ================================================ the round trip every feature depends on
   * Nothing in the injection layer reaches the main process except window.Haituo.call, so if this fetch fails the

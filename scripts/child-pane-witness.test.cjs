@@ -1,0 +1,101 @@
+'use strict';
+const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+/* scripts/windows-multi-signal-check.cjs reads the page (document.visibilityState) and that is all it could say:
+ * run 46473021331 reported pane signal-ci-multi-2 as hidden with every other field fine. Three different things
+ * decide that sentence — bridge.syncVisibility's flag in the main process, Electron's own widget state, and the
+ * shell window's ability to paint — so js/haituo-child-routes.js ships a read-only route that answers all three.
+ * This suite drives those exact bytes: the function is sliced out of the shipped file, so a witness that stops
+ * reporting one of the three causes goes red here rather than in a 20-minute CI run.
+ */
+const source=fs.readFileSync(path.join(__dirname,'..','src','app','js','haituo-child-routes.js'),'utf8');
+function slice(name){
+ const at=source.indexOf(`function ${name}() {`);
+ assert.notEqual(at,-1,`${name} must stay a zero-argument function in js/haituo-child-routes.js`);
+ /* Plain brace count: the witness body holds no braces inside a string, and test 7 below is what keeps that true,
+  * because an unbalanced slice would make every other assertion read the wrong bytes. */
+ let depth=0,end=-1;
+ for(let i=source.indexOf('{',at);i<source.length;i++){
+  if(source[i]==='{')depth+=1;
+  else if(source[i]==='}'){depth-=1;if(!depth){end=i+1;break}}
+ }
+ assert.notEqual(end,-1,`${name} has to close`);
+ assert.ok(end-at<3000,'a slice of '+String(end-at)+' bytes is not this function any more');
+ return source.slice(at,end);
+}
+const body=slice('paneWitness');
+function run({views,selectedAccount,root}){
+ return new Function('views','selectedAccount','mainWindow',`${body};return paneWitness();`)(views,selectedAccount,()=>root);
+}
+function view(id,{declared=false,bounds,visible,throws=false,url='file:///app/background.html'}={}){
+ const object={__haituoVisible:declared,webContents:{getURL(){if(throws)throw Error('detached');return url}}};
+ if(visible!==undefined)object.getVisible=()=>{if(throws)throw Error('widget gone');return visible};
+ object.getBounds=()=>{if(throws)throw Error('no window');if(bounds===undefined)throw Error('no bounds');return bounds};
+ return object;
+}
+const GEOMETRY={x:280,y:64,width:784,height:419,rightGap:200,bottomGap:317};
+const ROOT={isDestroyed:()=>false,isVisible:()=>true,isMinimized:()=>false,isFocused:()=>true,getContentBounds:()=>({width:1264,height:800})};
+
+test('the witness names which pane the main process declared visible and the geometry it used',()=>{
+ const views=new Map([
+  ['signal-ci-multi-1',view('signal-ci-multi-1',{declared:false,bounds:{x:0,y:0,width:1264,height:800},visible:false})],
+  ['signal-ci-multi-2',view('signal-ci-multi-2',{declared:true,bounds:{x:280,y:64,width:784,height:419},visible:true})],
+ ]);
+ const out=run({views,selectedAccount:{id:'signal-ci-multi-2',...GEOMETRY},root:ROOT});
+ assert.equal(out.selected,'signal-ci-multi-2','the reader has to see who the main process believes is selected');
+ assert.deepEqual(out.geometry,{x:280,y:64,width:784,height:419,rightGap:200,bottomGap:317});
+ assert.deepEqual(out.panes.map(p=>[p.id,p.declared,p.widget]),[['signal-ci-multi-1',false,'hidden'],['signal-ci-multi-2',true,'shown']],
+  'declared is what this process asked for and widget is what Electron holds: declared false with widget shown is a different bug than both false');
+ assert.deepEqual(out.panes[1].bounds,{x:280,y:64,width:784,height:419},'the painted rectangle is the evidence the rail geometry arrived');
+ assert.equal(out.paneCount,2);
+});
+test('a pane the main process never showed is separated from a window that cannot paint',()=>{
+ const views=new Map([['signal-ci-multi-2',view('signal-ci-multi-2',{declared:false,visible:false})]]);
+ const stuck=run({views,selectedAccount:{id:'signal-ci-multi-2',...GEOMETRY},root:ROOT});
+ assert.deepEqual([stuck.panes[0].declared,stuck.panes[0].widget],[false,'hidden'],'nothing selected-but-hidden means syncVisibility never ran with this id');
+ const shaded=run({views,selectedAccount:{id:'signal-ci-multi-2',...GEOMETRY},root:{...ROOT,isVisible:()=>false,isMinimized:()=>true}});
+ assert.deepEqual([shaded.root.visible,shaded.root.minimized],[false,true],'a minimized window hides every pane no matter what the rail asked for');
+ assert.equal(shaded.root.bounds.width,1264,'the content box is reported so a zero-geometry selection is visible as one');
+});
+test('nothing selected is said as nothing selected instead of an empty pane list',()=>{
+ const views=new Map([['signal-ci-multi-1',view('signal-ci-multi-1',{declared:false,visible:false})]]);
+ const out=run({views,selectedAccount:null,root:ROOT});
+ assert.equal(out.selected,null);
+ assert.equal(out.geometry,null,'without a selection there is no geometry, and the harness must not read a stale rectangle as a live one');
+ assert.equal(out.root.focused,true);
+});
+test('a view that cannot answer is reported, never thrown',()=>{
+ const views=new Map([
+  ['gone',view('gone',{throws:true})],
+  ['plain',view('plain',{bounds:{x:0,y:0,width:1,height:1},url:''})],
+ ]);
+ views.get('plain').getVisible=undefined;
+ const out=run({views,selectedAccount:{id:'gone',...GEOMETRY},root:ROOT});
+ assert.equal(out.panes[0].bounds,null,'a destroyed view has no rectangle; the witness says so instead of losing the other rows');
+ assert.equal(out.panes[0].page,'(unreadable)');
+ assert.equal(out.panes[1].widget,'unsupported','an Electron without getVisible() must not be reported as hidden');
+ assert.equal(out.panes[1].page,'(none)','a view that has not loaded background.html is the other half of the blank-pane story');
+});
+test('a throwing getVisible is written down as unreadable',()=>{
+ const views=new Map([['bad',view('bad',{declared:true,bounds:{x:0,y:0,width:9,height:9},visible:true})]]);
+ views.get('bad').getVisible=()=>{throw Error('widget detached')};
+ const out=run({views,selectedAccount:null,root:ROOT});
+ assert.match(out.panes[0].widget,/^unreadable: widget detached/u);
+});
+test('no shell window at all is a witness row, not a crash',()=>{
+ const views=new Map([['a',view('a',{declared:true,visible:true,bounds:{x:0,y:0,width:10,height:10}})]]);
+ const out=run({views,selectedAccount:{id:'a',...GEOMETRY},root:null});
+ assert.equal(out.root,null);
+ assert.equal(out.panes[0].declared,true,'the declared flag is per view and stays readable with no window');
+});
+test('the witness only reads, is registered as a route, and carries no page content',()=>{
+ assert.match(source,/registerRoute\(`child-panes`, paneWitness\)/u,'the harness reaches it through window.Haituo.call, so it has to be a route');
+ for(const forbidden of [/setVisible\s*\(/u,/[. ]__haituoVisible\s*=(?!=)/u,/selectedAccount\s*=(?!=)/u,/\bthrow\b/u,/focus\s*\(\s*\)/u]){
+  assert.equal(forbidden.test(body),false,`a witness that could ${forbidden} could also make a failing test pass`);
+ }
+ const views=new Map([['a',view('a',{declared:true,visible:true,bounds:{x:0,y:0,width:10,height:10},url:'file:///app/background.html?x=1'})]]);
+ const out=run({views,selectedAccount:{id:'a',...GEOMETRY},root:ROOT});
+ const keys=new Set();(function walk(value){if(value&&typeof value==='object'){for(const key of Object.keys(value)){keys.add(key);walk(value[key])}}})(out);
+ for(const leak of ['innerText','text','html','token','password','key','message','cookie'])assert.equal(keys.has(leak),false,`the witness must not carry ${leak}: it is collected into CI evidence`);
+ assert.deepEqual(Object.keys(out.panes[0]),['id','declared','widget','bounds','page'],'the row is a fixed shape so a harness can read it by index');
+ assert.deepEqual(out.panes[0].page,'background','a pane on background.html is the product case; anything else is said in full');
+});
