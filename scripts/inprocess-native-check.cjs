@@ -516,18 +516,41 @@ async function check(id,work){try{const result=await work();report.checks.push({
    const result=await bridgeCall('refresh-signal-profile',{id:'signal-ci-inprocess'});if(!result?.ok)throw Error('Embedded profile refresh failed: '+JSON.stringify(result).slice(0,200));
    const deadline=Date.now()+30000;
    const seen=[];
+   /* Which new page refused the CDP handshake, and how many times. A target that is mid-reload answers nothing for
+    * a while and attach() gives every call 7000ms, so one such page used to abort the whole check: run
+    * 46465009368 reported `Error: CDP timeout Runtime.enable` on macOS in the same list where another page was
+    * alive and readable. Skipping it is not a weakened gate — the loop still has to find a refreshed pane that
+    * reports the isolated partition before the deadline, and whatever stayed silent is named in the failure below,
+    * along with whether it was still listed at the end (a pane whose renderer never boots) or gone (a target the
+    * refresh retired, which the harness must not die on).
+    */
+   const stalled=new Map();
    while(Date.now()<deadline){
     const targets=await(await fetch('http://127.0.0.1:19342/json/list')).json();
     for(const target of targets.filter(x=>x.type==='page'&&x.url.includes('background.html')&&!before.includes(x.webSocketDebuggerUrl))){
       const refreshProbe=`(()=>{const d=(document.documentElement&&document.documentElement.dataset)||{},h=window.Haituo;return{child:(h?.profile||d.haituoProfile)==='signal-ci-inprocess',profile:h?.profile||d.haituoProfile||null,partition:h?.partition||d.haituoSessionPartition||null,proof:h?.partitionProof||d.haituoPartitionProof||null,storage:h?.storagePath||d.haituoStoragePath||null,askedFor:h?.expectedPartition||d.haituoExpectedPartition||null,hasToken:!!h?.token,haituo:typeof h,loading:!!document.querySelector('.app-loading-screen')}})()`;
-      const other=await attach(target);try{await other.call('Runtime.enable');for(const contextId of other.contexts){const response=await other.call('Runtime.evaluate',{expression:refreshProbe,contextId,returnByValue:true});const identity=response.result?.value;if(identity?.child&&!identity.loading&&['session-identity','storage-path'].includes(identity.proof)&&identity.partition?.includes('signal-ci-inprocess'))return{restarted:true,partition:identity.partition,proof:identity.proof,storage:identity.storage};seen.push({url:String(target.url||'').slice(0,90),...identity});}}finally{other.ws.close();}
+      let other=null;
+      try{
+        other=await attach(target);
+        await other.call('Runtime.enable');
+        for(const contextId of other.contexts){const response=await other.call('Runtime.evaluate',{expression:refreshProbe,contextId,returnByValue:true});const identity=response.result?.value;if(identity?.child&&!identity.loading&&['session-identity','storage-path'].includes(identity.proof)&&identity.partition?.includes('signal-ci-inprocess'))return{restarted:true,partition:identity.partition,proof:identity.proof,storage:identity.storage};seen.push({url:String(target.url||'').slice(0,90),...identity});}
+      }catch(error){
+        const key=String(target.webSocketDebuggerUrl);
+        const note=String(error&&error.message||error).slice(0,60);
+        const hits=stalled.get(key)||{url:String(target.url||'').slice(0,90),note,hits:0};
+        hits.hits+=1;hits.note=note;
+        stalled.set(key,hits);
+      }finally{if(other)try{other.ws.close()}catch{}}
     }
     await pause(250);
    }
+   const listed=new Set(((await(await fetch('http://127.0.0.1:19342/json/list')).json()).filter(x=>x.type==='page'&&x.url.includes('background.html'))).map(x=>x.webSocketDebuggerUrl));
    // Say which new page was looked at and what it reported, so "did not initialize" names the half that failed:
    // no new page at all (the refresh never reloaded a pane), a pane with no injected layer (haituo/hasToken), or a
    // pane whose session is not the isolated one (partition/askedFor).
-   throw Error('Refreshed embedded renderer did not initialize. New pages seen: '+JSON.stringify(seen.slice(-4)).slice(0,900)+' | pages before refresh: '+before.length);
+   throw Error('Refreshed embedded renderer did not initialize. New pages seen: '+JSON.stringify(seen.slice(-4)).slice(0,700)
+     +' | pages that never answered CDP: '+JSON.stringify([...stalled.entries()].map(([key,item])=>({...item,stillListed:listed.has(key),key:key.slice(-24)}))).slice(0,500)
+     +' | pages before refresh: '+before.length);
   });
   await check('SWITCH-BACK-TO-MAIN',async()=>{await evaluate(`document.querySelector('button[data-caisheng-tab-workspace="signal-main"]').click()`);await pause(200);if(!await evaluate(`document.querySelector('button[data-caisheng-tab-workspace="signal-main"]')?.getAttribute('aria-pressed')==='true'`))throw Error('Main tab was not selected');return{selectedInUI:true}});
   await check('CHILD-PROFILE-STOP',async()=>{
