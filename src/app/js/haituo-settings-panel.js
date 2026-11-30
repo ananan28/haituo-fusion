@@ -1523,9 +1523,12 @@ function install(ctx) {
   try {
     const all = ctx.electron.webContents && ctx.electron.webContents.getAllWebContents;
     if (typeof all === 'function') {
+      // js/haituo-contents.js: isMainFrame() is not a safe question on this runtime, and a throw here used to be
+      // swallowed by the per-contents catch below, leaving an already-open window without a panel and no log line.
+      const mainFrame = require('./haituo-contents.js').isMainFrameContents;
       for (const contents of all()) {
         try {
-          if (contents.isDestroyed() || !contents.isMainFrame()) continue;
+          if (contents.isDestroyed() || !mainFrame(contents, message => log.warn('settings-panel: ' + message))) continue;
           if (!/background\.html|^file:/.test(String(contents.getURL() || ''))) continue;
           contents.executeJavaScript(panelSource(ctx), true).catch(() => {});
         } catch {}

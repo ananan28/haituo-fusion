@@ -135,13 +135,22 @@ if (electron.app.requestSingleInstanceLock === nativeRequestSingleInstanceLock) 
   console.warn("[haituo-boot] could not wrap app.requestSingleInstanceLock; child profiles will self-terminate");
 }
 
+/* Is this the top-level page of a window? The probe itself lives in js/haituo-contents.js, which carries the
+ * measurement for why `contents.isMainFrame()` may not be asked directly on this runtime — in short: it is not,
+ * and both attach() and inject() used to let that removed predicate decide whether the whole layer mounted.
+ */
+const { isMainFrameContents } = require("./haituo-contents.js");
+
 const windows = [];
 let mainWindow = null;
 
 function inject(contents) {
   try {
-    if (!contents || contents.isDestroyed() || !contents.isMainFrame()) return;
+    if (!contents || contents.isDestroyed() || !isMainFrameContents(contents, note)) return;
   } catch (error) {
+    // Saying nothing here is what made the whole layer invisible for a release: a page that gets no injection
+    // has no translation, no panel and no rail, and the log looked healthy.
+    note("cannot inspect a page before injecting: " + error.message);
     return;
   }
   const href = String(contents.getURL() || "");
@@ -411,7 +420,7 @@ function attach(contents) {
   } catch (error) {
     note("web recovery not installed: " + error.message);
   }
-  if (!contents.isMainFrame()) return;
+  if (!isMainFrameContents(contents, note)) return;
   try {
     contextMenu.install({
       electron,

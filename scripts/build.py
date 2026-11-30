@@ -128,6 +128,10 @@ def prepare(target):
         pass
     run(['node','scripts/test-native-ocr.cjs',app])
     check_staged_modules(app)
+    # check_staged_modules proves the files are on disk; this proves they actually load. bundles/main.js
+    # requires its module list at top level, so one addon that cannot find its .node inside the staged folder
+    # is an installer whose main process dies before a window exists (CI run 46383524639, Windows).
+    run(['node','scripts/staged-native-load.cjs',app])
     stamp_versions(app, target)
     run(['node','--check',app/'js/caisheng-webview-preload.js'])
     check_official_bundles(app)
