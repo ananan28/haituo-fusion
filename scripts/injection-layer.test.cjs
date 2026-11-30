@@ -78,7 +78,6 @@ function makeElectron(){
     protocol:stub({registerSchemesAsPrivileged:list=>{registered.push((Array.isArray(list)?list:[]).map(s=>s&&s.scheme).join(','));return true;},handle:noop}),
     ipcMain:stub({handle:channel=>{channels.add(channel);return true;},on:channel=>{channels.add(channel);return true;}}),
     webContents:stub({getAllWebContents:()=>[contents],fromId:()=>contents}),
-    BrowserWindow:NativeWindow,
     net:stub({Response:function Response(body,init){this.body=body;this.init=init;}}),
     session:stub({fromPartition:()=>stub({setPermissionRequestHandler:noop,setPermissionCheckHandler:noop,clearCache:()=>Promise.resolve(),cookies:stub({get:()=>Promise.resolve([])})}),defaultSession:stub({})}),
     screen:stub({getAllDisplays:()=>[{id:1,bounds:{x:0,y:0,width:1920,height:1080}}],getPrimaryDisplay:()=>({id:1,bounds:{x:0,y:0,width:1920,height:1080},workAreaSize:{width:1920,height:1080},scaleFactor:1}),getCursorScreenPoint:()=>({x:10,y:10})}),
@@ -94,6 +93,12 @@ function makeElectron(){
     BrowserView:class FakeView{},
     ipcRenderer:undefined,
   };
+  // Measured, not approximated: this release packages Electron 44.1.0, and on that runtime
+  // Object.getOwnPropertyDescriptor(require('electron'),'BrowserWindow') is
+  // {get: function, set: undefined, configurable: false, enumerable: true}. A fake holding a plain data
+  // property is why boot's redefinition passed here and killed the packaged app (run 46371314173), so the
+  // descriptor has to be the one the real module has.
+  Object.defineProperty(electron,'BrowserWindow',{enumerable:true,configurable:false,get:()=>NativeWindow});
   return {electron,channels,registered,contents,NativeWindow};
 }
 
@@ -140,11 +145,16 @@ function loadBootWith(electron, extraArgs=[]){
   };
   const argv=process.argv.slice();
   process.argv=[argv[0],path.join(root,'src','app','js','haituo-boot.js'),...extraArgs];
+  let seam=null;
   try{
     const file=js('haituo-boot.js');
     delete require.cache[file];
     require(file);
+    // boot leaves its own electron seam installed, so Module._load at this moment is boot's wrapper over the hook
+    // above: asking it for 'electron' returns the very module view Signal's bundle is going to receive.
+    seam=Module._load;
   }finally{Module._load=real;process.argv=argv;}
+  return seam?seam.call(Module,'electron',null,false):electron;
 }
 
 test('a page that appears after boot is injected with the settings panel in the same payload',()=>{
@@ -160,12 +170,12 @@ test('a page that appears after boot is injected with the settings panel in the 
   // contents.__haituoInjected — truthy by accident, so the page would look like it had already been injected.
   // A real fresh webContents reports undefined; say so explicitly instead of letting the stub invent it.
   contents.__haituoInjected=false;
-  loadBootWith(electron);
+  const view=loadBootWith(electron);
   // The panel's own install() sweeps pages that are already up, so the stub already got one payload. Prove that
   // happened, then start counting fresh: what this test is about is the page created after boot.
   assert.ok(injected.some(src=>/window\.Haituo\.settings\s*=\s*api/u.test(src)),'the install sweep did not reach a live page either');
   injected.length=0;
-  const window=new electron.BrowserWindow({webPreferences:{}});
+  const window=new view.BrowserWindow({webPreferences:{}});
   const fired=handlers.filter(([event])=>event==='did-finish-load');
   assert.ok(fired.length>=1,'boot never subscribed to did-finish-load, so no page could ever be injected');
   fired.forEach(([,fn])=>fn());
@@ -196,36 +206,49 @@ test('the renderer string no longer reaches for a module the page cannot load',(
 
 test('boot survives Signal\'s own scheme registration and wraps every window it hands over',()=>{
   const {electron,channels,registered,NativeWindow}=makeElectron();
-  const loadBoot=()=>{
-    const real=Module._load;
-    Module._load=function(request,parent,isMain){
-      if(request==='electron')return electron;
-      if(request==='../bundles/main.js'||request.endsWith(path.join('bundles','main.js')))return {};
-      return real.apply(this,arguments);
-    };
-    try{
-      const file=js('haituo-boot.js');
-      delete require.cache[file];
-      require(file);
-    }finally{Module._load=real;}
-  };
-  const argv=process.argv.slice();
-  process.argv=[argv[0],path.join(root,'src','app','js','haituo-boot.js')];
-  try{loadBoot();}finally{process.argv=argv;}
+  const view=loadBootWith(electron);
   assert.ok(registered.length>=1,'boot must declare the bridge scheme before anything else registers');
   // Exactly what the 8.36.0 bundle does, in the same order: it runs after boot and passes its own two schemes.
   electron.protocol.registerSchemesAsPrivileged([{scheme:'asset',privileges:{corsEnabled:true}},{scheme:'attachment',privileges:{standard:true,supportFetchAPI:true,corsEnabled:true,stream:true}}]);
   const last=registered[registered.length-1].split(',');
   assert.ok(last.includes('haituo-bridge'),'Signal\'s own registration dropped our scheme: '+registered[registered.length-1]);
   assert.ok(last.includes('asset')&&last.includes('attachment'),'the merge must not lose Signal\'s schemes either');
-  assert.notEqual(electron.BrowserWindow,NativeWindow,'BrowserWindow must be wrapped, not handed through');
-  assert.ok(Object.prototype.isPrototypeOf.call(NativeWindow,electron.BrowserWindow),'and the wrapper must still be a real BrowserWindow');
-  const window=new electron.BrowserWindow({width:1200,webPreferences:{nodeIntegration:false}});
+  assert.notEqual(view.BrowserWindow,NativeWindow,'BrowserWindow must be wrapped, not handed through');
+  assert.ok(Object.prototype.isPrototypeOf.call(NativeWindow,view.BrowserWindow),'and the wrapper must still be a real BrowserWindow');
+  const window=new view.BrowserWindow({width:1200,webPreferences:{nodeIntegration:false}});
   assert.equal(window.options.width,1200,'Signal\'s own window options must reach the native constructor untouched');
   assert.equal(window.options.webPreferences.nodeIntegration,false,'including the security ones it sets itself');
   assert.equal(window.options.webPreferences.webviewTag,true,
     'and the one thing boot adds is the tag haituo-workbench.js paints a guest with: without it every WhatsApp tab is an empty rectangle');
   assert.ok(channels.size>=20,'boot must wire the feature channels before the bundle runs: '+channels.size);
+});
+
+// Why boot does not simply write electron.BrowserWindow = …: on the runtime this release ships the export is a
+// getter with configurable:false — measured with a probe against the same Electron 44.1.0 the builder downloads
+// (bootprobe/electron-read.json, kept in the evidence folder of the run that found the failure), where
+// assignment reports "Cannot set property
+// BrowserWindow of #<Object> which has only a getter" and defineProperty reports "Cannot redefine property:
+// BrowserWindow", the second being exactly what killed the packaged app in run 46371314173. A boot that throws at
+// module scope takes Signal's bundle down with it: no window, no page, no DevTools listener, empty log. The fake
+// above now carries the real descriptor, so the seam is asserted from both sides — the write the bundle would
+// attempt is refused, the write boot makes through its seam is honoured, and nothing boot did not touch moves.
+// The probe bytes live outside the release tree, in the evidence folder named after the build that found this.
+test('the electron seam is what makes the override possible, and it moves nothing else',()=>{
+  const {electron,NativeWindow}=makeElectron();
+  assert.throws(()=>{electron.BrowserWindow=class DirectExists{};},/only a getter/u,
+    'a fake that allowed this write is the reason the packaged app died with green tests');
+  assert.throws(()=>Object.defineProperty(electron,'BrowserWindow',{value:class Redefined{},configurable:true}),
+    /Cannot redefine property: BrowserWindow/u);
+  const view=loadBootWith(electron);
+  assert.notEqual(view,electron,'boot hands the bundle a delegating view, not the module it was handed');
+  assert.equal(view.BrowserWindow.name,'HaituoWindow','and the wrapper is what a require after boot destructures');
+  assert.equal(Object.keys(view).length,Object.keys(electron).length,'no export disappears through the view');
+  for(const key of Object.keys(electron)){
+    if(key==='BrowserWindow')continue;
+    assert.equal(view[key],electron[key],'the view must delegate, and it invented a different object for '+key);
+  }
+  assert.equal(electron.BrowserWindow,NativeWindow,'the real module keeps its own class, so anything that captured '
+    +'electron before this file ran is untouched rather than half-patched');
 });
 
 /* =========================================================== the second account is a second process, not an exit

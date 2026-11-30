@@ -70,12 +70,25 @@ async function rawRuntimeProbe(){const runtime=path.resolve('.build/capture-qa-r
  fs.closeSync(fd);let tail='';try{tail=head(fs.readFileSync(logFile,'utf8').split('\n').slice(-12).join('\n'),900)}catch{}
  return {pid:proc.pid,page:target?String(target.url).slice(0,120):null,listener,exitCode:proc.exitCode,logTail:tail}}
 async function diagnose(logFile){const evidence={launch:report.launch,logTail:''};try{evidence.logTail=fs.readFileSync(logFile,'utf8').split('\n').slice(-60).join('\n').slice(0,6000)}catch(e){evidence.logTail='unreadable: '+e.message}
- try{const ps=mac?cp.execSync('ps -axo pid=,command=',{encoding:'utf8'}):cp.execSync('tasklist /fo csv /nh',{encoding:'utf8'});evidence.processes=ps.split('\n').filter(line=>line.includes(app)||line.includes('--user-data-dir='+profile)).map(line=>line.trim().slice(0,460)).slice(0,10)}catch(e){evidence.processes='probe failed: '+e.message}
+ try{
+  if(mac){const ps=cp.execSync('ps -axo pid=,command=',{encoding:'utf8'});evidence.processes=ps.split('\n').filter(line=>line.includes(app)||line.includes('--user-data-dir='+profile)).map(line=>line.trim().slice(0,460)).slice(0,10)}
+  else{
+   /* tasklist cannot answer this question: none of its columns carry a command line, so filtering its output for
+    * --user-data-dir reported "no processes" for an app that was alive and hanging. Run 46371314173 read that
+    * empty list as evidence the bundle never launched, and it did not: the process was there, stuck. CIM does
+    * carry the command line, and the profile reaches the script through the environment the way
+    * windowsProcessInventory already passes the executable path.
+    */
+   const script="[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new(); @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like ('*'+$env:HAITUO_QA_MATCH+'*') } | ForEach-Object { [PSCustomObject]@{pid=$_.ProcessId;parent=$_.ParentProcessId;rssMB=[Math]::Round([double]$_.WorkingSetSize/1MB,1);command=$_.CommandLine} }) | ConvertTo-Json -Compress -Depth 3";
+   const text=cp.execFileSync('powershell.exe',['-NoProfile','-Command',script],{encoding:'utf8',timeout:20000,env:{...process.env,HAITUO_QA_MATCH:'--user-data-dir='+profile}}).trim().replace(/^\uFEFF/,'');
+   const rows=JSON.parse(text||'[]');evidence.processes=(Array.isArray(rows)?rows:[rows]).map(row=>'pid '+row.pid+' parent '+row.parent+' rss '+row.rssMB+'MB :: '+head(row.command,380)).slice(0,10);
+  }
+ }catch(e){evidence.processes='probe failed: '+e.message}
  evidence.listener19342=mac?await probePort(19342):(()=>{try{const socks=cp.execSync('netstat -ano -p tcp',{encoding:'utf8'});return socks.split('\n').filter(line=>line.includes('19342')).map(line=>line.trim().slice(0,200)).slice(0,6)}catch(e){return 'probe failed: '+e.message}})();
  try{collectStartupLogs();evidence.startup=(report.startupLogs||[]).map(item=>({name:item.name,tail:String(item.tail).replace(/\s+/g,' ').slice(0,600)})).slice(0,4)}catch(e){evidence.startup='unreadable: '+e.message}
  if(mac){try{evidence.deep=await macDeepDive(logFile)}catch(e){evidence.deep='deep dive failed: '+e.message}}
  return JSON.stringify(evidence)}
-async function start(){const logFile=path.join(out,'inprocess-'+report.checks.length+'.log');log=fs.openSync(logFile,'w');const args=['--user-data-dir='+profile,'--remote-debugging-address=127.0.0.1','--remote-debugging-port=19342'];report.launch=[];const attempts=mac?[{mode:'direct-exec',binary:macExecutable()},{mode:'launchservices-open',binary:'/usr/bin/open'}].filter(item=>item.binary):[{mode:'direct-exec',binary:app}];let last;
+async function start(){const logFile=path.join(out,'inprocess-'+report.checks.length+'.log');log=fs.openSync(logFile,'w');const args=['--user-data-dir='+profile,'--remote-debugging-address=127.0.0.1','--remote-debugging-port=19342','--enable-logging=stderr'];report.launch=[];const attempts=mac?[{mode:'direct-exec',binary:macExecutable()},{mode:'launchservices-open',binary:'/usr/bin/open'}].filter(item=>item.binary):[{mode:'direct-exec',binary:app}];let last;
  for(const attempt of attempts){const started=Date.now();const argv=attempt.mode==='launchservices-open'?['-n','-a',app,'--args',...args]:args;proc=cp.spawn(attempt.binary,argv,{stdio:['ignore',log,log]});const item={mode:attempt.mode,binary:attempt.binary,pid:proc.pid,page:false};proc.on('exit',(code,signal)=>{item.exitCode=code;item.signal=signal;item.livedMs=Date.now()-started;if(attempt.mode==='launchservices-open')item.note='exit code is /usr/bin/open\'s: it returns once launchd accepts the bundle, so 0 here says nothing about the app'});report.launch.push(item);const wait=await waitForPage(attempt.mode==='launchservices-open'?15000:25000);last=wait.last;if(wait.target){item.page=true;item.pageMs=Date.now()-started;client=await attach(wait.target);await client.call('Runtime.enable');await client.call('Log.enable');break}item.fetchError=String(wait&&wait.last||'no page target').slice(0,200)}
  if(!client){let detail;try{detail=await diagnose(logFile)}catch(e){detail='diagnostics failed: '+e.message}throw Error('Application page unavailable: '+last+' | '+detail)}
  let state;const deadline=Date.now()+30000;while(Date.now()<deadline){state=await evaluate(snapshot);if(state.shell&&state.installed&&!state.loading)break;await pause(500)}return state}

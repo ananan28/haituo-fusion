@@ -40,8 +40,49 @@ else if (process.env.HAITUO_INPROCESS !== "0" || process.argv.includes("--haituo
 }
 process.env.HAITUO_PROFILE = profile;
 
-/* ------------------------------------------------------------------------- electron */
+/* ------------------------------------------------------------------------- electron
+ * Requiring the module goes through a seam, and the seam is load-bearing: measured on the real 44.1.0 runtime,
+ * Object.getOwnPropertyDescriptor(require("electron"), "BrowserWindow") is
+ * {get: function, set: undefined, configurable: false, enumerable: true}, so both ways of saying "this is the
+ * window class now" throw — assignment gives "Cannot set property BrowserWindow of #<Object> which has only a
+ * getter", defineProperty gives "Cannot redefine property: BrowserWindow". Run 46371314173 shipped exactly that
+ * throw: this file died at module scope, Signal's bundle never ran, no page ever existed, and the packaged app
+ * reported an empty log with no DevTools listener. The raw-runtime control probe in the same run printed the
+ * TypeError with this file's path in its stack, which is how it was found.
+ *
+ * So boot hands out a copy of the module that delegates: one configurable accessor per own key, reads falling
+ * through to the real module, writes landing on the copy. Identity is untouched — copy.app === real.app, and
+ * every other export is the object Electron made — so nothing downstream can tell the difference, except that
+ * its own properties can now be replaced, which is the whole point.
+ */
+const Module = require("node:module");
+
+function haituoElectronView(realModule) {
+  const view = {};
+  const local = new Map();
+  for (const key of Reflect.ownKeys(realModule)) {
+    const descriptor = Object.getOwnPropertyDescriptor(realModule, key) || { enumerable: true };
+    Object.defineProperty(view, key, {
+      enumerable: descriptor.enumerable !== false,
+      configurable: true,
+      get() { return local.has(key) ? local.get(key) : realModule[key]; },
+      set(value) { local.set(key, value); },
+    });
+  }
+  return view;
+}
+
+const nativeModuleLoad = Module._load;
+let haituoElectron = null;
+Module._load = function haituoElectronSeam(request, parent, isMain) {
+  const loaded = nativeModuleLoad.apply(this, arguments);
+  if (request !== "electron") return loaded;
+  if (!haituoElectron) haituoElectron = haituoElectronView(loaded);
+  return haituoElectron;
+};
+
 const electron = require("electron");
+note("electron module view installed, exports=" + Object.keys(electron).length);
 
 /* Signal's own bundle calls registerSchemesAsPrivileged for {asset, attachment} at its top level (verified in
  * the 8.36.0 bytes), and it runs after this file. Whether a second call adds to or replaces the first is an
@@ -202,8 +243,18 @@ class HaituoWindow extends NativeWindow {
 }
 
 // Signal's bundle destructures BrowserWindow off the electron module after this file returns, so the subclass
-// above is what its `new BrowserWindow(...)` calls find.
-Object.defineProperty(electron, "BrowserWindow", { value: HaituoWindow, configurable: true, writable: true });
+// above is what its `new BrowserWindow(...)` calls find. Assignment rather than defineProperty because the view
+// keeps a delegating accessor per export and writing through it is what makes the override visible while the
+// delegation survives for everything else. And it is checked, not trusted: the packaged app of run 46371314173
+// died here with an empty log, and a boot that only logs to a terminal nobody has is not a failure report.
+try {
+  electron.BrowserWindow = HaituoWindow;
+} catch (error) {
+  console.error("[haituo-boot] BrowserWindow override threw: " + error.message);
+}
+if (electron.BrowserWindow !== HaituoWindow) {
+  console.error("[haituo-boot] BrowserWindow override did not take: web accounts will not host a guest tag");
+}
 note("BrowserWindow wrapped, profile=" + profile);
 
 /* -------------------------------------------------------------------- our own modules */
