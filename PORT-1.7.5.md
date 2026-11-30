@@ -77,6 +77,27 @@ haituo: settings-visibility shortcut-recording start-screenshot uninstall order-
   haituo-child-invoke haituo-child-send
 ```
 
+## Getting the core into the installer unchanged
+
+Non-negotiable 1 says bundles/** is not ours to edit. Run 46361594184 lost both builds proving the build itself
+was the place that could still break that promise:
+
+* **The checkout.** GitHub's Windows runner image sets `core.autocrlf=true`, so a clone without an EOL policy
+  rewrites every LF in a text file to CRLF on the way to disk. `src/app/bundles/preload/main.js` has 1 282 of
+  them, and `scripts/back-translation.test.cjs` measured `module-message__author` 502 positions late. That is a
+  product defect before it is a test failure: `scripts/build.py` copies the staged tree into `app.asar`, so the
+  installer would ship a Signal core that no longer matches `scripts/signal-upstream.json`, with a raw newline
+  grown inside any publisher template literal that had one. `.gitattributes` (`* text=auto eol=lf`) is the fix,
+  and it costs nothing: no tracked file in this repository is stored with CRLF.
+* **The parser.** `node --check` used to run over `bundles/main.js` and `bundles/preload/main.js`. Signal 8.36.0
+  writes attachments with `await using` (three sites: raw bytes 377423, 380030, 989825), and the runner's Node
+  22.23.2 predates that grammar, so the publisher's own valid bytes failed the build. A syntax check was the
+  wrong gate for a file we must not modify anyway — it accepts any syntax-preserving damage and rejects a
+  correct file for being too new. `scripts/build.py:check_official_bundles` now hashes both the committed and
+  the staged copy against `scripts/signal-upstream.json` and still runs `node --check` whenever the local node
+  can parse `await using` (probed, not assumed; the skip is printed, not silent). Whether the syntax *runs* is
+  answered downstream by `scripts/run-capture-ui.py`, which boots the staged app on electron 44.1.0.
+
 ## Non-negotiables
 
 1. Never edit `src/app/bundles/**`, `background.html`, `stylesheets/manifest.css`, or `src/app/package.json`'s

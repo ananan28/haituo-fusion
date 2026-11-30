@@ -3,8 +3,15 @@
 `resident165.yml` runs exactly `node --test scripts/wa-rollback.dom.cjs scripts/signal-attachments.dom.cjs
 scripts/context-menu.dom.cjs`, so those three paths have to keep working on the publisher bundle we now ship.
 Two of them were anchored to 1.6.9-era mangled identifiers in `src/app/bundles/preload/main.js`. Measured against
-the untouched 8.36.0 bundle (6 816 004 bytes) every one of those anchors is `-1`, so both files threw before a
+the untouched 8.36.0 bundle (6 920 533 bytes, hashed in `scripts/signal-upstream.json`) every one of those
+anchors is `-1`, so both files threw before a
 single assertion could run:
+
+Offsets in this file are `fs.readFileSync(…,'utf8').indexOf(needle)` results, i.e. UTF-16 code units, not file
+bytes: the same bundle is 6 920 533 bytes but 6 816 004 code units long, which is where this document's earlier
+"6 816 004 bytes" came from. The distinction is what makes `scripts/back-translation.test.cjs` assert
+`fs.statSync(bundlePath).size` separately from the offsets — a checkout that rewrites line endings moves the
+code-unit positions while the byte count is still wrong in a different way, and both are gates.
 
 | old anchor | measured offset in 8.36.0 | what it used to slice |
 | --- | --- | --- |

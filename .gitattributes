@@ -1,0 +1,18 @@
+# Commit what the app must ship, byte for byte, on every machine.
+
+# GitHub's Windows runner image configures git with core.autocrlf=true, so a plain checkout rewrites every
+# lone LF in a text file into CRLF. Measured on run 46361594184: 'module-message__author' landed at 2038065
+# instead of 2037563 in src/app/bundles/preload/main.js, because 502 newlines before that point had grown a
+# CR. scripts/back-translation.test.cjs failed on exactly that, and it was right to.
+#
+# That was never only a test problem. scripts/build.py copies this tree into the staging app and packs it
+# straight into app.asar, so without these rules the Windows installer ships a Signal core whose bytes no
+# longer match scripts/signal-upstream.json - the one thing check-signal-frozen.py exists to guarantee - and
+# a raw newline inside any of the publisher's template literals silently changes its value. The same tree
+# also carries anchors our own suites measure by offset (js/caisheng-webview-preload.js at 97584/120263 in
+# scripts/wa-rollback.dom.cjs), so a per-platform line ending would move those too.
+#
+# 'text=auto' keeps the 86 blobs git already detects as binary (fonts, icons, .node) untouched; 'eol=lf'
+# makes the 1287 text blobs check out identical to the stored blob everywhere. Verified against the index:
+# no tracked file is stored with CRLF, so this adds no renormalisation churn - it only removes the surprise.
+* text=auto eol=lf

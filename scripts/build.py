@@ -103,9 +103,61 @@ def prepare(target):
         pass
     run(['node','scripts/test-native-ocr.cjs',app])
     stamp_versions(app, target)
-    for file in ['bundles/main.js','bundles/preload/main.js','js/caisheng-webview-preload.js']:
-        run(['node','--check',app/file])
+    run(['node','--check',app/'js/caisheng-webview-preload.js'])
+    check_official_bundles(app)
     return app, tools
+
+UPSTREAM = json.loads((ROOT/'scripts/signal-upstream.json').read_text(encoding='utf-8'))
+# The two files Electron actually loads out of bundles/. Neither is edited by this build any more, which is
+# the whole point of the injection architecture: features live in js/haituo-*.js and the boot/bridge/renderer
+# layers, and scripts/check-signal-frozen.py guarantees the core is official.
+OFFICIAL_BUNDLES = ['bundles/main.js','bundles/preload/main.js']
+_NODE_GRAMMAR = None
+
+def node_parses_await_using():
+    """Ask this runner's node whether it knows 'await using', instead of assuming either answer.
+
+    Signal 8.36.0's preload uses it three times — raw bytes 377423, 380030 and 989825 of
+    bundles/preload/main.js, all in the save-attachment path — and V8 only gained explicit resource
+    management after the 12.4 that Node 22.23.2 ships, so `node --check` on the publisher's own valid bytes
+    printed `SyntaxError: Unexpected identifier 't'` on both build runners in run 46361594184. The shipped
+    runtime is electron 44.1.0 (project.json tools.electron), whose V8 is much newer; the "does it run"
+    verdict belongs to scripts/run-capture-ui.py, which boots the staged app.
+    """
+    global _NODE_GRAMMAR
+    if _NODE_GRAMMAR is None:
+        probe = ROOT/'.build/node-syntax-probe.js'
+        probe.parent.mkdir(parents=True, exist_ok=True)
+        probe.write_text('async function h(){await using x={async [Symbol.asyncDispose](){}}};h();',encoding='utf-8')
+        _NODE_GRAMMAR = subprocess.run([shutil.which('node') or 'node','--check',str(probe)],capture_output=True).returncode == 0
+        probe.unlink()
+    return _NODE_GRAMMAR
+
+def check_official_bundles(app):
+    """Prove the staged core is the committed core is Signal's core, then parse it when the toolchain can.
+
+    For a file this build must not touch, "does it parse" is the weaker question: it passes on any
+    syntax-preserving damage — a truncated tail, a re-encoded chunk, the CRLF checkout that run 46361594184
+    caught on Windows (its 'module-message__author' measured 502 positions late) — and it fails on bytes
+    that are fine. Hashing both copies against scripts/signal-upstream.json catches all of that, on every
+    platform, and keeps the offsets the preflight suites and the anchors rest on honest.
+    """
+    for rel in OFFICIAL_BUNDLES:
+        entry = UPSTREAM['entries'].get(rel)
+        if not entry:
+            raise SystemExit(f'{rel} is missing from scripts/signal-upstream.json; the Signal core cannot be verified')
+        size, digest = entry
+        for label, path in (('repository',ROOT/'src/app'/rel),('staged',app/rel)):
+            data = path.read_bytes()
+            got = hashlib.sha256(data).hexdigest()
+            if len(data) != size or got != digest:
+                raise SystemExit(f'{label} {rel} is not Signal {UPSTREAM["signalVersion"]} bytes any more: '
+                                 f'{len(data)} {got}, the manifest says {size} {digest}')
+        if node_parses_await_using():
+            run(['node','--check',app/rel])
+        else:
+            print(f'{rel} verified byte-for-byte against scripts/signal-upstream.json; node --check skipped because '
+                  f'this node predates "await using", which Signal 8.36.0 ships (electron {CFG["tools"]["electron"]} parses it)',flush=True)
 
 def stamp_versions(app, target):
     """Give a staged app directory its release identity. Split out of prepare() so a test can run the real
@@ -298,12 +350,16 @@ def run_windows_tests(app, tools):
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--target',choices=['windows','macos'])
     parser.add_argument('--stamp-versions',metavar='APPDIR',help='apply the release/protocol version stamp to a staged app directory and exit')
+    parser.add_argument('--check-bundles',metavar='APPDIR',help='verify a staged app directory still holds Signal\'s official core bytes and exit')
     parser.add_argument('--test',action='store_true')
     parser.add_argument('--runtime-tests-only',action='store_true',
         help='skip prepare/build; run the runtime test phase against the staged app from a prior build')
     args=parser.parse_args()
     if args.stamp_versions:
         print('stamped', stamp_versions(pathlib.Path(args.stamp_versions), args.target or 'windows'))
+        return
+    if args.check_bundles:
+        check_official_bundles(pathlib.Path(args.check_bundles))
         return
     if not args.target:
         raise SystemExit('--target windows|macos is required (or use --stamp-versions).')
