@@ -1,0 +1,1141 @@
+'use strict';
+/*
+Child-profile domain: the multi-account half of Haituo, ported out of the main-process splice.
+
+What this owns, and where each region came from (all line numbers are `git show acba10a4:src/app/bundles/main.js`,
+kept locally as port204/tmpsyn/old-main.js — `p`=electron, `X`=logger, `s`=path, `$u`=profile, `$`=app dir,
+`Z`=main window, `$p`=read config, `Yg`=child map, `Xg`=ready set, `Zg`=selected-account payload):
+
+| old region | lines | lands here |
+| --- | --- | --- |
+| child-side in-process backend + orphan guard | 28591-28659 (`$u !== signal-main && process.on('message', …)`) | `installChildSide()` |
+| embedded quit gate + graceful stop | 25463-25486 (`haituoStopEmbeddedProfile`, `haituoInstallEmbeddedQuitGate`) | `stopEmbeddedProfile()`, `installEmbeddedQuitGate()` |
+| in-process bridge object (views/sender/configs/syncData) | 29697-29748 (`globalThis.caishengBridge = {…}`) | `createBridge()` — its `register`/`dispose` is the region the parked `inprocess-view-lifecycle.test.cjs` sliced at `register(workspaceId, view) { const contentsId=` |
+| `haituo-child-invoke` / `haituo-child-send` | 29723-29736 | same block, registered both as ipcMain handlers and as bridge routes |
+| launch / refresh / sync / stop profile handlers | 29749-29909 | `launchProfile` / `refreshProfile` / `syncProfile` / `stopProfile` |
+| crash isolation for managed WhatsApp guests | 639-652 (`const le = () => { p.app.on('render-process-gone' …)`), installed by boot | `installCrashIsolation()` |
+| child settings forwarding | 28225 (`if ($u !== signal-main && process.connected) return haituoRequestGlobalSettings(t)`), 31648-31696 | `requestGlobalSettings` / `publishGlobalSettings` on the main side, the ack/update half in `installChildSide()` |
+| WhatsApp `will-attach-webview` handler | 29055-29094 (`haituoAttachWebviewHandler`), attached at 29095 | `createAttachHandler()` |
+| native Signal appearance CSS | 31402-31416 (`haituoApplyNativeSignalAppearance`) | `applyNativeAppearance()` |
+
+Three things deliberately did NOT move here, listed by `describe()` so they stay visible instead of becoming
+silent degradations (contract rule 4):
+
+1. **The renderer-side forwarder.** The 1.6.x build spliced one line into `bundles/preload/wrapper.js`:
+   ``process.argv.includes(`--caisheng-inprocess`)&&require('../../js/haituo-inprocess-ipc.js').wrapRenderer(t.ipcRenderer)``.
+   That file is publisher bytes (`scripts/signal-upstream.json` pins its digest, `check-signal-frozen.py` fails
+   on any `haituo` marker under `bundles/**`), so nothing owned may add it back. Until an injection-layer
+   preload exists, a child *renderer*'s `ipcRenderer.invoke` still resolves against the child's own `ipcMain`.
+   This module therefore also registers `haituo-child-invoke`/`haituo-child-send` in the child process (the
+   frames land on real code the moment that wrapper line returns as an owned preload), and the child-side
+   `process.on('message')` relay above is what answers them when they arrive over the pipe, as they did in 1.6.9.
+2. **The child save forwarder.** `ctx.settings` is created inside `haituo-boot.js` with an empty `hooks` object
+   before feature modules load, and `haituo-settings.js` may not be edited, so there is no seam to install
+   `hooks.requestGlobalSettings`. `settingsForwarding.install()` wires the equivalent gate onto the instance;
+   it reports `installed:false` rather than pretending.
+3. **`caishengSoftRefreshWindow`** (28564-28588) reloads the shell renderer — window-layer work this module does
+   not own — so `refreshProfile('signal-main')` returns `{ok:false}` with that reason instead of guessing.
+*/
+
+const path = require("node:path");
+const {pathToFileURL} = require("node:url");
+
+const APP_DIR = path.resolve(__dirname, "..");
+const PROFILE_ID = /^signal-[a-zA-Z0-9_-]{1,64}$/u;
+const BACKGROUND_URL = path.join(APP_DIR, "background.html");
+const WHATSAPP_USER_AGENT = `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36`;
+
+// R3 (startup-settings-sync): a monotonic stamp, so a stale child write-back can never overwrite newer settings.
+let configVersion = 0;
+function bumpConfigVersion(value) {
+  if (typeof value === "number" && value > configVersion) configVersion = value;
+  return configVersion;
+}
+
+// G_() in the splice wrapped Signal's file URL with media-query parameters; the plain URL is what the embedded
+// view must load, and it is the canonical origin haituo-inprocess-view-security pins.
+function backgroundUrl() {
+  return pathToFileURL(BACKGROUND_URL).href;
+}
+
+function sendToChild(child, payload, log) {
+  // 28320 caishengSendChild: a dead pipe during teardown is normal, never fatal.
+  if (!child || !child.connected || child.killed || child.exitCode !== null) return false;
+  try {
+    child.send(payload, error => {
+      error && log.warn(`Haituo child IPC send failed: ${error.message ?? error}`);
+    });
+    return true;
+  } catch (error) {
+    log.warn(`Haituo child IPC send failed: ${error?.message ?? error}`);
+    return false;
+  }
+}
+
+function terminateChild(child) {
+  // 28363 caishengTerminateSignalChild: on Windows the helper owns a process tree, so taskkill /T before kill().
+  if (!child) return false;
+  const pid = Number(child.pid);
+  let terminated = false;
+  if (process.platform === "win32" && Number.isInteger(pid) && pid > 0) {
+    try {
+      const result = require("node:child_process").spawnSync("taskkill.exe", [ "/PID", String(pid), "/T", "/F" ], { windowsHide: true, stdio: "ignore", timeout: 5000 });
+      terminated = result.status === 0;
+    } catch {}
+  }
+  try {
+    child.exitCode === null && !child.killed && (terminated = child.kill() || terminated);
+  } catch {}
+  return terminated;
+}
+
+/* ------------------------------------------------------- 31402 haituoApplyNativeSignalAppearance */
+const nativeCssKeys = new WeakMap();
+async function applyNativeAppearance(win, cfg, log) {
+  if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return;
+  const mode = cfg.nativeTheme === "light" ? "light" : "dark";
+  const size = Math.max(12, Math.min(24, Number(cfg.chatFontSize) || 15));
+  let css = `.module-message__text,.MessageText,.module-message-body__text,.CaishengMessageTranslation__result{font-size:${size}px!important;line-height:1.4!important}`;
+  if (/^#[0-9a-f]{6}$/iu.test(cfg.chatTextColor || "")) css += `.module-message__text,.module-message__text *,.MessageText,.MessageText *,.CaishengMessageTranslation__result{color:${cfg.chatTextColor}!important;-webkit-text-fill-color:${cfg.chatTextColor}!important}`;
+  for (const [ direction, color ] of [ [ "incoming", cfg.incomingBubbleColor ], [ "outgoing", cfg.outgoingBubbleColor ] ]) {
+    if (/^#[0-9a-f]{6}$/iu.test(color || "")) css += `.module-message__container--${direction}{background:${color}!important;background-image:none!important}`;
+  }
+  try {
+    const oldKey = nativeCssKeys.get(win.webContents);
+    if (oldKey) await win.webContents.removeInsertedCSS(oldKey);
+    nativeCssKeys.set(win.webContents, await win.webContents.insertCSS(css));
+    await win.webContents.executeJavaScript(`document.documentElement.style.colorScheme=${JSON.stringify(mode)};document.body.classList.toggle('dark-theme',${mode === "dark"});document.body.classList.toggle('light-theme',${mode === "light"});`);
+  } catch (error) {
+    log.warn(`Native appearance could not be applied: ${error?.message}`);
+  }
+}
+
+/* ======================================================================== SQL database key */
+/* 30258-30340 of the splice (`function Fv` + `function Iv`). This is NOT Signal's getSQLKey: upstream's own
+ * version (1594 bytes in the official bundles/main.js) has no profile gate, no preserved recovery key, no
+ * round-trip verification and no encrypt-throw guard. Those five behaviours are what scripts/key-recovery.test.cjs
+ * pins — a child must never rewrite the shared config with its own per-userData safeStorage key (that is the
+ * same single-writer rule as persistNow(), and it is what left files permanently undecryptable), and a boot that
+ * needed the recovery key must not delete it. check-signal-frozen.py forbids putting this back into bundles/**,
+ * so it lives here and reaches the core through the injection layer.
+ *
+ * deps mirrors the splice's borrowed locals so the retargeted suite drives the real function:
+ *   electron.safeStorage / electron.app.isPackaged, crypto, log, profile, readConfig(ud), writeConfig(fd),
+ *   isLinux, SafeStorageBackendChange, SafeStorageDecryptionError, decryptionChoice(Lv).
+ */
+function generateDatabaseKey(deps) {
+  deps.log.info(`key/initialize: Generating new encryption key, since we did not find it on disk`);
+  return deps.crypto.randomBytes(32).toString(`hex`);
+}
+
+function getSQLKey(deps) {
+  const {electron, log, crypto, profile, readConfig, writeConfig} = deps;
+  const isLinux = deps.isLinux ? deps.isLinux() : false;
+  let needsPersist = false;
+  const storedKey = readConfig(`key`);
+  const encryptedKey = readConfig(`encryptedKey`);
+  const previousBackend = isLinux ? readConfig(`safeStorageBackend`) : undefined;
+  const currentBackend = isLinux && electron.safeStorage.getSelectedStorageBackend ? electron.safeStorage.getSelectedStorageBackend() : undefined;
+  // The profile term is the whole point of porting this region: only signal-main may rewrite the shared key.
+  const canEncrypt = (electron.app.isPackaged || !process.env.GENERATE_PRELOAD_CACHE) && profile === `signal-main` && electron.safeStorage.isEncryptionAvailable() && (!isLinux || currentBackend !== `basic_text`);
+  if (isLinux && typeof previousBackend == `string` && previousBackend !== currentBackend) {
+    console.error(`Detected change in safeStorage backend, can't decrypt DB key (previous: ${previousBackend}, current: ${currentBackend})`);
+    throw new deps.SafeStorageBackendChange({ currentBackend: String(currentBackend), previousBackend });
+  }
+  if (profile !== `signal-main` && typeof encryptedKey == `string` && encryptedKey) {
+    // A sub-account decrypts with its own key and never touches the recovery-key bookkeeping below: rewriting
+    // `key`/`encryptedKey` from a child is exactly what made the file unreadable for everyone else.
+    try {
+      const key = electron.safeStorage.decryptString(Buffer.from(encryptedKey, `hex`));
+      if (!key) throw Error(`getSQLKey: safeStorage returned an empty key`);
+      return key;
+    } catch (error) {
+      if (typeof storedKey == `string`) return storedKey;
+      throw error;
+    }
+  }
+  let decrypted;
+  let usedRecovery = false;
+  if (typeof encryptedKey == `string` && encryptedKey) {
+    if (!canEncrypt) throw Error(`Can't decrypt database key`);
+    log.info(`getSQLKey: decrypting key`);
+    const startedAt = Date.now();
+    try {
+      decrypted = electron.safeStorage.decryptString(Buffer.from(encryptedKey, `hex`));
+      if (!decrypted) throw Error(`getSQLKey: safeStorage returned an empty key`);
+      log.info(`getSQLKey: decrypted key in ${Date.now() - startedAt}ms`);
+    } catch (error) {
+      if (typeof storedKey != `string`) {
+        log.warn(`getSQLKey: safeStorage decryption failed after ${Date.now() - startedAt}ms and no recovery key is available`);
+        throw error;
+      }
+      log.warn(`getSQLKey: safeStorage decryption failed after ${Date.now() - startedAt}ms; using preserved recovery key`);
+      decrypted = storedKey;
+      usedRecovery = true;
+    }
+    if (typeof storedKey == `string`) {
+      if (decrypted === storedKey) {
+        log.info(`getSQLKey: recovery key verified`);
+        !usedRecovery && process.platform !== `darwin` && writeConfig(`key`, void 0);
+      } else {
+        log.warn(`getSQLKey: decrypted modern key mismatch with legacy key`);
+        if (deps.decryptionChoice() === `quit`) throw new deps.SafeStorageDecryptionError;
+        decrypted = storedKey;
+        usedRecovery = true;
+      }
+    }
+    if (isLinux && previousBackend == null) {
+      log.info(`getSQLKey: saving safeStorageBackend: ${currentBackend}`);
+      writeConfig(`safeStorageBackend`, currentBackend);
+    }
+  } else if (typeof storedKey == `string`) {
+    decrypted = storedKey;
+    needsPersist = canEncrypt;
+    needsPersist ? log.info(`getSQLKey: migrating key`) : log.info(`getSQLKey: using legacy key`);
+  } else {
+    log.warn(`getSQLKey: got key from config, but it wasn't a string`);
+    decrypted = generateDatabaseKey({ crypto, log });
+    needsPersist = true;
+  }
+  if (needsPersist && canEncrypt) {
+    log.info(`getSQLKey: updating encrypted key in the config`);
+    // P1-07: an encryptString throw (keychain locked mid-boot) must not kill startup — it degrades to the same
+    // "keep the plaintext recovery key" path as a failed round-trip.
+    let blob = null;
+    try {
+      blob = electron.safeStorage.encryptString(decrypted);
+    } catch (error) {
+      log.warn(`getSQLKey: safeStorage encrypt threw; keeping plaintext recovery key`);
+    }
+    // Only trust safeStorage after a round-trip check, and never drop the recovery key on unsigned macOS builds
+    // or on any boot that already needed it; dropping it would brick the database forever. It goes on the next
+    // boot where decryption genuinely succeeds. A throwing round-trip counts as a failed check, not a crash.
+    let verified = false;
+    try {
+      verified = !!(blob?.length && electron.safeStorage.decryptString(blob) === decrypted);
+    } catch (error) {
+      log.warn(`getSQLKey: safeStorage round-trip check threw; keeping plaintext recovery key`);
+    }
+    if (verified) {
+      writeConfig(`encryptedKey`, blob.toString(`hex`));
+      if (process.platform === `darwin` || usedRecovery) {
+        log.info(usedRecovery ? `getSQLKey: keeping plaintext recovery key after a decryption failure` : `getSQLKey: keeping plaintext recovery key for unsigned macOS builds`);
+        writeConfig(`key`, decrypted);
+      } else {
+        log.info(`getSQLKey: dropping plaintext key once the encrypted key is stored`);
+        writeConfig(`key`, void 0);
+      }
+      if (isLinux && currentBackend) {
+        log.info(`getSQLKey: saving safeStorageBackend: ${currentBackend}`);
+        writeConfig(`safeStorageBackend`, currentBackend);
+      }
+    } else {
+      log.warn(`getSQLKey: safeStorage round-trip failed; keeping plaintext recovery key`);
+      writeConfig(`key`, decrypted);
+    }
+  } else if (needsPersist) {
+    log.info(`getSQLKey: updating plaintext key in the config`);
+    writeConfig(`key`, decrypted);
+  }
+  if (!decrypted) throw Error(`getSQLKey: no usable database key`);
+  return decrypted;
+}
+
+/* ============================================================================ attach handler */
+/* 29055 haituoAttachWebviewHandler. Exported so scripts/wa-attach-handler.test.cjs runs the real handler:
+ * the parked suite asserted the outer webPreferences are hardened *before* the session is configured, and that
+ * a bootstrap validation throw blocks the outer event without producing a second (TDZ) error. */
+function createAttachHandler(deps) {
+  const electron = deps.electron;
+  const bootstrap = deps.bootstrap;
+  const bySession = deps.workspaceBySession ?? new WeakMap();
+  const log = deps.log ?? console;
+  const crypto = require("node:crypto");
+  const appDir = deps.appDir ?? APP_DIR;
+  // Old 29011 `n.W(partition)` resolved a partition through Signal's workspace registry. That chunk is frozen
+  // publisher code, so the same identity is read off the partition naming convention our own UI writes
+  // (`persist:caisheng-<platform>-<workspaceId>`); an unrecognised partition stays unrecognised and is denied.
+  const workspaceFor = deps.workspaceFor ?? (partition => {
+    const match = /^persist:caisheng-(whatsapp|telegram)-(.+)$/u.exec(String(partition || ""));
+    return match ? { platformId: match[1], id: match[2], workspaceId: match[2] } : null;
+  });
+  function mediaPermissionCheckHandler(contents, permission, _origin, details) {
+    // 29043: audio-only within 8s of a user gesture. A blanket false here would veto getUserMedia before the
+    // request handler ever ran, which is what killed voice capture in WhatsApp panels.
+    if (permission === "notifications") return true;
+    if (permission === "media") {
+      const mediaTypes = details?.mediaTypes ?? [];
+      return mediaTypes.includes("audio") && !mediaTypes.includes("video") && Date.now() - Number(contents?.haituoLastGestureAt ?? 0) < 8000;
+    }
+    return false;
+  }
+  function mediaPermissionHandler(event, permission, callback, details) {
+    if (permission === "notifications") return callback(true);
+    return callback(mediaPermissionCheckHandler(event, permission, null, details));
+  }
+  return function haituoAttachWebviewHandler(e, t, r) {
+    let hostname = "", attachedWorkspaceId = "";
+    try {
+      const attachedUrl = new URL(r.src ?? "");
+      hostname = attachedUrl.hostname;
+      attachedWorkspaceId = attachedUrl.searchParams.get("haituoWorkspace") ?? "";
+    } catch {
+      e.preventDefault();
+      return;
+    }
+    if (![ "web.whatsapp.com", "web.telegram.org" ].includes(hostname)) {
+      e.preventDefault();
+      return;
+    }
+    const workspace = workspaceFor(r.partition ?? "");
+    const platform = hostname === "web.whatsapp.com" ? "whatsapp" : "telegram";
+    if (workspace?.platformId !== platform) {
+      e.preventDefault();
+      return;
+    }
+    const workspaceId = String(attachedWorkspaceId || workspace?.id || workspace?.workspaceId || r.partition || "");
+    hostname === "web.whatsapp.com" && workspaceId && (t.additionalArguments = [ ...(t.additionalArguments ?? []), `--haituo-canvas-profile=${crypto.createHash("sha256").update("haituo-canvas-v1:" + workspaceId).digest("hex")}` ]);
+    workspaceId && (bySession.set(electron.session.fromPartition(r.partition ?? ""), workspaceId), t.additionalArguments = [ ...(t.additionalArguments ?? []), `--caisheng-web-workspace=${workspaceId}` ]);
+    // P0-01 ordering: harden the plain webPreferences object first — it is not a WebContents, and treating it
+    // as one threw a TypeError that aborted all of the UA/permission/header setup below.
+    t.nodeIntegration = false;
+    t.nodeIntegrationInWorker = false;
+    t.contextIsolation = true;
+    t.sandbox = true;
+    t.preload = path.join(appDir, "js", "caisheng-webview-preload.js");
+    electron.session.fromPartition(r.partition ?? "").setPermissionRequestHandler(mediaPermissionHandler);
+    if (platform === "whatsapp") {
+      // A throw here is handled by the caller on the outer event (see attachWebview in install()).
+      bootstrap.prepare(t, r);
+      bootstrap.installSession(electron.session.fromPartition(r.partition ?? ""), r.src);
+      const whatsappSession = electron.session.fromPartition(r.partition ?? "");
+      whatsappSession.preconnect({ url: `https://web.whatsapp.com`, numSockets: 6 });
+      whatsappSession.setUserAgent(WHATSAPP_USER_AGENT, "zh-CN,zh");
+      whatsappSession.setPermissionCheckHandler(mediaPermissionCheckHandler);
+      whatsappSession.setPermissionRequestHandler(mediaPermissionHandler);
+      whatsappSession.webRequest.onBeforeSendHeaders((headersEvent, done) => {
+        const headers = headersEvent.requestHeaders;
+        headers["User-Agent"] = WHATSAPP_USER_AGENT;
+        headers["Accept-Language"] = "zh-CN,zh;q=0.9";
+        headers["sec-ch-ua"] = `"Chromium";v="140", "Google Chrome";v="140", "Not=A?Brand";v="24"`;
+        headers["sec-ch-ua-mobile"] = "?0";
+        headers["sec-ch-ua-platform"] = `"Windows"`;
+        done({ requestHeaders: headers });
+      });
+    }
+  };
+}
+
+/* =========================================================================== crash isolation */
+/* 639 `le`. Exported for scripts/wa-crash-isolation.test.cjs: a managed guest exit must be isolated (warned,
+ * then recovered by haituo-wa-bootstrap's own reload ladder), while Signal's own renderers keep fatal reporting. */
+function installCrashIsolation(deps) {
+  const waBootstrap = deps.waBootstrap ?? require("./haituo-wa-bootstrap.js");
+  const counts = { isolated: 0, reported: 0 };
+  deps.electron.app.on("render-process-gone", (_event, contents, details) => {
+    const { reason, exitCode } = details || {};
+    if (reason !== "clean-exit" && waBootstrap.owns(contents)) {
+      counts.isolated += 1;
+      deps.log.warn(`WhatsApp guest renderer exited; isolated recovery`, { reason, exitCode });
+      return;
+    }
+    reason !== "clean-exit" && (counts.reported += 1, deps.onFatal(`Render process is gone`, Error(`Reason: ${reason}, Exit Code: ${exitCode}`)));
+  });
+  return counts;
+}
+
+/* ============================================================================ child-side half */
+/* 28591-28659, the `$u !== signal-main` message listener. Runs in every child main process. */
+function installChildSide(deps) {
+  const proc = deps.process;
+  const ctx = deps.ctx;
+  const backend = deps.backend;
+  const log = deps.log;
+  const timers = deps.timers ?? { setTimeout, clearTimeout };
+  const state = { heartbeat: Date.now(), snapshot: null, version: 0, orphanExitStarted: false, dispatches: 0 };
+  const pendingRequests = deps.pendingRequests ?? new Map();
+
+  const acceptPushedSettings = value => {
+    // 31684: this process never reads translation-settings.json (its safeStorage key belongs to its own
+    // userData dir), so the pushed snapshot IS its config. A frame carrying a lower __v is stale and loses.
+    if (typeof value.config?.__v == "number" && state.snapshot && value.config.__v < state.version) return false;
+    if (typeof value.config?.__v == "number") state.version = bumpConfigVersion(value.config.__v);
+    // 31687: `Zp = {...value.config}` — Zp was the splice's module-level settings object, and in a child every
+    // `$p()` read returned it (25796). haituo-settings.js keeps the equivalent as its private `snapshot`, which
+    // childSnapshot() spreads into a *new* object on each call, so this layer cannot install the pushed frame
+    // there; it holds it here instead and hands it to everything that needs it. describe().missing names the
+    // one seam still required in haituo-settings.js. It is never logged, and only redact()'s output below
+    // reaches a renderer.
+    state.snapshot = { ...value.config };
+    try {
+      ctx.electron.nativeTheme.themeSource = state.snapshot.nativeTheme === "light" ? "light" : "dark";
+    } catch (error) {
+      log.warn(`haituo: child native theme switch failed: ${String(error?.message || error)}`);
+    }
+    // The renderer still only ever sees the redacted copy — the push is trusted between processes, not toward
+    // the page (STORE-03).
+    try {
+      const payload = ctx.settings.redact(state.snapshot);
+      for (const contents of ctx.electron.webContents.getAllWebContents()) {
+        try {
+          contents.isDestroyed() || contents.send(`caisheng:translation-config-changed`, payload);
+        } catch {}
+      }
+    } catch (error) {
+      log.warn(`haituo: child settings broadcast failed: ${String(error?.message || error)}`);
+    }
+    return true;
+  };
+
+  proc.on("message", value => {
+    if (!value || typeof value != "object") return;
+    const electron = ctx.electron;
+    const Z = ctx.mainWindow();
+    if (process.env.HAITUO_INPROCESS === "1" && value.type === `haituo-bridge-stop`) {
+      state.heartbeat = Date.now();
+      electron.app.quit();
+      return;
+    }
+    if (process.env.HAITUO_INPROCESS === "1" && value.type === `haituo-bridge-invoke`) {
+      if (!backend) return;
+      state.dispatches += 1;
+      const send = payload => { try { proc.send?.(payload) } catch {} };
+      const event = { sender: Z?.webContents, senderFrame: { url: backgroundUrl() }, reply(channel, ...args) { Z?.webContents.send(channel, ...args) } };
+      Promise.resolve()
+        .then(() => backend.dispatch(value.channel, value.args || [], event))
+        .then(result => {
+          if (value.channel === `signal-app-loaded`) proc.send?.({ type: `haituo-bridge-renderer-ready` });
+          send({ type: `haituo-bridge-result`, requestId: value.requestId, ok: true, result });
+        })
+        .catch(error => {
+          log.error(`inprocess IPC failed (${value.channel}): ${error?.message || error}`);
+          send({ type: `haituo-bridge-result`, requestId: value.requestId, ok: false, error: String(error?.message || error) });
+        });
+      return;
+    }
+    if (value.type === `haituo-global-settings-ack`) {
+      const waiting = pendingRequests.get(value.requestId);
+      if (!waiting) return;
+      timers.clearTimeout(waiting.timer);
+      pendingRequests.delete(value.requestId);
+      value.ok ? waiting.resolve({ ok: true }) : waiting.reject(Error(value.error || `设置同步失败`));
+      return;
+    }
+    if (value.type === `haituo-global-settings-update` && value.config) { acceptPushedSettings(value); return; }
+    if (value.type === `caisheng-soft-refresh` || value.type === `caisheng-heartbeat`) { state.heartbeat = Date.now(); return; }
+  });
+
+  proc.on("disconnect", () => {
+    // 28656: the parent owns this process; if the pipe dies, leave rather than orphan a Signal backend.
+    if (state.orphanExitStarted) return;
+    state.orphanExitStarted = true;
+    ctx.electron.app.exit(0);
+  });
+
+  return { ...state, pendingRequests, requestGlobalSettings: config => requestGlobalSettings(proc, pendingRequests, timers, log, config) };
+}
+
+/* 31650: ask the single writer to persist on our behalf. Rejects after 10s rather than hanging a save. */
+function requestGlobalSettings(proc, pendingRequests, timers, log, config) {
+  const requestId = `${proc.pid}-${++requestGlobalSettings.sequence}`;
+  return new Promise((resolve, reject) => {
+    const timer = timers.setTimeout(() => {
+      pendingRequests.delete(requestId);
+      reject(Error(`设置同步超时，请重试`));
+    }, 10000);
+    pendingRequests.set(requestId, { resolve, reject, timer });
+    try {
+      proc.send({ type: `haituo-global-settings-request`, requestId, config }, error => {
+        if (!error) return;
+        timers.clearTimeout(timer);
+        pendingRequests.delete(requestId);
+        reject(error);
+      });
+    } catch (error) {
+      timers.clearTimeout(timer);
+      pendingRequests.delete(requestId);
+      reject(error);
+    }
+    void log;
+  });
+}
+requestGlobalSettings.sequence = 0;
+
+/* =============================================================================== main process */
+function installMain(ctx) {
+  const electron = ctx.electron;
+  const {app, ipcMain} = electron;
+  const log = ctx.log;
+  const inprocess = process.env.HAITUO_INPROCESS === "1";
+  const bridgeRoutes = [];
+  const channels = [];
+  const notes = [];
+  const viewSecurity = require("./haituo-inprocess-view-security.js");
+  const mediaModule = require("./haituo-signal-media.js");
+
+  const children = new Map;
+  const readyAccounts = new Set;
+  const focusedSignals = new Set;
+  const lastWindowPayload = new Map;
+  const captchaPending = new Map;
+  const refreshPromises = new Map;
+  const stopPromises = new Map;
+  const pendingSettings = new Map;
+  const views = new Map;
+  const sender = new Map;
+  const pendingInvoke = new Map;
+  const configs = new Map;
+  const syncData = new Map;
+  const workspaceBySession = new WeakMap();
+  let selectedAccount = null;
+  let seq = 0;
+  let settingsSeq = 0;
+  let quitPending = false;
+  let quitReady = false;
+
+  const mainWindow = () => ctx.mainWindow();
+  const currentSettings = () => ctx.settings.read();
+
+  /* --------------------------------------------------------------- 31668 publishGlobalSettings */
+  function publishGlobalSettings(config) {
+    // Children are trusted peers and can no longer decrypt the shared file (single-writer rule), so the real
+    // config is pushed to them. Nothing here passes through redact() and nothing here logs a config: the
+    // renderer continues to get its copy from settings.broadcast(), which does.
+    if (!config) return;
+    for (const child of children.values()) sendToChild(child, { type: `haituo-global-settings-update`, config }, log);
+  }
+
+  function requestGlobalSettingsFromParent(config) {
+    return requestGlobalSettings(process, pendingSettings, { setTimeout, clearTimeout }, log, config);
+  }
+
+  function seedChild(child) {
+    const current = currentSettings();
+    sendToChild(child, { type: `haituo-global-settings-update`, config: { ...current, __v: Math.max(configVersion, Number(current.__v) || 0) } }, log);
+  }
+
+  function handleSettingsRequest(child, message) {
+    // 29810: the child asked us to persist. A stale __v is rejected rather than written over newer settings.
+    try {
+      if (typeof message.config?.__v == "number" && message.config.__v < configVersion) throw Error(`设置已被其他窗口更新，请重试`);
+      const applied = ctx.settings.apply({ ...currentSettings(), ...message.config });
+      if (applied?.ok === false) throw Error(applied.error || `设置保存失败`);
+      sendToChild(child, { type: `haituo-global-settings-ack`, requestId: message.requestId, ok: true }, log);
+    } catch (error) {
+      sendToChild(child, { type: `haituo-global-settings-ack`, requestId: message.requestId, ok: false, error: String(error?.message || error) }, log);
+    }
+  }
+
+  /* ---------------------------------------------------- 29697 globalThis.caishengBridge */
+  const bridge = {
+    childFor(event) {
+      const id = sender.get(event?.sender?.id);
+      return id && children.has(id) ? { id, child: children.get(id) } : null;
+    },
+    resolve(requestId, result) {
+      const entry = pendingInvoke.get(requestId);
+      entry && (pendingInvoke.delete(requestId), clearTimeout(entry.timer), entry.resolve(result));
+    },
+    reject(requestId, error) {
+      const entry = pendingInvoke.get(requestId);
+      entry && (pendingInvoke.delete(requestId), clearTimeout(entry.timer), entry.reject(new Error(error)));
+    },
+    focus(workspaceId) {
+      const view = views.get(workspaceId);
+      if (view?.__haituoVisible) view.webContents.focus();
+    },
+    viewFor(workspaceId) {
+      const view = views.get(workspaceId);
+      return view ? { webContents: view.webContents, isDestroyed: () => view.webContents.isDestroyed() } : null;
+    },
+    rendererReady(workspaceId) {
+      const view = views.get(workspaceId);
+      if (view) {
+        viewSecurity.resetFocus(view.webContents);
+        bridge.syncVisibility(selectedAccount?.id);
+      }
+    },
+    configFor(event) {
+      return configs.get(sender.get(event?.sender?.id));
+    },
+    syncFor(event, channel) {
+      return syncData.get(sender.get(event?.sender?.id))?.[channel];
+    },
+    ready(workspaceId, config, sync) {
+      const view = views.get(workspaceId);
+      if (!view || !config || typeof config.userDataPath !== "string") return;
+      configs.set(workspaceId, config);
+      syncData.set(workspaceId, sync || {});
+      if (!view.__haituoMedia) {
+        view.__haituoMedia = mediaModule.install(view.webContents.session, children.get(workspaceId));
+        view.webContents.once("destroyed", () => view.__haituoMedia?.dispose());
+      }
+      view.webContents.loadURL(backgroundUrl()).catch(error => log.error(`inprocess view load failed: ${error.message}`));
+    },
+    push(workspaceId, channel, args) {
+      views.get(workspaceId)?.webContents?.send(`haituo-child-push:${channel}`, { args: args || [] });
+    },
+    syncVisibility(selected) {
+      const root = mainWindow();
+      for (const [ id, view ] of views) {
+        const visible = !!(id === selected && root && !root.isDestroyed() && root.isVisible() && !root.isMinimized() && selectedAccount?.width > 0 && selectedAccount?.height > 0);
+        if (visible) {
+          const content = root.getContentBounds();
+          const x = Math.max(0, Math.round(selectedAccount.x || 0));
+          const y = Math.max(0, Math.round(selectedAccount.y || 0));
+          const width = Math.max(1, Math.round(content.width - x - (selectedAccount.rightGap || 0)));
+          const height = Math.max(1, Math.round(content.height - y - (selectedAccount.bottomGap || 0)));
+          view.setBounds({ x, y, width, height });
+        }
+        const appearance = currentSettings();
+        const signature = JSON.stringify([ appearance.nativeTheme, appearance.chatFontSize, appearance.chatTextColor, appearance.incomingBubbleColor, appearance.outgoingBubbleColor ]);
+        if (view.__haituoAppearance !== signature && view.webContents.getURL().includes("background.html")) {
+          view.__haituoAppearance = signature;
+          applyNativeAppearance({ webContents: view.webContents, isDestroyed: () => view.webContents.isDestroyed() }, appearance, log);
+        }
+        const wasVisible = view.__haituoVisible;
+        view.__haituoVisible = visible;
+        view.setVisible(visible);
+        viewSecurity.publishFocus(view.webContents, visible && root.isFocused());
+        if (visible && !wasVisible) {
+          view.webContents.send(`haituo-child-push:activate`, { args: [] });
+          view.webContents.focus();
+        }
+      }
+    },
+  };
+  // Pinned by scripts/inprocess-view-lifecycle.test.cjs, which slices exactly this region out of the splice at
+  // `register(workspaceId, view) { const contentsId=` up to `dispose(`. Electron can clear view.webContents
+  // right after the destroyed event fires, so the handler must use the id captured at registration and must
+  // only evict the registry entries while *this* view is still the registered one: an old view being torn
+  // down must never delete the replacement profile's view or its config.
+  function registerView(workspaceId, view) {
+    const contentsId = view.webContents.id;
+    views.set(workspaceId, view);
+    sender.set(contentsId, workspaceId);
+    view.webContents.once("destroyed", () => {
+      sender.delete(contentsId);
+      if (views.get(workspaceId) === view) {
+        views.delete(workspaceId);
+        configs.delete(workspaceId);
+        syncData.delete(workspaceId);
+      }
+    });
+  }
+  function disposeView(workspaceId) {
+    const view = views.get(workspaceId);
+    if (view) {
+      view.__haituoMedia?.dispose();
+      // Same trap as registerView(): after close()/crash the getter may already be cleared by Electron.
+      const contents = view.webContents;
+      if (contents && typeof contents.isDestroyed === "function" && !contents.isDestroyed()) {
+        sender.delete(contents.id);
+        contents.close();
+      }
+      views.delete(workspaceId);
+      configs.delete(workspaceId);
+      syncData.delete(workspaceId);
+      try {
+        mainWindow()?.contentView?.removeChildView(view);
+      } catch (error) {
+        log.warn(`inprocess view detach failed: ${error?.message ?? error}`);
+      }
+    }
+    for (const [ key, entry ] of pendingInvoke) {
+      if (entry.workspaceId === workspaceId) {
+        pendingInvoke.delete(key);
+        clearTimeout(entry.timer);
+        entry.reject(Error(`子账号已关闭`));
+      }
+    }
+  }
+  bridge.register = registerView;
+  bridge.dispose = disposeView;
+  globalThis.caishengBridge = bridge;
+
+  /* --------------------------------------------------------- 29644 caishengKeepMainShellVisible */
+  let keepVisibleLogAt = 0;
+  function keepMainShellVisible() {
+    const Z = mainWindow();
+    if (!Z || Z.isDestroyed()) return;
+    const guards = require("./haituo-window-guards.js");
+    if (!guards.keepShellVisibleAllowed({ visible: Z.isVisible(), minimized: Z.isMinimized() })) {
+      const now = Date.now();
+      if (now - keepVisibleLogAt > 60000) {
+        keepVisibleLogAt = now;
+        log.info(`haituo: keepVisible skipped while window is hidden or minimized`);
+      }
+    }
+  }
+
+  /* ------------------------------------------------------------ 25463 haituoStopEmbeddedProfile */
+  function stopEmbeddedProfile(id, child) {
+    if (stopPromises.has(id)) return stopPromises.get(id);
+    if (!child || child.exitCode !== null || child.killed || !child.connected) return Promise.resolve(true);
+    const operation = new Promise(resolve => {
+      let timer;
+      const finish = () => { clearTimeout(timer); resolve(true) };
+      child.once("exit", finish);
+      timer = setTimeout(() => {
+        log.warn(`Embedded Signal graceful shutdown timed out (${id}); terminating backend`);
+        child.removeListener("exit", finish);
+        terminateChild(child);
+        resolve(false);
+      }, 6000);
+      sendToChild(child, { type: `haituo-bridge-stop` }, log);
+    });
+    stopPromises.set(id, operation);
+    operation.finally(() => { if (stopPromises.get(id) === operation) stopPromises.delete(id) });
+    return operation;
+  }
+
+  function installEmbeddedQuitGate() {
+    app.on("before-quit", event => {
+      if (quitReady || !children.size) return;
+      event.preventDefault();
+      if (quitPending) return;
+      quitPending = true;
+      Promise.all([...children].map(([ id, child ]) => stopEmbeddedProfile(id, child))).finally(() => {
+        quitReady = true;
+        app.quit();
+      });
+    });
+  }
+
+  /* ------------------------------------------------------------- 29749 caisheng:launch-signal-profile */
+  async function launchProfile(eventOrId, maybeId) {
+    const id = typeof eventOrId === "string" ? eventOrId : maybeId;
+    if (typeof id != "string" || !PROFILE_ID.test(id)) throw Error(`Signal 账号标识无效`);
+    let child = children.get(id);
+    if (child && child.exitCode === null && !child.killed && child.connected) return keepMainShellVisible(), { ok: true };
+    child && (children.delete(id), readyAccounts.delete(id), terminateChild(child));
+    const spawnOptions = {
+      detached: false,
+      serialization: inprocess ? "advanced" : "json",
+      stdio: (inprocess || process.env.HAITUO_WINDOW_TEST === "1" || process.env.HAITUO_VERIFY_RUNTIME === "1" || process.env.HAITUO_SETTINGS_TEST === "1") ? [ "ignore", "inherit", "inherit", "ipc" ] : [ "ignore", "ignore", "ignore", "ipc" ],
+      windowsHide: false,
+      env: inprocess ? { ...process.env, HAITUO_INPROCESS: "1" } : process.env,
+    };
+    child = require("node:child_process").spawn(process.execPath, [ `--caisheng-profile=${id}` ], spawnOptions);
+    if (inprocess) {
+      try {
+        const Z = mainWindow();
+        const view = new electron.WebContentsView({
+          webPreferences: {
+            nodeIntegration: false,
+            nodeIntegrationInWorker: false,
+            sandbox: false,
+            contextIsolation: true,
+            backgroundThrottling: false,
+            webviewTag: false,
+            partition: `persist:haituo-signal-${id}`,
+            additionalArguments: [ "--caisheng-inprocess", `--caisheng-renderer-profile=${id}` ],
+            spellcheck: false,
+          },
+        });
+        viewSecurity.install(view.webContents, backgroundUrl(), url => electron.shell.openExternal(url).catch(() => {}));
+        require("./haituo-context-menu.js").install({ electron, contents: view.webContents, getWindow: () => Z, log: message => log.warn(message) });
+        bridge.register(id, view);
+        Z?.contentView?.addChildView(view);
+        const bounds = Z?.getContentBounds();
+        bounds && view.setBounds({ x: 0, y: 0, width: bounds.width, height: bounds.height });
+        view.setVisible(false);
+        view.webContents.on("did-finish-load", () => {
+          view.__haituoVisible = false;
+          view.__haituoAppearance = null;
+          viewSecurity.resetFocus(view.webContents);
+          bridge.syncVisibility(selectedAccount?.id);
+        });
+        view.webContents.on("preload-error", (_event, _file, error) => log.error(`inprocess preload failed (${id}): ${error.message}`));
+      } catch (error) {
+        log.warn(`inprocess child view failed: ${error?.message ?? error}`);
+      }
+    }
+    children.set(id, child);
+    inprocess && readyAccounts.add(id);
+    child.on("error", error => {
+      log.error(`Haituo Signal profile failed to start (${id}): ${error?.message ?? error}`);
+      children.get(id) === child && (children.delete(id), readyAccounts.delete(id), lastWindowPayload.delete(id));
+    });
+    child.on("message", message => {
+      if (inprocess && children.get(id) === child && message?.type === `haituo-bridge-renderer-ready`) { bridge.rendererReady(id); return; }
+      if (inprocess && children.get(id) === child && message?.type === `haituo-bridge-ready`) {
+        log.info(`inprocess backend ready (${id}); SQL initialized`);
+        // The hidden backend may never emit ready-to-show, so seed its trusted snapshot before the embedded
+        // renderer loads — it cannot read the encrypted settings file itself.
+        seedChild(child);
+        bridge.ready(id, message.config, message.sync);
+        return;
+      }
+      if (inprocess && children.get(id) === child && message?.type === `haituo-bridge-result`) {
+        const settle = message.ok ? bridge.resolve : bridge.reject;
+        settle(message.requestId, message.ok ? message.result : message.error);
+        return;
+      }
+      if (inprocess && children.get(id) === child && message?.type === `haituo-bridge-push`) { bridge.push(id, message.channel, message.args || []); return; }
+      if (children.get(id) === child && message?.type === `haituo-captcha-pending`) { captchaPending.set(id, message.seq); return; }
+      if (children.get(id) === child && message?.type === `haituo-account-focus`) {
+        const newlyFocused = message.focused && !focusedSignals.has(id);
+        message.focused ? focusedSignals.add(id) : focusedSignals.delete(id);
+        const Z = mainWindow();
+        if (newlyFocused && process.platform === "darwin" && selectedAccount?.id === id && Z?.isVisible() && !Z.isMinimized()) {
+          Z.showInactive();
+          Z.moveTop();
+        }
+        return;
+      }
+      if (children.get(id) === child && message?.type === `haituo-account-user-activation`) {
+        const Z = mainWindow();
+        if (selectedAccount?.id === id && Z?.isVisible() && !Z.isMinimized()) {
+          focusedSignals.add(id);
+          Z.showInactive();
+          Z.moveTop();
+        }
+        return;
+      }
+      if (children.get(id) === child && message?.type === `haituo-global-settings-request`) { handleSettingsRequest(child, message); return; }
+      if (children.get(id) === child && message?.type === `caisheng-ready`) {
+        // 29825: the account is live. It never reads the shared settings file itself, so hand it the values now.
+        readyAccounts.add(id);
+        seedChild(child);
+        return;
+      }
+      if (children.get(id) === child && message?.type === `caisheng-unread-count`) {
+        const count = message.count;
+        const Z = mainWindow();
+        typeof count == "number" && Number.isFinite(count) && Z?.webContents.send(`caisheng:unread-count`, { id, count: Math.max(0, Math.floor(count)) });
+      }
+    });
+    child.once("exit", (code, signal) => {
+      if (process.env.HAITUO_VERIFY_RUNTIME === "1") console.error(`Account helper exit`, id, code, signal);
+      if (children.get(id) === child) bridge.dispose(id);
+      captchaPending.delete(id);
+      children.get(id) === child && (children.delete(id), readyAccounts.delete(id), focusedSignals.delete(id), lastWindowPayload.delete(id));
+    });
+    return { ok: true };
+  }
+
+  /* ---------------------------------------------------------- 29847 caisheng:refresh-signal-profile */
+  async function refreshProfile(eventOrId, maybeId) {
+    keepMainShellVisible();
+    const id = typeof eventOrId === "string" ? eventOrId : maybeId;
+    // Refreshing the main workspace must never restart Haituo (old macOS relaunch looked like an unrequested
+    // reboot). The shell reload itself lives in the window layer, not in this domain.
+    if (id === `signal-main`) return { ok: false, error: `主窗口刷新由窗口层提供，尚未接入注入层` };
+    if (typeof id != "string" || !PROFILE_ID.test(id)) throw Error(`Signal 账号标识无效`);
+    if (inprocess) {
+      if (refreshPromises.has(id)) return refreshPromises.get(id);
+      const operation = (async () => {
+        const child = children.get(id);
+        if (!child) return { ok: false };
+        if (!(await stopEmbeddedProfile(id, child))) return { ok: false };
+        bridge.dispose(id);
+        return launchProfile(id);
+      })();
+      refreshPromises.set(id, operation);
+      try { return await operation } finally { if (refreshPromises.get(id) === operation) refreshPromises.delete(id) }
+    }
+    if (process.platform === "darwin" && refreshPromises.has(id)) return refreshPromises.get(id);
+    const child = children.get(id);
+    if (!child || child.exitCode !== null || child.killed || !child.connected) return { ok: false };
+    if (process.platform === "darwin") {
+      // Signal's backend belongs to the process; a bare renderer reload is insufficient.
+      const refresh = (async () => {
+        const exited = await new Promise(resolve => {
+          const finish = () => { clearTimeout(timer); resolve(true) };
+          const timer = setTimeout(() => { child.removeListener("exit", finish); resolve(false) }, 5000);
+          child.once("exit", finish);
+          terminateChild(child);
+        });
+        if (!exited) return { ok: false };
+        lastWindowPayload.delete(id);
+        return launchProfile(id);
+      })();
+      refreshPromises.set(id, refresh);
+      try { return await refresh } finally { refreshPromises.delete(id) }
+    }
+    sendToChild(child, { type: `caisheng-soft-refresh` }, log);
+    setImmediate(keepMainShellVisible);
+    return { ok: true };
+  }
+
+  /* -------------------------------------------------------------- 29890 caisheng:sync-signal-profile */
+  function syncProfile(eventOrPayload, maybePayload) {
+    const incoming = eventOrPayload && typeof eventOrPayload === "object" && !("sender" in eventOrPayload) ? eventOrPayload : maybePayload;
+    if (!incoming || typeof incoming != "object") throw Error(`Signal 窗口参数无效`);
+    if (incoming.id !== null && (typeof incoming.id != "string" || !PROFILE_ID.test(incoming.id))) throw Error(`Signal 账号标识无效`);
+    for (const key of [ "x", "y", "width", "height" ]) {
+      if (typeof incoming[key] != "number" || !Number.isFinite(incoming[key])) throw Error(`Signal 窗口 ${key} 无效`);
+    }
+    const contentBounds = mainWindow()?.getContentBounds();
+    const next = contentBounds ? {
+      ...incoming,
+      rightGap: Math.max(0, contentBounds.width - incoming.x - incoming.width),
+      bottomGap: Math.max(0, contentBounds.height - incoming.y - incoming.height),
+    } : { ...incoming };
+    next.keepVisible && keepMainShellVisible();
+    selectedAccount = next;
+    lastWindowPayload.set(String(next.id), next);
+    next.keepVisible && setImmediate(keepMainShellVisible);
+    bridge.syncVisibility(next.id);
+    return { ok: true };
+  }
+
+  /* -------------------------------------------------------------- 29904 caisheng:stop-signal-profile */
+  async function stopProfile(eventOrId, maybeId) {
+    const id = typeof eventOrId === "string" ? eventOrId : maybeId;
+    if (typeof id != "string") throw Error(`Signal 账号标识无效`);
+    const child = children.get(id);
+    if (inprocess) {
+      const graceful = await stopEmbeddedProfile(id, child);
+      bridge.dispose(id);
+      return graceful;
+    }
+    bridge.dispose(id);
+    children.delete(id);
+    readyAccounts.delete(id);
+    return terminateChild(child);
+  }
+
+  /* --------------------------------------------------- 29723 haituo-child-invoke / haituo-child-send */
+  function childInvoke(event, payload) {
+    const link = bridge.childFor(event);
+    if (!link || !link.child?.connected) throw new Error(`inprocess bridge: no child`);
+    const requestId = `ipc-${++seq}`;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pendingInvoke.delete(requestId);
+        reject(new Error(`inprocess bridge timeout: ${payload?.channel}`));
+      }, 60000);
+      pendingInvoke.set(requestId, { resolve, reject, timer, workspaceId: link.id });
+      sendToChild(link.child, { type: `haituo-bridge-invoke`, channel: payload?.channel, args: payload?.args || [], requestId }, log);
+    });
+  }
+
+  function childSend(event, payload) {
+    const link = bridge.childFor(event);
+    link && link.child?.connected && sendToChild(link.child, { type: `haituo-bridge-invoke`, channel: payload?.channel, args: payload?.args || [], requestId: `send-${++seq}` }, log);
+  }
+
+  /* --------------------------------------------- 29055/29095 the will-attach-webview installation */
+  const waBootstrap = require("./haituo-wa-bootstrap.js").createBootstrap({
+    app,
+    webContents: electron.webContents,
+    log: message => log.warn(message),
+    preloadPath: path.join(APP_DIR, "js", "caisheng-webview-preload.js"),
+  });
+  const attachHandler = createAttachHandler({ electron, bootstrap: waBootstrap, workspaceBySession, log });
+  function attachWebview(event, prefs, params) {
+    try {
+      attachHandler(event, prefs, params);
+      return true;
+    } catch (error) {
+      // 29080: a preload-validation failure blocks the OUTER event — the guest never attaches half-configured,
+      // and the rejection is reported once, not re-thrown out of the webContents listener.
+      log.error(`WhatsApp preload validation failed: ${error.message}`);
+      event.preventDefault();
+      return false;
+    }
+  }
+  function trackWebviewGuest(_event, guest) {
+    // 29015 haituoTrackWebviewGuest: gesture tracking lives on the real guest, because will-attach-webview
+    // hands us a plain webPreferences object (P0-01). Without this the mic permission always saw 0 gestures.
+    if (!guest || typeof guest.on !== "function") return;
+    guest.on("before-input-event", (_e, input) => {
+      (input.type === "mouseDown" || input.type === "keyDown") && (guest.haituoLastGestureAt = Date.now());
+    });
+    guest.on("ipc-message", (_e, channel) => {
+      channel === `haituo-user-gesture` && (guest.haituoLastGestureAt = Date.now());
+    });
+    guest.on("will-navigate", (navEvent, url) => {
+      let parsed;
+      try {
+        parsed = new URL(url);
+      } catch {
+        navEvent.preventDefault();
+        return;
+      }
+      if (![ "http:", "https:" ].includes(parsed.protocol)) return;
+      const host = parsed.hostname;
+      if (host === "web.whatsapp.com" || host === "web.telegram.org" || host.endsWith(".whatsapp.com") || host.endsWith(".telegram.org")) return;
+      navEvent.preventDefault();
+      log.info(`haituo: blocked webview navigation to ${String(url).slice(0, 200)}; opening externally`);
+      electron.shell.openExternal(url).catch(() => {});
+    });
+  }
+  function attachWebviewListeners(win) {
+    if (!win || win.isDestroyed()) return false;
+    win.webContents.on("will-attach-webview", attachWebview);
+    win.webContents.on("did-attach-webview", trackWebviewGuest);
+    return true;
+  }
+  if (!attachWebviewListeners(mainWindow())) {
+    app.once("ready", () => {
+      attachWebviewListeners(mainWindow()) || notes.push(`will-attach-webview: no main window after ready`);
+    });
+  }
+
+  /* ------------------------------------------------------- 639 render-process-gone crash isolation */
+  const crashCounts = installCrashIsolation({
+    electron,
+    log,
+    onFatal: (title, error) => {
+      // The splice routed this into Signal's fatal dialog (`oe`). That dialog belongs to the core's startup
+      // error surface, which the injection layer has not reached yet, so the honest stand-in is a loud log
+      // line; the isolation decision itself is what the retargeted suite pins.
+      log.error(`${title}: ${String(error?.message || error)}`);
+    },
+  });
+
+  /* ------------------------------------------------------ 25463/28225 the embedded quit gate */
+  inprocess && installEmbeddedQuitGate();
+
+  /* ============================================================== registrations (both halves) */
+  const registerChannel = (kind, channel, fn) => {
+    try {
+      ipcMain[kind](channel, fn);
+      channels.push(channel);
+    } catch (error) {
+      notes.push(`${channel}: ${error.message}`);
+    }
+  };
+  const registerRoute = (name, fn) => {
+    try {
+      ctx.bridge.addRoute(name, fn);
+      bridgeRoutes.push(name);
+    } catch (error) {
+      notes.push(`route ${name}: ${error.message}`);
+    }
+  };
+
+  registerChannel("handle", `caisheng:launch-signal-profile`, launchProfile);
+  registerChannel("handle", `caisheng:stop-signal-profile`, stopProfile);
+  registerChannel("handle", `caisheng:sync-signal-profile`, syncProfile);
+  registerChannel("handle", `caisheng:refresh-signal-profile`, refreshProfile);
+  registerChannel("handle", `haituo-child-invoke`, childInvoke);
+  registerChannel("on", `haituo-child-send`, childSend);
+
+  registerRoute(`launch-signal-profile`, payload => launchProfile(payload?.id ?? payload));
+  registerRoute(`stop-signal-profile`, payload => stopProfile(payload?.id ?? payload));
+  registerRoute(`sync-signal-profile`, payload => syncProfile(null, payload));
+  registerRoute(`refresh-signal-profile`, payload => refreshProfile(payload?.id ?? payload));
+  registerRoute(`child-invoke`, (payload, event) => childInvoke(event, payload));
+  registerRoute(`child-send`, (payload, event) => (childSend(event, payload), { ok: true }));
+  registerRoute(`child-accounts`, () => ({ accounts: [...children.keys()].filter(id => children.get(id)?.connected) }));
+
+  /* ------------------------------------- the settings-forwarding seam (see header note 2) */
+  const settingsForwarding = {
+    installed: false,
+    requestGlobalSettings: requestGlobalSettingsFromParent,
+    publishGlobalSettings,
+    forwardChildren: () => publishGlobalSettings(ctx.settings.snapshot()),
+  };
+  try {
+    const hooks = ctx.settings.hooks;
+    if (hooks && typeof hooks === "object") {
+      Object.assign(hooks, { requestGlobalSettings: requestGlobalSettingsFromParent, publishGlobalSettings, forwardChildren: settingsForwarding.forwardChildren });
+      settingsForwarding.installed = Boolean(hooks.publishGlobalSettings && hooks.requestGlobalSettings);
+    } else {
+      notes.push(`settings hooks: ctx.settings exposes no hooks object`);
+    }
+  } catch (error) {
+    notes.push(`settings hooks: ${error.message}`);
+  }
+
+  return {
+    profile: ctx.profile,
+    channels,
+    bridgeRoutes,
+    notes,
+    describe: () => ({
+      regions: [
+        `child-process-spawn(29749)`, `graceful-stop(25463)`, `embedded-quit-gate(25479)`, `inprocess-bridge(29697)`,
+        `child-invoke-send(29723)`, `refresh(29847)`, `sync(29890)`, `stop(29904)`, `crash-isolation(639)`,
+        `settings-forwarding(31648/28225)`, `wa-attach(29055)`, `native-appearance(31402)`,
+      ],
+      // Honest holes — a release gate should assert these are empty before 1.7.5 ships.
+      missing: [
+        `preload wrapper hook: bundles/preload/wrapper.js needs wrapRenderer(ipcRenderer) from an owned injection-layer preload (publisher file, cannot be edited here)`,
+        `child save forwarder: haituo-settings.js builds its hooks object at create() time, so hooks.requestGlobalSettings is wired only if the instance exposes it (installed=${settingsForwarding.installed})`,
+        `signal-main soft refresh: caishengSoftRefreshWindow(28564) belongs to the window layer`,
+        `fatal-error dialog: reportFatal stands in for Signal's own startup dialog (oe)`,
+      ],
+      crashCounts,
+      settingsForwarding,
+    }),
+    state: { children, views, readyAccounts, captchaPending, configs, syncData, bridge, waBootstrap, attachHandler, settingsForwarding },
+  };
+}
+
+/* ============================================================================== child process */
+function installChild(ctx) {
+  const log = ctx.log;
+  const inprocess = process.env.HAITUO_INPROCESS === "1";
+  const channels = [];
+  const notes = [];
+  let backend = null;
+  if (inprocess) {
+    // 21-23 of the splice: this process owns the SQLCipher key, so it serves its own attachment/asset/emoji
+    // protocol responses to the parent over the IPC pipe.
+    backend = require("./haituo-inprocess-ipc.js").capture(ctx.electron.ipcMain);
+    const mediaModule = require("./haituo-signal-media.js");
+    mediaModule.serve(process, mediaModule.createRegistry().handlers);
+  }
+  const child = installChildSide({ process, ctx, backend, log });
+  // The two child channels exist on both sides of the pipe: the parent forwards renderer IPC that arrived
+  // over `haituo-child-*`, and (once the preload wrapper hook returns) these answer it directly here.
+  try {
+    ctx.electron.ipcMain.handle(`haituo-child-invoke`, (_event, payload) => {
+      if (!backend) throw new Error(`inprocess bridge: no child`);
+      const Z = ctx.mainWindow();
+      const event = { sender: Z?.webContents, senderFrame: { url: backgroundUrl() }, reply(channel, ...args) { Z?.webContents.send(channel, ...args) } };
+      return backend.dispatch(payload?.channel, payload?.args || [], event);
+    });
+    channels.push(`haituo-child-invoke`);
+    ctx.electron.ipcMain.on(`haituo-child-send`, (_event, payload) => {
+      if (!backend) return;
+      const Z = ctx.mainWindow();
+      const event = { sender: Z?.webContents, senderFrame: { url: backgroundUrl() }, reply(channel, ...args) { Z?.webContents.send(channel, ...args) } };
+      backend.dispatch(payload?.channel, payload?.args || [], event).catch(error => log.error(`inprocess IPC send failed (${payload?.channel}): ${error?.message || error}`));
+    });
+    channels.push(`haituo-child-send`);
+  } catch (error) {
+    notes.push(`child ipcMain: ${error.message}`);
+  }
+  return {
+    profile: ctx.profile,
+    channels,
+    bridgeRoutes: [],
+    notes,
+    describe: () => ({
+      regions: [ `child-message-relay(28591)`, `orphan-exit(28656)`, `pushed-settings-snapshot(31684)`, `inprocess-backend-capture(21)` ],
+      missing: [
+        `renderer-side wrapRenderer(ipcRenderer) requires an owned preload entry point (see module header note 1)`,
+        `the pushed snapshot is held here, not in haituo-settings.js: childSnapshot() returns a fresh object per call, so ctx.settings.read() still answers with defaults until that module exposes a setter for it`,
+      ],
+      inprocess,
+      child,
+    }),
+    state: { backend, child },
+  };
+}
+
+function install(ctx) {
+  if (!ctx || !ctx.electron || !ctx.settings) throw Error(`haituo-child-routes: ctx.electron and ctx.settings are required`);
+  return ctx.profile === "signal-main" ? installMain(ctx) : installChild(ctx);
+}
+
+module.exports = {
+  install,
+  // exported for the retargeted regression suites — they execute the real regions, not re-implementations.
+  createAttachHandler,
+  installCrashIsolation,
+  createBridge: () => {
+    throw Error(`haituo-child-routes: the in-process bridge registry lives inside installMain(ctx); scripts/inprocess-view-lifecycle.test.cjs builds it from the ported region`);
+  },
+  getSQLKey,
+  generateDatabaseKey,
+  backgroundUrl,
+  sendToChild,
+  terminateChild,
+};
