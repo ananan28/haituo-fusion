@@ -1178,8 +1178,32 @@ function installMain(ctx) {
     const id = typeof eventOrId === "string" ? eventOrId : maybeId;
     if (typeof id != "string" || !PROFILE_ID.test(id)) throw Error(`Signal 账号标识无效`);
     let child = children.get(id);
-    if (child && child.exitCode === null && !child.killed && child.connected) return keepMainShellVisible(), { ok: true };
-    child && (children.delete(id), readyAccounts.delete(id), terminateChild(child));
+    /* Alive means the process has not exited — not that its IPC channel has finished opening. Node sets
+     * `child.connected` when the channel connects, which for an Electron child is seconds after spawn, and the
+     * shell asks for the same account twice on a normal day (the reload-restored workspace and the tab click).
+     * Measured in run 46408720227: that second ask tore down the backend which had just announced its SQL
+     * (log line "inprocess backend ready (signal-ci-inprocess); SQL initialized" at 63, then a fresh child boot at
+     * 130) and left the loaded view hidden behind a new empty one. A child whose pipe is still opening receives
+     * its snapshot from the announce handler at child.on("message") instead, which is what already happens.
+     */
+    if (child && child.exitCode === null && !child.killed) {
+      child.connected || log.warn(`Signal account ${id} is already running; its IPC channel is still opening, so it receives its settings snapshot when it announces its backend`);
+      return keepMainShellVisible(), { ok: true };
+    }
+    if (child) {
+      log.warn(`restarting Signal account ${id}: ${child.killed ? "it was killed" : `its backend process exited with code ${child.exitCode}`}`);
+      // Retire the pane that belonged to the dead backend before making a new one, otherwise the shell keeps an
+      // empty view stacked under the live one. The child's own "exit" handler skips dispose once children.delete
+      // has run, so this is the only place that can still reach the old view.
+      try {
+        inprocess && bridge.dispose(id);
+      } catch (error) {
+        log.warn(`the retired pane for ${id} could not be closed: ${error?.message ?? error}`);
+      }
+      children.delete(id);
+      readyAccounts.delete(id);
+      terminateChild(child);
+    }
     const spawnOptions = {
       detached: false,
       serialization: inprocess ? "advanced" : "json",
@@ -1212,6 +1236,11 @@ function installMain(ctx) {
         // Carried on the view object so a diagnostics reader (and scripts/startup-settings-sync.test.cjs R3) can
         // check the pane and the process behind it were pointed at the same account directory.
         view.__haituoData = storage;
+        /* The partition this pane was built for, on the webContents so js/haituo-boot.js can publish it with the
+         * session it measures. Two facts, not one: if the pane ever comes up on the default session the embedded
+         * account is reading the shell's cookies, and the log says so instead of a test timing out.
+         */
+        view.webContents.__haituoPartition = `persist:haituo-signal-${id}`;
         viewSecurity.install(view.webContents, backgroundUrl(), url => electron.shell.openExternal(url).catch(() => {}));
         require("./haituo-context-menu.js").install({ electron, contents: view.webContents, getWindow: () => Z, log: message => log.warn(message) });
         bridge.register(id, view);
@@ -1222,6 +1251,11 @@ function installMain(ctx) {
         view.webContents.on("did-finish-load", () => {
           view.__haituoVisible = false;
           view.__haituoAppearance = null;
+          // Said from the main process, because a page-side check can only look at a pane DevTools lists. This one
+          // line separates "the pane never loaded" from "the pane loaded and DevTools could not see it", which run
+          // 46408720227 could not tell apart: its log proved the backend announced and the pane was built, while the
+          // Chrome DevTools list reported only pages with no partition at all.
+          log.info(`inprocess pane (${id}) finished loading: url=${view.webContents.getURL?.() || "(none)"}, session=${(() => { try { return String(view.webContents.session?.partition || "(none)"); } catch { return "(unreadable)"; } })()}`);
           viewSecurity.resetFocus(view.webContents);
           bridge.syncVisibility(selectedAccount?.id);
         });
@@ -1229,8 +1263,17 @@ function installMain(ctx) {
         view.webContents.on("did-fail-load", (_event, code, description) => log.warn(`inprocess view (${id}) could not load its page: ${code} ${description}`));
         // Recorded because this single line separates the two ways an embedded account can be blank: no view at
         // all (this line never prints) versus a view waiting for the child's haituo-bridge-ready frame, which is
-        // the only thing that calls loadURL (bridge.ready below).
-        log.info(`inprocess view created (${id}): shell=${Z ? "yes" : "no"}, attached=${Z?.contentView ? "yes" : "no"}, preload=${preload ? path.basename(preload) : "MISSING"}, partition=persist:haituo-signal-${id}, data=${storage || "MISSING"}`);
+        // the only thing that calls loadURL (bridge.ready below). `partition` is what the pane's own session
+        // answers, measured after construction — printing the string we asked for would hide a refused partition
+        // (run 46408720227 reported `partition:null` from every page it could reach, and the literal proved nothing).
+        let measuredPartition = "";
+        try {
+          measuredPartition = String(view.webContents.session?.partition || "");
+        } catch {
+          measuredPartition = "";
+        }
+        measuredPartition || log.warn(`inprocess view (${id}) was built for partition persist:haituo-signal-${id} but its session reports none: that account is reading the shell's storage`);
+        log.info(`inprocess view created (${id}): shell=${Z ? "yes" : "no"}, attached=${Z?.contentView ? "yes" : "no"}, preload=${preload ? path.basename(preload) : "MISSING"}, partition=${measuredPartition || "(none)"}, asked-for=persist:haituo-signal-${id}, data=${storage || "MISSING"}`);
         setTimeout(() => {
           if (view.webContents.isDestroyed?.() || view.webContents.getURL?.()) return;
           log.warn(`inprocess view (${id}) is still empty after 25s: ${id} never announced its own SQL/database, so nothing told this page to load`);

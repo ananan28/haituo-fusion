@@ -147,7 +147,28 @@ the embedded pane is blank. Two rules, both learned from a failed run:
 The watch polls every 250ms for up to 120s and, if the file never appears, logs the reason instead of going quiet:
 `never opened sql/db.sqlite: its own SQLCipher database did not initialise, so no embedded view can load`. The
 same verdict is exposed on the parent's side as `relay.ready` / `describe().ready`, which is what the packaged
-regression reads.
+regression reads. Measured working in run 46408720227: the child's own `process` object is the pipe peer, so the
+sender guard tests `exitCode != null` rather than `!== null`, and the parent printed
+`inprocess backend ready (signal-ci-inprocess); SQL initialized` while its data directory showed
+`AppData\Roaming\Haituo\SignalProfiles\signal-ci-inprocess exists:true`.
+
+## Which pane is which account
+
+Every Signal page — the shell and each embedded account — is the same `background.html`, so only the main process
+knows whose account a page is. `js/haituo-boot.js` therefore publishes, per injection: the profile, a per-document
+bridge token, the **measured** `contents.session.partition`, and the partition the pane was built for
+(`view.webContents.__haituoPartition`, written in `launchProfile`). Two facts and not one, because a pane that
+came up on the default session is a storage-isolation bug, not a test nuisance, and the log has to say which
+half is missing. The block assigns unconditionally (`var h=window.Haituo||(window.Haituo={})`) and mirrors the
+values onto `<html>` data attributes: `window.Haituo&&…` was a silent no-op whenever the layer before it stopped
+early, and a data attribute is readable from any execution world and in a plain DOM dump.
+
+A running account is not restarted because its pipe is slow: `launchProfile` treats a child as alive on
+`exitCode === null && !killed`, and Node raises `child.connected` only once the IPC channel opens — seconds after
+spawning an Electron app. Demanding both made run 46408720227 kill the backend that had already announced its SQL
+and stack a fresh empty pane over the loaded one. A child whose channel is still opening gets its snapshot from the
+announce handler, and the shell says so: `its IPC channel is still opening, so it receives its settings snapshot
+when it announces its backend`.
 
 ## Non-negotiables
 

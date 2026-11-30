@@ -199,7 +199,15 @@ async function start(){const logFile=path.join(out,'inprocess-'+report.checks.le
 
 function fileEvidence(stage){const item={stage,profile,files:[]};const roots=[profile,path.join(os.homedir(),'Library/Application Support/Haituo'),path.join(process.env.APPDATA||os.tmpdir(),'Haituo')];for(const base of roots){for(const name of ['Local State','config.json','translation-settings.json']){const file=path.join(base,name);if(fs.existsSync(file)){const bytes=fs.readFileSync(file);let data;try{data=JSON.parse(bytes)}catch{}item.files.push({file,size:bytes.length,hash:require('node:crypto').createHash('sha256').update(bytes).digest('hex'),encrypted:data?.haituoEncrypted===1,cryptoKeyHash:data?.os_crypt?.encrypted_key?require('node:crypto').createHash('sha256').update(data.os_crypt.encrypted_key).digest('hex'):undefined})}}}report.files??=[];report.files.push(item)}
 function collectStartupLogs(){
- const childRoots=[path.join(os.homedir(),'Library/Application Support/Haituo/SignalProfiles/signal-ci-inprocess'),path.join(process.env.APPDATA||os.tmpdir(),'Haituo/SignalProfiles/signal-ci-inprocess')];report.childDatabases=childRoots.map(root=>({root,exists:fs.existsSync(path.join(root,'sql/db.sqlite'))}));
+ const childRoots=[path.join(os.homedir(),'Library/Application Support/Haituo/SignalProfiles/signal-ci-inprocess'),path.join(process.env.APPDATA||os.tmpdir(),'Haituo/SignalProfiles/signal-ci-inprocess')];
+ /* Two different storages have to exist for an embedded account, and only reading both tells them apart: the child
+  * PROCESS keeps its SQLCipher database under Haituo/SignalProfiles/<id> (js/haituo-boot.js redirects userData),
+  * while the embedded PANE lives in the shell process and owns the partitioned session under the shell's own
+  * --user-data-dir. Run 46408720227 proved the first (exists:true) while every page answered partition:null, so
+  * the second one is measured directly here instead of inferred from a page.
+  */
+ const partitionRoot=path.join(profile,'Partitions','persist:haituo-signal-signal-ci-inprocess');
+ report.childDatabases=childRoots.map(root=>({root,exists:fs.existsSync(path.join(root,'sql/db.sqlite'))})).concat([{root:partitionRoot,exists:fs.existsSync(partitionRoot),role:"embedded pane session (shell process)"}]);
  const roots=[...childRoots.map(root=>path.join(root,'logs')),path.join(profile,'logs'),path.join(os.homedir(),'Library/Application Support/Haituo/logs'),path.join(process.env.APPDATA||os.tmpdir(),'Haituo/logs')];
  report.startupLogs=[];
  for(const root of roots)if(fs.existsSync(root))for(const name of fs.readdirSync(root))if(/\.(?:log|json)$/.test(name))try{const body=fs.readFileSync(path.join(root,name),'utf8').replace(/Bearer\s+[A-Za-z0-9_.-]+/g,'Bearer [redacted]');fs.writeFileSync(path.join(out,'startup-'+report.startupLogs.length+'.log'),body);report.startupLogs.push({name,tail:body.split('\n').slice(-45).join('\n')})}catch{}
@@ -266,20 +274,26 @@ async function check(id,work){try{const result=await work();report.checks.push({
   const childPages=[];
   await check('CHILD-VIEW-BOOTSTRAP-AND-SQL',async()=>{
    const deadline=Date.now()+45000;
+   // Ask the page four things at once, because "Embedded pages seen: []" and "partition:null" were both dead ends:
+   // which account this page is (Haituo.profile), which session it really got (Haituo.partition, measured by the
+   // main process from its own webContents), which session it was built for (expectedPartition), and whether the
+   // injection finished (token). The <html> data attributes carry the same values for a world whose window.Haituo
+   // is not reachable, and are the same measured strings, not a looser test.
+   const probe=`(()=>{const d=(document.documentElement&&document.documentElement.dataset)||{},h=window.Haituo,p=h?.partition||d.haituoSessionPartition||'';return{child:String(p).includes('signal-ci-inprocess'),partition:p||null,askedFor:h?.expectedPartition||d.haituoExpectedPartition||null,profile:h?.profile||d.haituoProfile||null,hasToken:!!h?.token,contentsId:h?.contentsId??null,haituo:typeof h,loading:!!document.querySelector('.app-loading-screen'),body:document.body?document.body.innerText.slice(-300):''}})()`;
    while(Date.now()<deadline){
     const targets=await(await fetch('http://127.0.0.1:19342/json/list')).json();
     for(const target of targets.filter(x=>x.type==='page'&&x.url.includes('background.html'))){
       if(target.webSocketDebuggerUrl===client.ws.url)continue;
       const other=await attach(target);await other.call('Runtime.enable');
-      let identity;for(const contextId of other.contexts){try{const response=await other.call('Runtime.evaluate',{expression:`(()=>({child:String(window.Haituo?.partition||'').includes('signal-ci-inprocess'),partition:window.Haituo?.partition||null,haituo:typeof window.Haituo,loading:!!document.querySelector('.app-loading-screen'),body:document.body.innerText.slice(-300)}))()`,contextId,returnByValue:true});identity=response.result?.value;if(identity?.child){childClient=other;if(identity.loading)break;if(!identity.partition?.includes('signal-ci-inprocess'))throw Error('Wrong child partition: '+JSON.stringify(identity));return identity;}}catch(error){if(error.message.startsWith('Wrong child'))throw error;}}
+      let identity;for(const contextId of other.contexts){try{const response=await other.call('Runtime.evaluate',{expression:probe,contextId,returnByValue:true});identity=response.result?.value;if(identity?.child){childClient=other;if(identity.loading)break;if(!identity.partition?.includes('signal-ci-inprocess'))throw Error('Wrong child partition: '+JSON.stringify(identity));return identity;}}catch(error){if(error.message.startsWith('Wrong child'))throw error;}}
       // What the other pages looked like, so a timeout says which half failed: no view at all, a view with no
-      // injected layer, or a view that is still loading.
-      childPages.push({url:String(target.url||'').slice(0,90),partition:identity?.partition||null,haituo:identity?.haituo||null,loading:!!identity?.loading,tail:head(identity?.body||'',120)});
+      // injected layer, a view on the shell's own session, or a view that is still loading.
+      childPages.push({url:String(target.url||'').slice(0,120),type:target.type,profile:identity?.profile||null,partition:identity?.partition||null,askedFor:identity?.askedFor||null,hasToken:!!identity?.hasToken,haituo:identity?.haituo||null,loading:!!identity?.loading,tail:head(identity?.body||'',120)});
       if(other!==childClient)other.ws.close();
     }
     await pause(500);
    }
-   throw Error('Child profile never reached an initialized renderer. Embedded pages seen: '+JSON.stringify(childPages.slice(-6)).slice(0,900)+' | boot notes: '+JSON.stringify((report.bootNotes&&report.bootNotes.tail||[]).slice(-4)).slice(0,500));
+   throw Error('Child profile never reached an initialized renderer. Embedded pages seen: '+JSON.stringify(childPages.slice(-6)).slice(0,1200)+' | boot notes: '+JSON.stringify((report.bootNotes&&report.bootNotes.tail||[]).slice(-4)).slice(0,500));
   });
   if(childClient){
    if(mac&&process.env.GITHUB_ACTIONS==='true')await check('CHILD-CONFIG-READY-BEFORE-RENDERER',async()=>{
@@ -373,14 +387,18 @@ async function check(id,work){try{const result=await work();report.checks.push({
    const before=(await(await fetch('http://127.0.0.1:19342/json/list')).json()).filter(x=>x.type==='page'&&x.url.includes('background.html')).map(x=>x.webSocketDebuggerUrl);
    const result=await bridgeCall('refresh-signal-profile',{id:'signal-ci-inprocess'});if(!result?.ok)throw Error('Embedded profile refresh failed: '+JSON.stringify(result).slice(0,200));
    const deadline=Date.now()+30000;
+   const seen=[];
    while(Date.now()<deadline){
     const targets=await(await fetch('http://127.0.0.1:19342/json/list')).json();
     for(const target of targets.filter(x=>x.type==='page'&&x.url.includes('background.html')&&!before.includes(x.webSocketDebuggerUrl))){
-      const other=await attach(target);try{await other.call('Runtime.enable');for(const contextId of other.contexts){const response=await other.call('Runtime.evaluate',{expression:`({child:String(window.Haituo?.partition||'').includes('signal-ci-inprocess'),partition:window.Haituo?.partition||null,loading:!!document.querySelector('.app-loading-screen')})`,contextId,returnByValue:true});const identity=response.result?.value;if(identity?.child&&!identity.loading&&identity.partition?.includes('signal-ci-inprocess'))return{restarted:true,partition:identity.partition};}}finally{other.ws.close();}
+      const other=await attach(target);try{await other.call('Runtime.enable');for(const contextId of other.contexts){const response=await other.call('Runtime.evaluate',{expression:`(()=>{const d=(document.documentElement&&document.documentElement.dataset)||{},h=window.Haituo,p=h?.partition||d.haituoSessionPartition||'';return{child:String(p).includes('signal-ci-inprocess'),partition:p||null,askedFor:h?.expectedPartition||d.haituoExpectedPartition||null,profile:h?.profile||null,hasToken:!!h?.token,haituo:typeof h,loading:!!document.querySelector('.app-loading-screen')}})()`,contextId,returnByValue:true});const identity=response.result?.value;if(identity?.child&&!identity.loading&&identity.partition?.includes('signal-ci-inprocess'))return{restarted:true,partition:identity.partition};seen.push({url:String(target.url||'').slice(0,90),...identity});}}finally{other.ws.close();}
     }
     await pause(250);
    }
-   throw Error('Refreshed embedded renderer did not initialize');
+   // Say which new page was looked at and what it reported, so "did not initialize" names the half that failed:
+   // no new page at all (the refresh never reloaded a pane), a pane with no injected layer (haituo/hasToken), or a
+   // pane whose session is not the isolated one (partition/askedFor).
+   throw Error('Refreshed embedded renderer did not initialize. New pages seen: '+JSON.stringify(seen.slice(-4)).slice(0,900)+' | pages before refresh: '+before.length);
   });
   await check('SWITCH-BACK-TO-MAIN',async()=>{await evaluate(`document.querySelector('button[data-caisheng-tab-workspace="signal-main"]').click()`);await pause(200);if(!await evaluate(`document.querySelector('button[data-caisheng-tab-workspace="signal-main"]')?.getAttribute('aria-pressed')==='true'`))throw Error('Main tab was not selected');return{selectedInUI:true}});
   await check('CHILD-PROFILE-STOP',async()=>{const result=await bridgeCall('stop-signal-profile',{id:'signal-ci-inprocess'});if(result!==true)throw Error('Child backend did not shut down gracefully: '+JSON.stringify(result).slice(0,200));return result});

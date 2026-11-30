@@ -167,6 +167,11 @@ function makeSetHandlerHarness({ initialVersion = 0, inprocess = false } = {}) {
     id: 11, isDestroyed: () => false, isMainFrame: () => true, getURL: () => 'file:///' + name,
     executeJavaScript: () => Promise.resolve('key'), removeInsertedCSS: () => Promise.resolve(), insertCSS: () => Promise.resolve('key'),
     send: () => {}, setAudioMuted: () => {}, loadURL: () => Promise.resolve(),
+    // Real Electron answers this on every webContents, and haituo-view-security.js calls it while the embedded
+    // pane is still inside launchProfile's try. Without the key the stub threw there, bridge.register never ran and
+    // the suite "passed" while testing a half-built view — so every later assertion about that view (its partition,
+    // its retirement) silently had nothing to look at.
+    setWindowOpenHandler: () => {},
   });
   const makeWindow = name => ({
     isDestroyed: () => false, show: () => {}, focus: () => {}, close: () => {}, hide: () => {}, moveTo: () => {}, setContentBounds: () => {},
@@ -682,5 +687,53 @@ test('R3: an embedded account view is created with the owned preload that opens 
     const storage = harness.createdViews[0].__haituoData;
     assert.equal(storage, path.join(harness.tmp, 'Haituo', 'SignalProfiles', 'signal-1'),
       'the view and the process behind it must point at the same account directory, or the pane opens an empty profile');
+    // The partition travels on the webContents, because that is the only object js/haituo-boot.js has when it
+    // injects the page: it publishes this next to the session it measures, so a pane that came up on the shell's
+    // session is named in the log instead of showing up as a page whose partition is null.
+    assert.equal(harness.createdViews[0].webContents.__haituoPartition, 'persist:haituo-signal-signal-1',
+      'the pane must carry the partition it was built for');
+  } finally { harness.cleanup(); }
+});
+
+/* A second ask for an account that is already running must not tear that account down.
+ * The guard used to demand `child.connected` as well as a live process, and Node only raises `connected` once the
+ * IPC channel has opened — seconds after spawn for an Electron child. Packaged run 46408720227 shows the cost:
+ * the shell's reload-restored workspace asked for signal-ci-inprocess, the tab click asked again, the second ask
+ * did not look "running", so the backend that had already announced its SQL was killed and its loaded, hidden pane
+ * was replaced by a fresh empty one. The log printed "inprocess backend ready (signal-ci-inprocess)" twice, which
+ * no test had read as the double launch it was.
+ */
+test('R3: a second launch ask for a running account keeps its backend and its pane', async () => {
+  const harness = makeSetHandlerHarness({ inprocess: true });
+  try {
+    const launch = harness.ipcHandlers.get('caisheng:launch-signal-profile');
+    assert.equal(typeof launch, 'function', 'installMain must register the ported launch handler');
+    await launch({}, 'signal-9');
+    assert.equal(harness.spawns.length, 1, 'the first ask spawns the account');
+    assert.equal(harness.viewsCreated.length, 1, 'the first ask gives it exactly one pane');
+    // The measured trigger, reproduced rather than imagined.
+    harness.fakeChild.connected = false;
+    harness.fakeChild.pid = 999999999;
+    let kills = 0;
+    harness.fakeChild.kill = () => { kills += 1; return true; };
+    harness.log.entries.length = 0;
+    await launch({}, 'signal-9');
+    assert.equal(harness.spawns.length, 1, 'an account whose pipe is still opening is still the running account: a second backend would fight the first for the same SQLCipher file');
+    assert.equal(harness.viewsCreated.length, 1, 'and the shell keeps the one pane it already showed');
+    assert.equal(kills, 0, 'the live backend must not be terminated because its channel is slow');
+    assert.ok(harness.log.entries.some(([level, message]) => level === 'warn' && /its IPC channel is still opening/u.test(String(message))),
+      'the shell says the snapshot is deferred instead of leaving a silent unseeded account: ' + JSON.stringify(harness.log.entries).slice(0, 300));
+    // The other side of the same guard: an account whose process really did exit is restarted, and the pane that
+    // belonged to the dead backend retires with it instead of stacking under the new one.
+    harness.fakeChild.connected = true;
+    harness.fakeChild.exitCode = 1;
+    let closed = 0;
+    harness.createdViews[0].webContents.close = () => { closed += 1; };
+    harness.log.entries.length = 0;
+    await launch({}, 'signal-9');
+    assert.equal(harness.spawns.length, 2, 'a dead backend is replaced');
+    assert.equal(closed, 1, 'the retired pane is closed, so the shell never shows an empty view over the live one');
+    assert.ok(harness.log.entries.some(([level, message]) => level === 'warn' && /restarting Signal account signal-9: its backend process exited with code 1/u.test(String(message))),
+      'and the reason is said out loud: ' + JSON.stringify(harness.log.entries).slice(0, 300));
   } finally { harness.cleanup(); }
 });

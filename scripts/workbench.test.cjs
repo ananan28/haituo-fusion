@@ -736,12 +736,12 @@ test('boot concatenates the shell last, so it can see policy and settings', () =
   const fs = require('node:fs');
   const boot = fs.readFileSync(path.join(__dirname, '..', 'src', 'app', 'js', 'haituo-boot.js'), 'utf8');
   const renderer = boot.indexOf('haituo-renderer.js');
-  const identity = boot.indexOf('Haituo.token');
+  const identity = boot.indexOf('h.token=');
   const panel = boot.indexOf('panelSource');
   const shell = boot.indexOf('shellSource');
   assert.ok(renderer < identity && identity < panel && panel < shell,
     'renderer, then identity, then panel, then rail: the shell reads window.Haituo.policy and window.Haituo.settings');
-  assert.ok(boot.includes('window.Haituo.contentsId'), 'a page-side caller needs its own id to reload a guest');
+  assert.ok(boot.includes('h.contentsId='), 'a page-side caller needs its own id to reload a guest');
   assert.match(boot, /prefs\.webviewTag = true/u, 'a <webview> only upgrades in a window that asked for webviewTag');
   assert.match(boot, /"haituo-workbench"/u, 'the rail is a required feature, so its absence is a build failure');
 });

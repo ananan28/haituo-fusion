@@ -193,7 +193,7 @@ test('a page that appears after boot is injected with the settings panel in the 
   // indexOf there proves nothing about order.
   const panelAt=payload.search(/window\.Haituo\.settings\s*=\s*api/u),shellAt=payload.search(/window\.Haituo\.workbench\s*=/u);
   assert.ok(panelAt>=0&&shellAt>panelAt,'the rail is concatenated after the panel, so its gear button has a panel to open');
-  assert.match(payload,/window\.Haituo&&\(window\.Haituo\.token=/u,'the page is never told which window it is, so every origin-guarded bridge route would refuse it');
+  assert.match(payload,/;\(function\(\)\{var h=window\.Haituo\|\|\(window\.Haituo=\{\}\);[\s\S]{0,80}h\.token=/u,'the page is never told which window it is, so every origin-guarded bridge route would refuse it');
   assert.ok(!payload.includes('require("./haituo-workbench'),'the rail must be resolved in the main process like the other two');
   assert.ok(window,'the wrapped BrowserWindow still constructs');
 });
@@ -242,6 +242,76 @@ test('a page labelled as an embedded account is injected as that account, not as
   assert.ok(!payload.includes('require("./haituo-workbench'),'the rail is skipped in the main process, not by a page-side condition');
 });
 
+/* The identity block is the only thing that lets a page-side check tell the shell window from an embedded account,
+ * and run 46408720227 showed what happens when it is silent: every page answered `partition:null`, and the failure
+ * could not say whether the publish was lost or the pane really sat on the shell's session, because the old block
+ * was `window.Haituo&&(window.Haituo.token=…)` — a no-op whenever window.Haituo was not the object yet, with the
+ * partition stringified from a webContents whose session nobody measured. So the shipped block assigns
+ * unconditionally, publishes the measured session next to the partition the pane was built for, mirrors both onto
+ * <html> data attributes (readable from any world and in a DOM dump), and says so in the log when they disagree.
+ */
+test('an embedded page is told its own storage partition even when it has no Haituo object yet',()=>{
+  const {electron,contents}=makeElectron();
+  const injected=[];const handlers=[];const notes=[];
+  contents.on=(event,fn)=>{handlers.push([event,fn]);return contents;};
+  contents.once=(event,fn)=>{handlers.push([event,fn]);return contents;};
+  contents.executeJavaScript=src=>{injected.push(String(src));return Promise.resolve();};
+  contents.getURL=()=>'file:///resources/app/background.html';
+  contents.__haituoInjected=false;
+  // The measured session of a pane created with webPreferences.partition, not the literal it was asked for.
+  contents.session={partition:'persist:haituo-signal-signal-7'};
+  contents.__haituoPartition='persist:haituo-signal-signal-7';
+  const previousFlag=process.env.HAITUO_BOOT_LOG;
+  process.env.HAITUO_BOOT_LOG='1';
+  // note() writes to stdout, which is the only place the packaged run keeps it (scripts/inprocess-native-check.cjs
+  // reads it back as bootNotes), so this test captures console.log for its whole life and switches the sink to
+  // prove which case said what.
+  const realLog=console.log;
+  let sink=notes;
+  console.log=message=>sink.push(String(message));
+  let view;
+  try{
+    view=loadBootWith(electron);
+    const fire=(event,...args)=>handlers.filter(([name])=>name===event).forEach(([,fn])=>fn({},...args));
+    new view.BrowserWindow({webPreferences:{}});
+    fire('did-start-navigation','file:///resources/app/background.html',false,true);
+    injected.length=0;
+    notes.length=0;
+    fire('did-finish-load');
+    const payload=injected[0]||'';
+    const start=payload.indexOf(';(function(){var h=window.Haituo||(window.Haituo={});');
+    assert.ok(start>=0,'the payload has no unconditional identity block: '+payload.slice(-200));
+    const fragment=payload.slice(start,payload.indexOf('})();',start)+5);
+    assert.match(fragment,/h\.partition="persist:haituo-signal-signal-7"/u,'the measured session partition never reached the page');
+    assert.match(fragment,/h\.expectedPartition="persist:haituo-signal-signal-7"/u,'and neither did the partition the pane was built for');
+    // Run it the way the page does, against a window that has no Haituo object: the old `window.Haituo&&…` shape
+    // silently did nothing in exactly this case, which is the bug, not a hypothetical.
+    const win={};
+    const doc={documentElement:{dataset:{}}};
+    new Function('window','document',fragment)(win,doc);
+    assert.equal(typeof win.Haituo,'object','a page without Haituo still gets its identity, so a broken layer cannot masquerade as a missing window');
+    assert.equal(win.Haituo.partition,'persist:haituo-signal-signal-7');
+    assert.equal(typeof win.Haituo.token,'string','the page must carry a per-window token for the origin-guarded routes');
+    assert.equal(doc.documentElement.dataset.haituoSessionPartition,'persist:haituo-signal-signal-7','the same measured partition is readable as a DOM attribute');
+    assert.deepEqual(notes.filter(line=>/shares the shell's storage/u.test(line)),[],'a pane that really owns its partition must not warn about the shell one');
+    // The other half: a session that answers nothing is a storage-isolation bug, and the log has to name it.
+    sink=[];
+    const quiet= sink;
+    contents.session={};
+    contents.__haituoInjected=false;
+    fire('did-finish-load');
+    const said=quiet.filter(line=>/shares the shell's storage/u.test(line));
+    assert.equal(said.length,1,'a pane built for persist:haituo-signal-signal-7 whose session reports none must be named in the log, saw: '+JSON.stringify(quiet).slice(0,300));
+    const withIdentity=injected.filter(src=>src.includes('var h=window.Haituo||(window.Haituo={});'));
+    assert.equal(withIdentity.length,2,'one identity block per injection, saw '+injected.length+' payloads');
+    assert.match(withIdentity[1],/h\.partition=""/u,'the page still publishes the empty measured partition rather than pretending it owns one');
+    assert.match(withIdentity[1],/h\.expectedPartition="persist:haituo-signal-signal-7"/u,'while still saying what it was built for, so the two facts are never confused');
+  }finally{
+    console.log=realLog;
+    if(previousFlag===undefined)delete process.env.HAITUO_BOOT_LOG;else process.env.HAITUO_BOOT_LOG=previousFlag;
+  }
+});
+
 test('a reload tears the page down and the layer comes back with the new one',()=>{
   const {electron,contents}=makeElectron();
   const injected=[];const handlers=[];
@@ -278,7 +348,7 @@ test('a reload tears the page down and the layer comes back with the new one',()
   assert.ok(injected.length>=1,'the reloaded page received no payload at all');
   assert.equal(mounts(),mountedFirst+1,'exactly one new document mounted, writes: '+JSON.stringify(flagWrites));
   assert.match(injected[0],/window\.Haituo\.workbench\s*=/u,'the reload re-mounts the rail, not only the translation layer');
-  assert.match(injected[0],/window\.Haituo&&\(window\.Haituo\.token=/u,'and a fresh page gets a fresh identity, since the old token died with the old document');
+  assert.match(injected[0],/var h=window\.Haituo\|\|\(window\.Haituo=\{\}\);[\s\S]{0,80}h\.token=/u,'and a fresh page gets a fresh identity, since the old token died with the old document');
   // Signal's own router moves with pushState on the same document: the guard must keep its authority there.
   injected.length=0;
   fire('did-start-navigation','file:///resources/app/background.html#/chat',true,true);
