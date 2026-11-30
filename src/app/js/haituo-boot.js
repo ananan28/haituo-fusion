@@ -144,6 +144,41 @@ const { isMainFrameContents } = require("./haituo-contents.js");
 const windows = [];
 let mainWindow = null;
 
+/*
+The injected flag lives on the webContents, which is a main-process object: it outlives its page.
+
+That made a reload the end of the product. The first document mounted everything, set
+`contents.__haituoInjected`, and every later did-finish-load returned at that line — so one Ctrl+R (or Signal's
+own reload/restart path, or the harness's Page.reload) left a window with no shell, no badge, no panel and no
+translation route for the rest of its life. CI run 46386410508 is that story told six times: MAIN passed with
+shell:true, the reload happened inside CHILD-PROFILE-CREATE, and every check after it failed on `null.click` or
+"no injected Haituo world", which read like a broken child-account feature and was a dead main window.
+
+So the guard has to be per document, not per contents. A main-frame navigation that is not in-place means the
+old document is going away: clear the flag and let the next did-finish-load/dom-ready mount the layer again.
+An in-place navigation (hash change, pushState — how Signal's own router moves) keeps the document, so the guard
+stays and we do not inject twice into a live page.
+*/
+function rearmOnNavigation(contents) {
+  // Subscribe once per webContents. inject() runs again after every reload, and a listener added each time would
+  // stack one more pair per reload until Electron warns about the contents it is leaking.
+  if (contents.__haituoRearmed === true) return;
+  contents.__haituoRearmed = true;
+  try {
+    contents.on("did-start-navigation", (event, url, isInPlace, isMainFrame) => {
+      if (isInPlace === true) return;
+      if (isMainFrame === false) return;
+      contents.__haituoInjected = false;
+    });
+    // A crashed renderer rebuilds the document without a navigation we would otherwise see.
+    contents.on("render-process-gone", () => {
+      contents.__haituoInjected = false;
+    });
+  } catch (error) {
+    note("rearm-on-navigation unavailable: " + error.message);
+  }
+}
+
 function inject(contents) {
   try {
     if (!contents || contents.isDestroyed() || !isMainFrameContents(contents, note)) return;
@@ -159,6 +194,7 @@ function inject(contents) {
   if (!/background\.html|^file:/.test(href)) return;
   if (contents.__haituoInjected) return;
   contents.__haituoInjected = true;
+  rearmOnNavigation(contents);
   const css = path.join(APP, "stylesheets", "haituo-layout.css");
   try {
     if (fs.existsSync(css)) contents.insertCSS(fs.readFileSync(css, "utf-8"));
@@ -173,7 +209,12 @@ function inject(contents) {
     let identity = "";
     try {
       const token = bridge.issueToken(contents);
-      contents.once("destroyed", () => bridge.forgetToken(contents.id));
+      // Once per webContents, not once per injection: a page that reloads a dozen times would otherwise stack a
+      // dozen "destroyed" listeners and Electron would warn about it, and every one of them forgets the same id.
+      if (contents.__haituoCleanup !== true) {
+        contents.__haituoCleanup = true;
+        contents.once("destroyed", () => bridge.forgetToken(contents.id));
+      }
       // Which storage partition this page really is. The embedded child accounts are separated by
       // `persist:haituo-signal-<id>` (haituo-child-routes.js:809), and a page-side test needs to tell the main
       // profile's window from a child view's without reading another account's files — SignalContext.config

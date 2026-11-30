@@ -537,16 +537,33 @@ function source(profile) {
      */
     const announce = () => {
       if (document.getElementById("haituo-boot-badge")) return;
-      haituo.call("boot-info").then(info => {
+      /* The attempt is recorded before the fetch, because the two ways a bridge fails looked identical from
+       * outside: run 46386410508 reported badge:false / bootInfo:null, and that is equally a page that never
+       * asked, a request nobody answered, and an answered request the page threw away. bootState separates them.
+       */
+      haituo.bootState = "asking";
+      /* A handler that was never attached has no reason to answer quickly, and a page that waits forever shows a
+       * dead product instead of a sentence. Eight seconds, then the badge says which half is missing — and the
+       * click below retries, so the message is re-runnable rather than a tombstone.
+       */
+      const asked = new Promise(resolve => {
+        let settled = false;
+        const once = value => { if (!settled) { settled = true; resolve(value); } };
+        setTimeout(() => once({ ok: false, error: "主程序在 8 秒内没有回应 haituo-bridge://boot-info（协议处理器可能没有挂上）" }), 8000);
+        Promise.resolve().then(() => haituo.call("boot-info")).then(value => once(value), error => once({ ok: false, error: (error && error.message) || String(error) }));
+      });
+      asked.then(info => {
         if (!info || !info.ok) throw Error((info && info.error) || "boot-info 没有返回内容");
+        haituo.bootState = "ok";
         if (document.getElementById("haituo-boot-badge")) return;
+        const pending = info.pendingFeatures || [];
         const label = () => "海拓 " + (info.release || info.profile) + " · Signal " + (info.signalProtocolVersion || "?")
-          + " · Electron " + info.electron + (info.pendingFeatures.length ? " · 待补 " + info.pendingFeatures.length : "");
+          + " · Electron " + info.electron + (pending.length ? " · 待补 " + pending.length : "");
         const badge = document.createElement("button");
         badge.setAttribute("id", "haituo-boot-badge");
         badge.dataset.bridge = "ok";
         badge.textContent = label();
-        badge.title = info.pendingFeatures.length ? "尚未接上的功能：" + info.pendingFeatures.join("、") : "海拓注入层已生效";
+        badge.title = pending.length ? "尚未接上的功能：" + pending.join("、") : "海拓注入层已生效";
         badge.addEventListener("click", () => {
           // Clicking the badge opens the settings panel; the badge itself collapses to two characters so it
           // never covers the conversation list.
@@ -557,6 +574,7 @@ function source(profile) {
         (document.body || document.documentElement).appendChild(badge);
         window.Haituo.boot = info;
       }).catch(error => {
+        haituo.bootState = "failed";
         if (document.getElementById("haituo-boot-badge")) return;
         const message = String((error && error.message) || error).slice(0, 180);
         const badge = document.createElement("button");

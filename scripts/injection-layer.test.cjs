@@ -198,6 +198,119 @@ test('a page that appears after boot is injected with the settings panel in the 
   assert.ok(window,'the wrapped BrowserWindow still constructs');
 });
 
+test('a reload tears the page down and the layer comes back with the new one',()=>{
+  const {electron,contents}=makeElectron();
+  const injected=[];const handlers=[];
+  contents.on=(event,fn)=>{handlers.push([event,fn]);return contents;};
+  contents.once=(event,fn)=>{handlers.push([event,fn]);return contents;};
+  contents.executeJavaScript=src=>{injected.push(String(src));return Promise.resolve();};
+  contents.getURL=()=>'file:///resources/app/background.html';
+  /* The flag is watched through an accessor rather than read off the object, so each write is dated. Counting
+   * writes is the only way to tell "a new document was mounted" from "the same document was mounted again",
+   * which is exactly the distinction the whole layer depends on and which a boolean cannot express: the
+   * webContents object, and the property on it, survive the page.
+   */
+  const flagWrites=[];let mounted=false;
+  Object.defineProperty(contents,'__haituoInjected',{configurable:true,get:()=>mounted,set:value=>{flagWrites.push(!!value);mounted=!!value;}});
+  // The stub answers an unknown key with a function, and boot's once-per-contents guards compare against true, so
+  // a fresh page has to say so the way a real webContents does or the listeners would never be registered here.
+  contents.__haituoRearmed=false;
+  contents.__haituoCleanup=false;
+  const view=loadBootWith(electron);
+  new view.BrowserWindow({webPreferences:{}});
+  const fire=(event,...args)=>handlers.filter(([name])=>name===event).forEach(([,fn])=>fn({},...args));
+  const mounts=()=>flagWrites.filter(Boolean).length;
+  const mountedBefore=mounts();
+  injected.length=0;
+  fire('did-finish-load');
+  assert.ok(mounted,'the first document must mount, saw '+JSON.stringify(flagWrites));
+  assert.ok(mounts()>mountedBefore,'the page event mounted a document, writes: '+JSON.stringify(flagWrites));
+  const mountedFirst=mounts();
+  // Ctrl+R. The webContents object survives; the document under it does not.
+  fire('did-start-navigation','file:///resources/app/background.html',false,true);
+  assert.equal(mounted,false,'__haituoInjected lived on the webContents, so a reloaded page would never be injected again — this is the line that ended run 46386410508: MAIN passed, the harness reloaded, and every check after it saw no shell, no world and no route');
+  injected.length=0;
+  fire('dom-ready');
+  assert.ok(injected.length>=1,'the reloaded page received no payload at all');
+  assert.equal(mounts(),mountedFirst+1,'exactly one new document mounted, writes: '+JSON.stringify(flagWrites));
+  assert.match(injected[0],/window\.Haituo\.workbench\s*=/u,'the reload re-mounts the rail, not only the translation layer');
+  assert.match(injected[0],/window\.Haituo&&\(window\.Haituo\.token=/u,'and a fresh page gets a fresh identity, since the old token died with the old document');
+  // Signal's own router moves with pushState on the same document: the guard must keep its authority there.
+  injected.length=0;
+  fire('did-start-navigation','file:///resources/app/background.html#/chat',true,true);
+  assert.equal(mounted,true,'an in-place navigation keeps its document, so it must not re-inject');
+  fire('did-finish-load');
+  assert.equal(mounts(),mountedFirst+1,'a hash change must not mount a second shell into a live page, writes: '+JSON.stringify(flagWrites));
+  // A subframe navigation is not the page going away either.
+  fire('did-start-navigation','https://cdn.example.com/frame.html',false,false);
+  assert.equal(mounted,true,'only a main-frame navigation tears the page down');
+  // A crashed renderer rebuilds the document without ever navigating.
+  fire('render-process-gone');
+  assert.equal(mounted,false,'a gone renderer has to be injected when it comes back');
+  injected.length=0;
+  fire('did-finish-load');
+  assert.equal(mounts(),mountedFirst+2,'the payload came back for the rebuilt renderer: '+JSON.stringify(flagWrites));
+  const count=name=>handlers.filter(([event])=>event===name).length;
+  const navFirst=count('did-start-navigation'),cleanupFirst=count('destroyed');
+  // Three documents in one webContents, and boot's own bookkeeping must not have stacked a copy per injection.
+  // The counts are compared against the first mount rather than to 1, because attach() and the feature modules
+  // hang listeners on the same webContents and that is not this layer's business.
+  assert.ok(navFirst>=1,'inject() subscribed to nothing that reports a page being torn down');
+  assert.ok(cleanupFirst>=1,'no cleanup listener at all: a destroyed page would keep its bridge token');
+  injected.length=0;
+  fire('did-start-navigation','file:///resources/app/background.html',false,true);
+  fire('dom-ready');
+  fire('render-process-gone');
+  fire('did-finish-load');
+  assert.equal(count('did-start-navigation'),navFirst,'one navigation listener per webContents, saw '+navFirst+' then '+count('did-start-navigation'));
+  assert.equal(count('destroyed'),cleanupFirst,'one cleanup listener per webContents, saw '+cleanupFirst+' then '+count('destroyed'));
+});
+
+test('a bridge installed after startup answers the page, and the page says which half is missing',async()=>{
+  const rendererSource=require(js('haituo-renderer.js')).source('signal-main');
+  /* The handler used to be attached only from inside app.once("ready"), which is a dead end for any path that
+   * loads the bundle once the app is already up: the scheme stays privileged, every fetch fails, and the window
+   * shows an app with no Haituo layer. This is the shape run 46386410508 reported as badge:false / bootInfo:null
+   * with nothing to distinguish an unattached handler from a CORS rejection.
+   */
+  const late=makeElectron();const lateChannels=late.channels;
+  let attached=null;
+  late.electron.protocol.handle=(scheme,fn)=>{attached={scheme,fn};return true;};
+  late.electron.app.isReady=()=>true;
+  late.electron.app.once=()=>late.electron.app;
+  bridge.register(late.electron,makeCtx(late.electron,lateChannels));
+  assert.ok(attached,'protocol.handle was never called although the app was already ready — the page would have no handler to reach');
+  assert.equal(attached.scheme,'haituo-bridge');
+  const answered=await attached.fn({method:'POST',url:'haituo-bridge:///boot-info',text:()=>Promise.resolve('null')});
+  const info=JSON.parse(answered.body);
+  assert.equal(info.ok,true,'boot-info must answer its own envelope: '+answered.body);
+  assert.equal(info.profile,'signal-main');
+  assert.equal(info.release,'1.7.5','the badge has to read 海拓 1.7.5 · Signal 8.36.0 · Electron …, so release must come from the route');
+  assert.equal(info.signalProtocolVersion,'8.36.0');
+  // A request for a name nobody registered fails as a sentence, not as a hung or empty response.
+  const missing=await attached.fn({method:'POST',url:'haituo-bridge:///no-such-route',text:()=>Promise.resolve('null')});
+  assert.equal(missing.init.status,500);
+  assert.match(JSON.parse(missing.body).error,/unknown bridge route/u,'a missing route must name itself');
+  // The ordinary startup order still works: register first, attach when ready fires.
+  const early=makeElectron();const earlyChannels=early.channels;
+  let attachedEarly=null;const ready=[];
+  early.electron.protocol.handle=(scheme,fn)=>{attachedEarly={scheme,fn};return true;};
+  early.electron.app.isReady=()=>false;
+  early.electron.app.once=(event,fn)=>{if(event==='ready')ready.push(fn);return early.electron.app;};
+  bridge.register(early.electron,makeCtx(early.electron,earlyChannels));
+  assert.equal(attachedEarly,null,'protocol.handle before app is ready throws in Electron, so nothing may attach yet');
+  assert.equal(ready.length,1,'boot installed no ready handler for the bridge, so it would never attach');
+  ready[0]();
+  assert.ok(attachedEarly,'the bridge never attached once ready arrived');
+  /* And the page cannot be left waiting on a handler that never answers: the injected string races its own call
+   * against a timeout and records the attempt, so the three ways a bridge fails read differently on screen.
+   */
+  assert.match(rendererSource,/haituo\.bootState\s*=\s*"asking"/u,'the page must record that it asked, or a run cannot tell "never injected" from "no answer"');
+  assert.match(rendererSource,/bootState\s*=\s*"ok"/u,'and it must record the answer');
+  assert.match(rendererSource,/bootState\s*=\s*"failed"/u,'and the failure');
+  assert.match(rendererSource,/8 秒内没有回应/u,'a bridge that never answers has to say so in words the user can read');
+});
+
 test('the renderer string no longer reaches for a module the page cannot load',()=>{
   const source=require(js('haituo-renderer.js')).source('signal-main');
   assert.ok(!/require\(/u.test(source),'the injected page code must not call require(): '+String(/require\([^)]*\)/u.exec(source)||'')[0]);

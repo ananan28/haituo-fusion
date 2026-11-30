@@ -132,7 +132,7 @@ function register(electron, ctx) {
 
   // protocol.handle only accepts registrations after app is ready; the scheme itself was declared earlier, in
   // js/haituo-boot.js, which is the reason a privileged scheme needs the boot layer at all.
-  app.once("ready", () => {
+  const attach = () => {
     let attached = false;
     try {
       protocol.handle(BRIDGE_SCHEME, async request => {
@@ -165,9 +165,30 @@ function register(electron, ctx) {
      * CORS rejection from a page that never fetched — this is the one line that separates them.
      */
     if (process.env.HAITUO_BOOT_LOG === "1") {
-      console.log("[haituo-bridge] ready handler=" + attached + " scheme=" + BRIDGE_SCHEME + " routes=" + routes.size);
+      console.log("[haituo-bridge] handler=" + attached + " when=" + when + " scheme=" + BRIDGE_SCHEME + " routes=" + routes.size);
     }
-  });
+    return attached;
+  };
+  /* Wait for ready only if ready has not already happened. The layer used to subscribe with app.once("ready")
+   * unconditionally, which is a silent dead end for any install path that loads the bundle after startup — the
+   * scheme stays privileged, every fetch to it fails, and the page renders as an app with no Haituo layer.
+   */
+  let when = "on-ready";
+  let already = false;
+  try {
+    already = typeof app.isReady === "function" && app.isReady() === true;
+  } catch (error) {
+    report.push("app.isReady threw: " + error.message);
+  }
+  if (already) {
+    when = "already-ready";
+    attach();
+  } else {
+    app.once("ready", () => {
+      when = "on-ready";
+      attach();
+    });
+  }
 
   if (process.env.HAITUO_BOOT_LOG === "1") console.log("[haituo-bridge] " + report.join(" | "));
   return report;
