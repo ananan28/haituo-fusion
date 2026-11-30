@@ -12,6 +12,11 @@ three outcomes: a silent target is skipped when another page answers; when nothi
 happens and says which pages stayed silent and whether they were still listed at the deadline; and a page that
 answers with the wrong partition is still refused.
 
+A fourth outcome is pinned since run 46482457764, where the endpoint itself stopped answering and the step died with
+nothing printed: the listing read goes through scripts/cdp-read.cjs, so silence arrives as a counted {ok:false} that
+the block reports — with a stack sample of the browser process — instead of as "the app has no pages", and a missing
+baseline listing fails as a harness-state error rather than diffing against nothing.
+
 The block is sliced out of scripts/inprocess-native-check.cjs rather than copied, so the harness cannot change its
 probe without this file going red.
 */
