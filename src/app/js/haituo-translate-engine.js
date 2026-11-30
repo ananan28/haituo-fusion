@@ -157,16 +157,9 @@ function adoptTranslationCache(recovered) {
     return translationCache;
 }
 
-// Quarantine-and-restart for a cache that can never decrypt here (cross-platform ciphertext): rename, keep,
-// never delete, then start on a fresh map so saves land again.
-function discardUnreadableTranslationCache(readFileSync, renameSync) {
-    const file = cacheDeps && cacheDeps.settings.cacheFile;
-    if (!file) return ``;
-    const quarantined = `${file}.undecryptable-${Date.now()}`;
-    renameSync(file, quarantined);
-    translationCache = {};
-    return quarantined;
-}
+// The cache's own quarantine lives in haituo-protected-store.recover: the file gate (readOk/blockedFiles) is what
+// decides whether a save is allowed, so a second renamer here would open the gate for a file it had not read and
+// leave the store's state pointing at the old ciphertext. This module only receives the fresh map.
 
 // --------------------------------------------------------------------------- the network seam (test seam `Yp`)
 
@@ -690,7 +683,6 @@ module.exports = Object.assign(moduleExports, {
     loadHaituoTranslationCache,
     saveHaituoTranslationCache,
     adoptTranslationCache,
-    discardUnreadableTranslationCache,
     haituoTrimTranslationCache,
     // routing
     haituoProviderEndpointValue,

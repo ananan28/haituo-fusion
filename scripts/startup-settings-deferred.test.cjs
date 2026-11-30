@@ -55,6 +55,8 @@ function tagDecrypt(data) {
   throw Error(`unexpected payload: ${tag}`);
 }
 
+const bootSource = fs.readFileSync(path.join(__dirname, '..', 'src', 'app', 'js', 'haituo-boot.js'), 'utf8');
+
 function jsonEq(actual, expected, message) {
   assert.equal(JSON.stringify(actual), JSON.stringify(expected), message);
 }
@@ -91,7 +93,7 @@ function makeCtx({ platform = 'darwin' } = {}) {
     log,
   });
   const ctx = {
-    tmp, log, state, controller, store,
+    tmp, log, state, controller, store, platform,
     settingsFile: path.join(tmp, 'translation-settings.json'),
     cacheFile: path.join(tmp, 'translation-cache.json'),
   };
@@ -270,28 +272,206 @@ test('P0-02 persistent denial: main file and backup stay on disk, never join Rea
   } finally { cleanup(ctx); }
 });
 
-test('P0-02b quarantine: a settings file that can never decrypt is renamed and kept, never deleted, and the fresh config still saves', async () => {
+test('P0-02b Windows settings quarantine: the file that can never decrypt is renamed and kept, and saves are accepted again', async () => {
   const ctx = makeCtx({ platform: 'win32' });
   try {
     const file = ctx.settingsFile;
     writeEncrypted(file, 'FAIL:main');
     fs.writeFileSync(`${file}.unreadable-1000`, JSON.stringify({ haituoEncrypted: 1, data: b64tag('FAIL:backup') }));
     const beforeMain = fs.readFileSync(file, 'utf8');
-    const applied = [];
+    const fresh = [];
+    const dialogs = [];
     ctx.state.appReady = true;
     ctx.controller.decrypt = () => { throw Error('wrong DPAPI key (mock)'); };
-    await ctx.store.recover([file], { owns: () => true, onRecover: (_f, value) => { applied.push(value); } });
-    // The store's contract is "rename and keep, never delete": the poisoned ciphertext is still reachable, and
-    // because it was never decrypted the file stays outside ReadOk, so no default config may clobber it.
-    assert.ok(fs.existsSync(file), 'the unreadable ciphertext must never be deleted by recovery');
-    assert.equal(fs.readFileSync(file, 'utf8'), beforeMain, 'the unreadable ciphertext must survive byte-identical');
-    assert.ok(!ctx.store.state.readOk.has(file), 'an unreadable file must never unlock writes');
-    assert.equal(applied.length, 0, 'nothing may be applied when nothing could be decrypted');
-    const preserved = fs.readdirSync(ctx.tmp).filter(name => /^translation-settings\.json\.unreadable-\d+$/u.test(name)).sort();
-    assert.ok(preserved.length >= 1, 'the readable backup must still be sitting on disk for manual salvage');
-    assert.equal(fs.readFileSync(path.join(ctx.tmp, preserved.at(-1)), 'utf8'), JSON.stringify({ haituoEncrypted: 1, data: b64tag('FAIL:backup') }), 'the backup must be byte-identical too');
+    await ctx.store.recover([{ file, kind: 'settings' }], {
+      owns: () => true,
+      platform: 'win32',
+      onRecover: () => { throw Error('nothing may be applied that was not decrypted'); },
+      onFresh: (file_, meta) => { fresh.push({ file: file_, meta }); },
+      notify: opts => { dialogs.push(opts); return Promise.resolve({ response: 0 }); },
+    });
+    const preserved = fs.readdirSync(ctx.tmp).filter(name => /^translation-settings\.json\.unreadable-\d{10,}$/u.test(name)).sort();
+    assert.equal(preserved.length, 1, 'the poisoned ciphertext must be renamed aside exactly once: ' + JSON.stringify(preserved));
+    assert.equal(fs.readFileSync(path.join(ctx.tmp, preserved[0]), 'utf8'), beforeMain, 'the renamed file must hold the original bytes: recovery never deletes a user setting');
+    assert.ok(!fs.existsSync(file), 'the poisoned file must leave the save path, or the next launch defers all over again');
+    assert.ok(ctx.store.state.readOk.has(file), 'the fresh start must unlock writes: this is the whole point, a user who can never save is the bug');
+    assert.ok(!ctx.store.state.blockedFiles.has(file) && !ctx.store.state.deferred.has(file), 'the file must leave both the blocked and the deferred bookkeeping');
+    assert.equal(fresh.length, 1, 'the caller must be told to put defaults in place');
+    assert.equal(fresh[0].file, file);
+    assert.equal(fresh[0].meta.kind, 'settings', 'and told which file started fresh, so boot applies defaults to settings and not to the cache');
+    jsonEq(fresh[0].meta.quarantined, path.join(ctx.tmp, preserved[0]), 'the hand-off must name the preserved file');
+    assert.equal(dialogs.length, 1, 'a silent reset to defaults is exactly what he reports as "我的设置没了"');
+    assert.equal(dialogs[0].type, 'warning');
+    assert.match(String(dialogs[0].title), /设置文件无法解密/u, `dialog title was: ${dialogs[0].title}`);
+    assert.match(String(dialogs[0].message), /默认设置继续运行/u, `dialog message was: ${dialogs[0].message}`);
+    assert.ok(String(dialogs[0].detail).includes(preserved[0]) && /未删除/u.test(String(dialogs[0].detail)), `the dialog must name the kept file: ${dialogs[0].detail}`);
     assert.ok(warnsOrErrors(ctx).some(m => m.includes('undecryptable after app ready')), 'the failed decrypt must be logged');
+    assert.ok(warns(ctx).some(m => m.includes('preserved the old file as') && m.includes('started fresh')), 'the log must say both what was kept and what changed: ' + JSON.stringify(warns(ctx)));
+    // The claim being tested is that saves work again, so the suite has to make one.
+    const ok = ctx.store.write(file, { provider: 'deepl', myLanguage: 'zh' });
+    assert.equal(ok, true, 'a save after the quarantine must be accepted');
+    jsonEq(JSON.parse(fs.readFileSync(file, 'utf8')), { provider: 'deepl', myLanguage: 'zh' }, 'and must land');
   } finally { cleanup(ctx); }
+});
+
+test('P0-02b an unclassified path is never renamed: the quarantine licence comes from the caller', async () => {
+  const ctx = makeCtx({ platform: 'win32' });
+  try {
+    const file = ctx.settingsFile;
+    writeEncrypted(file, 'FAIL:main');
+    const before = fs.readFileSync(file, 'utf8');
+    const fresh = [];
+    ctx.state.appReady = true;
+    ctx.controller.decrypt = () => { throw Error('wrong DPAPI key (mock)'); };
+    await ctx.store.recover([file], { owns: () => true, platform: 'win32', onFresh: () => { fresh.push(1); }, onRecover: () => { throw Error('must not recover'); } });
+    assert.equal(fs.readFileSync(file, 'utf8'), before, 'a file nobody classified keeps its bytes and its address');
+    assert.ok(!ctx.store.state.readOk.has(file), 'and it must not unlock writes');
+    assert.equal(fresh.length, 0, 'nothing may be reset to defaults behind a caller that did not ask for it');
+    assert.ok(warnsOrErrors(ctx).some(m => m.includes('and its backups are unreadable')), 'the refusal is still logged: ' + JSON.stringify(ctx.log.entries));
+  } finally { cleanup(ctx); }
+});
+
+test('P0-02b off Windows a settings file is left alone: a late keychain answer must not be spent on a reset', async () => {
+  const ctx = makeCtx({ platform: 'darwin' });
+  try {
+    const file = ctx.settingsFile;
+    writeEncrypted(file, 'FAIL:main');
+    const before = fs.readFileSync(file, 'utf8');
+    const fresh = [];
+    ctx.state.appReady = true;
+    ctx.controller.decrypt = () => { throw Error('keychain denied (mock)'); };
+    await ctx.store.recover([{ file, kind: 'settings' }], {
+      owns: () => true, platform: 'darwin', onFresh: () => { fresh.push(1); }, onRecover: () => { throw Error('must not recover'); },
+      notify: () => { throw Error('no dialog expected'); },
+    });
+    assert.equal(fs.readFileSync(file, 'utf8'), before, 'macOS keeps the ciphertext: the prompt may be answered on a later launch');
+    assert.ok(!ctx.store.state.readOk.has(file), 'and the write gate stays shut, so defaults cannot clobber it');
+    assert.equal(fresh.length, 0, 'no silent reset off Windows');
+  } finally { cleanup(ctx); }
+});
+
+test('P0-02c an undecryptable translation cache is renamed on every platform and starts fresh, with no dialog', async () => {
+  for (const platform of ['win32', 'darwin']) {
+    const ctx = makeCtx({ platform });
+    try {
+      const file = ctx.cacheFile;
+      writeEncrypted(file, 'FAIL:cache');
+      const before = fs.readFileSync(file, 'utf8');
+      const fresh = [];
+      const dialogs = [];
+      ctx.state.appReady = true;
+      ctx.controller.decrypt = () => { throw Error('cross-platform ciphertext (mock)'); };
+      await ctx.store.recover([{ file, kind: 'cache' }], {
+        owns: () => true, platform,
+        onRecover: () => { throw Error('must not recover'); },
+        onFresh: (file_, meta) => { fresh.push({ file: file_, meta }); },
+        notify: opts => { dialogs.push(opts); return Promise.resolve({}); },
+      });
+      const preserved = fs.readdirSync(ctx.tmp).filter(name => /^translation-cache\.json\.undecryptable-\d{10,}$/u.test(name));
+      assert.equal(preserved.length, 1, platform + ': the cache must be renamed aside: ' + JSON.stringify(preserved));
+      assert.equal(fs.readFileSync(path.join(ctx.tmp, preserved[0]), 'utf8'), before, platform + ': and kept byte-identical');
+      assert.ok(ctx.store.state.readOk.has(file), platform + ': a fresh cache must be writable');
+      assert.equal(fresh.length, 1, platform + ': the engine seam must be told to start a fresh map');
+      assert.equal(fresh[0].meta.kind, 'cache', platform + ': and told it was the cache');
+      assert.equal(dialogs.length, 0, platform + ': a lost translation cache is not worth interrupting the user for');
+      assert.equal(ctx.store.write(file, { 'zh|en|hello': { text: '你好' } }), true, platform + ': the next cache save must land');
+    } finally { cleanup(ctx); }
+  }
+});
+
+test('P0-02d a child profile may not quarantine the shared settings file it does not own', async () => {
+  const ctx = makeCtx({ platform: 'win32' });
+  try {
+    const file = ctx.settingsFile;
+    writeEncrypted(file, 'FAIL:main');
+    const before = fs.readFileSync(file, 'utf8');
+    const fresh = [];
+    ctx.state.appReady = true;
+    ctx.controller.decrypt = () => { throw Error('wrong DPAPI key (mock)'); };
+    await ctx.store.recover([{ file, kind: 'settings' }], {
+      owns: () => false, platform: 'win32',
+      onRecover: () => { throw Error('a child may not apply settings'); },
+      onFresh: () => { fresh.push(1); },
+      notify: () => { throw Error('a child must not show the dialog'); },
+    });
+    assert.equal(fs.readFileSync(file, 'utf8'), before, 'the single-writer rule covers the last resort as well as the save');
+    assert.ok(!fs.readdirSync(ctx.tmp).some(name => /\.unreadable-\d{10,}$/u.test(name)), 'a child renaming the shared file would strand it under a key nobody can read');
+    assert.equal(fresh.length, 0);
+  } finally { cleanup(ctx); }
+});
+
+test('a quarantine that worked is not undone by the two things that can fail after it', async () => {
+  /* Two independent seams run after the rename, and headless CI breaks the first one while a bad caller breaks the
+   * second: notify can throw synchronously (no screen), and the fresh-start hand-off can throw (settings.apply
+   * rejects a masked key). Neither may reach the outer catch, because the outer catch means "the file is still
+   * poisoned" and the file is not — it is renamed, unlocked, and about to be saved over.
+   */
+  for (const [name, break_] of [['dialog', { notify: () => { throw Error('no dialog in this process (mock)'); } }], ['fresh start', { onFresh: () => { throw Error('defaults not wired (mock)'); } }]]) {
+    const ctx = makeCtx({ platform: 'win32' });
+    try {
+      const file = ctx.settingsFile;
+      writeEncrypted(file, 'FAIL:main');
+      const fresh = [];
+      const dialogs = [];
+      ctx.state.appReady = true;
+      ctx.controller.decrypt = () => { throw Error('wrong DPAPI key (mock)'); };
+      await ctx.store.recover([{ file, kind: 'settings' }], {
+        owns: () => true, platform: 'win32',
+        onRecover: () => { throw Error('must not recover'); },
+        onFresh: (f, meta) => { if (break_.onFresh) return break_.onFresh(f, meta); fresh.push(meta); },
+        notify: opts => { if (break_.notify) return break_.notify(opts); dialogs.push(opts); return Promise.resolve({}); },
+      });
+      assert.ok(ctx.store.state.readOk.has(file), name + ': the quarantine still happened and the file is still unlocked');
+      assert.ok(fs.readdirSync(ctx.tmp).some(n => /^translation-settings\.json\.unreadable-\d{10,}$/u.test(n)), name + ': and the bytes are still preserved under the new name');
+      assert.ok(!warns(ctx).some(m => m.includes('recovery of') && m.includes('failed')), name + ': a broken seam after the rename is not reported as a failed recovery: ' + JSON.stringify(warns(ctx)));
+      if (name === 'dialog') {
+        assert.ok(warns(ctx).some(m => m.includes('settings dialog could not be shown')), 'the dialog failure is written down on its own');
+        assert.equal(fresh.length, 1, 'and the fresh start still ran');
+      } else {
+        assert.equal(dialogs.length, 1, 'the user is still told his settings were preserved');
+        assert.ok(warns(ctx).some(m => m.includes('the fresh start did not apply')), 'the failed hand-off has its own line: ' + JSON.stringify(warns(ctx)));
+      }
+    } finally { cleanup(ctx); }
+  }
+});
+
+test('boot actually calls the recovery it deferred, on both files, without blocking ready', () => {
+  /* The store and the settings layer carried the whole mechanism for four releases and nothing invoked it: the
+   * deferred set filled up at pre-ready read and no caller ever drained it, so a keychain that answered late left
+   * the app running on defaults and refusing every save for the rest of the session. Pins the call site, because a
+   * mechanism nobody calls is not a feature.
+   */
+  assert.match(bootSource, /protectedStore\.recover\(\[/u, 'haituo-boot.js must drain the deferred reads after ready');
+  assert.match(bootSource, /whenReady\(\)\.then\(\(\) => protectedStore\.recover/u, 'and it must be driven off app ready, not off a timer');
+  assert.doesNotMatch(bootSource, /await protectedStore\.recover/u, 'recovery must never be awaited by ready: the retry loop is exactly what froze app ready in P0-02');
+  assert.match(bootSource, /\{ file: settings\.file, kind: "settings" \}/u, 'the settings file must be classified, or the quarantine has no licence');
+  assert.match(bootSource, /\{ file: settings\.cacheFile, kind: "cache" \}/u, 'and so must the translation cache');
+  assert.match(bootSource, /owns: file => file !== settings\.file \|\| ownsSharedSettings/u, 'the single-writer rule has to reach recovery, not only persistNow');
+  assert.match(bootSource, /translateEngine\.adoptTranslationCache\(value\)/u, 'a recovered cache goes back to the engine');
+  assert.match(bootSource, /await settings\.apply\(value\)/u, 'a recovered config goes through settings.apply, so it persists and broadcasts');
+  assert.match(bootSource, /await settings\.apply\(settings\.read\(\)\)/u, 'a fresh start applies the defaults read() seeds');
+  assert.match(bootSource, /deferred settings recovery failed/u, 'a throwing recovery is written down instead of killing boot');
+});
+
+
+test('only the protected store renames a protected file', () => {
+  /* A second renamer is how this chain would break next: the write gate lives in the store, so anything that
+   * renames a protected file behind its back leaves readOk pointing at a path that no longer exists and the user is
+   * refused again — this time with a log that says the file was quarantined. The engine had exactly such a helper;
+   * it now receives the fresh map instead of moving the file.
+   */
+  const engineSource = fs.readFileSync(path.join(__dirname, '..', 'src', 'app', 'js', 'haituo-translate-engine.js'), 'utf8');
+  assert.doesNotMatch(engineSource, /undecryptable-|unreadable-/u, 'the translation engine must not rename protected files');
+  assert.equal(typeof engineModule.discardUnreadableTranslationCache, 'undefined', 'and it must not still export a helper that did');
+  /* The scan is over every module the app loads, because the failure this guards is two owners: one renames the
+   * file, the other still believes the old path is the settings, and the user is refused again with a log that says
+   * it was quarantined.
+   */
+  const renamers = fs.readdirSync(path.join(__dirname, '..', 'src', 'app', 'js'))
+    .filter(name => name.endsWith('.js'))
+    .filter(name => !name.startsWith('haituo-page-') && !name.startsWith('caisheng-'))
+    .filter(name => /unreadable-|undecryptable-/u.test(fs.readFileSync(path.join(__dirname, '..', 'src', 'app', 'js', name), 'utf8')));
+  assert.deepEqual(renamers, ['haituo-protected-store.js'], 'only the store may name a quarantined protected file: ' + JSON.stringify(renamers));
 });
 
 test('P0-02 corrupt JSON: read returns fallback, file joins Blocked, and the write is refused', () => {

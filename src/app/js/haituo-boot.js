@@ -682,6 +682,47 @@ function attach(contents) {
 require("../bundles/main.js");
 note("official bundles/main.js required on electron " + process.versions.electron);
 
+/* ---------------------------------------------------------------- 30611 the deferred settings recovery
+ * P0-02 made every encrypted read before app ready a deferral: the caller got its fallback and the file was parked
+ * for this call. 1.6.9 made that call from inside its own ready handler, and without it the deferral has no end —
+ * the app runs on the fallback object, the write gate refuses every save because the real ciphertext was never read
+ * back, and a user whose keychain answered late is locked out of saving forever. That is what the 1.7.5 Windows log
+ * of run 46529710946 measured: refused reads and refused writes where 1.6.9 had none.
+ * It runs here, after the feature modules installed (so haituo-translate-routes has handed the engine its cache
+ * file) and after bundles/main.js was required (so the core's own ready handler exists first). Nothing may block
+ * ready, which is why this promise is started and logged rather than awaited.
+ */
+const translateEngine = require("./haituo-translate-engine.js");
+const ownsSharedSettings = profile === "signal-main";
+electron.app.whenReady().then(() => protectedStore.recover([
+  // Children share this file but hold a different safeStorage key, so they may neither recover nor rename it.
+  ownsSharedSettings && { file: settings.file, kind: "settings" },
+  { file: settings.cacheFile, kind: "cache" },
+].filter(Boolean), {
+  owns: file => file !== settings.file || ownsSharedSettings,
+  onRecover: async (file, value) => {
+    if (file === settings.cacheFile) translateEngine.adoptTranslationCache(value);
+    else await settings.apply(value);
+  },
+  onFresh: async (file) => {
+    /* The bytes are parked under a new name and the write gate is open, but the process is still holding the
+     * fallback it read before ready. read() is what turns that into defaults — it seeds them and persists — and
+     * apply() is what makes the running config, the disk and every renderer agree, which is the pair 1.6.9 called
+     * haituoApplyTranslationConfig($p()) for.
+     */
+    if (file === settings.cacheFile) translateEngine.adoptTranslationCache({});
+    else await settings.apply(settings.read());
+  },
+  notify: options => {
+    try {
+      return electron.dialog.showMessageBox(options);
+    } catch (error) {
+      note("settings dialog unavailable: " + String(error && error.message || error));
+      return { response: 0 };
+    }
+  },
+})).catch(error => note("deferred settings recovery failed: " + protectedStore.describeError(error)));
+
 // The subclass above covers windows Signal constructs through the export we replaced; this hook and the sweep
 // cover anything that reached a BrowserWindow by another route (a cached reference, a child profile).
 try {

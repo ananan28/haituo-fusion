@@ -18,12 +18,20 @@ Run 46502219856 then measured that the toggle alone is not enough on Windows: ev
   into the log and onto view.__haituoRepairTrail. That makes the next run an experiment with a readout instead of a
   retry loop: the sentence says which action the pane last needed, or that none of the three was enough.
 
+Run 46529710946 said the ladder was not the answer either. Panes two to five were created hidden, and each one that
+the rail later selected came back `widget:"shown"` on the right rectangle with `{"painted":0,"stopped":true,
+"visibility":"hidden"}` — not one requestAnimationFrame callback in six seconds. A child window born invisible never
+gets a surface, so no flag toggle, no resize and no re-attach can produce the notification they are all waiting for.
+The first hide of a pane is therefore a park: off screen, still shown, so it paints; hidden for real PANE_WARM_MS
+later. That is what the last four tests below pin, including the two ways it could have been worse than the bug (a
+background account left on screen, and a pane left rendering forever).
+
 Everything here drives the real install(): no re-implementation of syncVisibility, no slicing its body out. The
 views and the window are stubs because Electron's WebContentsView cannot exist outside Electron, and each stub only
 answers what the module actually asks (setVisible/setBounds/getBounds and isDestroyed/send/getURL/focus/isFocused).
 */
 const {test}=require('node:test'),assert=require('node:assert/strict'),{EventEmitter}=require('node:events'),fs=require('node:fs'),path=require('node:path');
-const {install,parkHiddenPane,repairPaneVisibility,applyPaneRepair,readPageVisibility,readPageFrameTruth,PANE_REPAIR_DELAYS,PANE_REPAIR_RUNGS}=require('../src/app/js/haituo-child-routes.js');
+const {install,parkHiddenPane,parkWarmPane,PANE_WARM_MS,repairPaneVisibility,applyPaneRepair,readPageVisibility,readPageFrameTruth,PANE_REPAIR_DELAYS,PANE_REPAIR_RUNGS}=require('../src/app/js/haituo-child-routes.js');
 const IMMEDIATE=()=>new Promise(resolve=>setImmediate(resolve));
 
 function fakeView(id){
@@ -104,16 +112,21 @@ test('coming back to the window re-asserts, because that is when the lost notifi
     assert.deepEqual(a.setVisibleCalls,[false,true],`${reason} must re-assert the shown pane`)}
 });
 
-test('attaching another account re-asserts the shown pane and leaves the new one hidden',async()=>{
+test('attaching another account re-asserts the shown pane and parks the new one visible',async()=>{
   const x=harness();const a=x.add('signal-a');x.select('signal-a');
   // This is the sequence run 46477572027 died on: b is created and attached to the same content view while a is on
-  // screen, then the post-attach re-sync (haituo-child-routes.js:1337) runs so a's page notification re-runs.
+  // screen, then the post-attach re-sync runs so a's page notification re-runs.
   const b=x.add('signal-b');a.setVisibleCalls.length=0;b.setVisibleCalls.length=0;
   x.bridge.syncVisibility('signal-a','create');
   await IMMEDIATE();
   assert.deepEqual(a.setVisibleCalls,[false,true],'the reading account must survive the new attach');
-  assert.deepEqual(b.setVisibleCalls,[false],'a pane that is not selected must be hidden, not toggled');
-  assert.equal(b.__haituoVisible,false);
+  assert.deepEqual(b.setVisibleCalls,[true],'a pane that has never been shown is parked visible, not hidden at birth: '+JSON.stringify(b.setVisibleCalls));
+  assert.ok(b.rect.x<0&&b.rect.width>0,'shown, but out of the slot he is reading, which is the only thing the hide was for: '+JSON.stringify(b.rect));
+  assert.equal(b.__haituoVisible,false,'and this process still calls it hidden, so nothing focuses, activates or repairs it');
+  assert.equal(b.__haituoBornVisible,true,'the shipped line says which panes took the warm path');
+  b.__haituoWarmHide();
+  assert.deepEqual(b.setVisibleCalls,[true,false],'the hide lands once it has had its surface: '+JSON.stringify(b.setVisibleCalls));
+  assert.ok(Number.isFinite(b.__haituoHiddenAt),'and the pane records that it reached the steady state');
 });
 
 test('the caret returns only to the pane that already had it',async()=>{
@@ -126,8 +139,53 @@ test('the caret returns only to the pane that already had it',async()=>{
   await IMMEDIATE();
   assert.deepEqual(a.setVisibleCalls,[false,true]);
   assert.equal(a.webContents.focusCalls,1,'hiding a focused view can drop the text cursor, so the re-assert must take it back');
-  assert.deepEqual(shell.setVisibleCalls,[false]);
+  assert.deepEqual(shell.setVisibleCalls,[true],'a second pane is parked visible, and being parked is not being toggled');
+  assert.ok(shell.rect.x<0,'off the visible slot, which is what keeps the account on screen readable: '+JSON.stringify(shell.rect));
   assert.equal(shell.webContents.focusCalls,0,'re-asserting must not steal focus into a pane that never had it');
+});
+
+test('a pane that has already been on screen gives up the slot at once',()=>{
+  /* Warming is for the birth, not for every switch: an account that has painted is a pane whose visibility state
+   * really does change when it is hidden, so the notification runs and the hide must stay immediate and cheap. */
+  const x=harness();const a=x.add('signal-a');x.select('signal-a');
+  assert.equal(a.__haituoShownOnce,true,'being selected once is the whole condition');
+  assert.equal(a.__haituoWarmTimer,undefined,'a pane that came up on screen is never queued for a deferred hide');
+  const b=x.add('signal-b');a.setVisibleCalls.length=0;
+  x.select('signal-b');
+  assert.deepEqual(a.setVisibleCalls,[false],'the pane that lost the selection is hidden in this sync: '+JSON.stringify(a.setVisibleCalls));
+  assert.ok(a.rect.x<0,'and parked out of the slot the new account now holds');
+  assert.deepEqual(b.setVisibleCalls,[true],'while the new selection shows normally');
+  assert.equal(b.__haituoShownOnce,true);
+});
+
+test('parkWarmPane parks visible, queues exactly one hide, and honours a pane that came back',()=>{
+  const view=fakeView('signal-w');const warnings=[];const queued=[];
+  const timers={setTimeout:fn=>{queued.push(fn);return {unref(){}}}};
+  const log={warn:m=>warnings.push(String(m))};
+  assert.equal(parkWarmPane(view,'signal-w',log,{timers}),true);
+  assert.deepEqual(view.setVisibleCalls,[true],'parked, not hidden');
+  assert.ok(view.rect.x<0&&view.__haituoParkCount===1,'one park, and it is off screen: '+JSON.stringify(view.rect));
+  assert.equal(view.__haituoBornVisible,true);assert.equal(queued.length,1,'exactly one deferred hide: '+queued.length);
+  assert.ok(PANE_WARM_MS>0&&PANE_WARM_MS<15000,'and the wait is bounded, not forever: '+PANE_WARM_MS);
+  assert.equal(parkWarmPane(view,'signal-w',log,{timers}),true);
+  assert.deepEqual(view.setVisibleCalls,[true,true],'a repeat park asks for the same state and nothing else');
+  assert.equal(view.__haituoParkCount,1,'and the rectangle is not moved twice: '+view.__haituoParkCount);
+  assert.equal(queued.length,1,'a second sync must not queue a second hide: '+queued.length);
+  assert.equal(warnings.length,0,'parking a healthy pane says nothing: '+warnings.join(' | '));
+  view.__haituoVisible=true;queued[0]();
+  assert.deepEqual(view.setVisibleCalls,[true,true],'a pane selected again while it warms is left shown');
+  view.__haituoVisible=false;queued[0]();
+  assert.deepEqual(view.setVisibleCalls,[true,true,false],'and once it is genuinely hidden again the deferred hide lands');
+  assert.ok(Number.isFinite(view.__haituoHiddenAt));
+});
+
+test('parkWarmPane says no to a pane that cannot be shown, instead of throwing on a dead view',()=>{
+  const dead=fakeView('signal-d');dead.webContents.destroyed=true;
+  assert.equal(parkWarmPane(dead,'signal-d',{warn(){}},{}),false,'a torn-down webContents is not parked');
+  const refusing=fakeView('signal-r');refusing.setVisible=()=>{throw Error('SetVisible failed')};const warnings=[];
+  assert.equal(parkWarmPane(refusing,'signal-r',{warn:m=>warnings.push(String(m))},{timers:{setTimeout:()=>({unref(){}})}}),false);
+  assert.equal(warnings.length,1,'and the refusal is written down, not swallowed: '+warnings.join(' | '));
+  assert.equal(refusing.__haituoBornVisible,undefined,'a pane that was never shown must not be reported as born visible');
 });
 
 test('a pane that is shown but does not hold the caret is re-asserted without taking the caret',async()=>{
@@ -231,7 +289,15 @@ test('a page stuck hidden is escalated rung by rung and then written down',async
   const view=fakeView('signal-a');view.__haituoVisible=true;view.webContents.visibility='hidden';
   const queue=[];const timers={setTimeout:(fn,ms)=>{queue.push({fn,ms});return{}},clearTimeout(){}};
   const described=[];
-  const promise=repairPaneVisibility(view,'signal-a',log,{timers,read:()=>Promise.resolve('hidden'),delays:[10,20,30],describe:()=>{described.push(1);return {paneCount:2,selected:'signal-a'}}});
+  /* A witness shaped exactly like paneWitness() produces, including the occluder count: the point of the giving-up
+   * line is not that a pane is hidden, it is who was sitting on it. Anything less and the fixture proves the logger
+   * can print rather than that the reader learns something.
+   */
+  const promise=repairPaneVisibility(view,'signal-a',log,{timers,read:()=>Promise.resolve('hidden'),delays:[10,20,30],describe:()=>{described.push(1);return{
+    selected:'signal-a',paneCount:2,geometry:{x:0,y:0,width:100,height:100},root:{visible:true,minimized:false,focused:true,bounds:{x:0,y:0,width:100,height:100}},
+    panes:[
+      {id:'signal-a',declared:true,widget:'shown',born:'hidden',page:'background',bounds:{x:0,y:0,width:100,height:100},repair:'flag > resize > re-attach(no seam)',overlap:1},
+      {id:'signal-b',declared:true,widget:'shown',born:'warm',page:'https://web.whatsapp.com/',bounds:{x:0,y:0,width:100,height:100},repair:null,overlap:0}]};}});
   assert.equal(promise,view.__haituoRepair,'the loop is reachable while it runs');
   for(let guard=0;queue.length&&guard<50;guard+=1){const timer=queue.shift();timer.fn();await IMMEDIATE()}
   const result=await promise;
@@ -242,10 +308,27 @@ test('a page stuck hidden is escalated rung by rung and then written down',async
   assert.deepEqual(view.setBoundsCalls,[{x:0,y:0,width:100,height:99},{x:0,y:0,width:100,height:100},{x:0,y:0,width:100,height:99},{x:0,y:0,width:100,height:100}],'the nudge is always undone before the flag goes back up: '+JSON.stringify(view.setBoundsCalls));
   assert.equal(queue.length,0,'and no timer is left to fire after the account has moved on');
   assert.equal(described.length,1,'the giving-up line carries the main process witness');
-  const warn=lines.find(([level])=>level==='warn');
-  assert.ok(warn,/signal-a/u.test(warn[1])&&/document\.visibilityState="hidden"/u.test(warn[1]),'it names the pane and the fact: '+JSON.stringify(lines));
-  assert.match(warn[1],/paneCount/u,'and it quotes the witness so the next reader does not have to guess who was on top: '+warn[1]);
-  assert.match(warn[1],/\[flag > resize > re-attach\(no seam\)\]/u,'and it names which actions were really tried, in order: '+warn[1]);
+  const warns=lines.filter(([level])=>level==='warn').map(([,message])=>message);
+  const verdict=warns.find(m=>/is declared visible but/u.test(m));
+  assert.ok(verdict&&/signal-a/u.test(verdict)&&/document\.visibilityState="hidden"/u.test(verdict),'it names the pane and the fact: '+JSON.stringify(lines));
+  assert.match(verdict,/\[flag > resize > re-attach\(no seam\)\]/u,'and it names which actions were really tried, in order: '+verdict);
+  assert.match(verdict,/frame=\{"painted":/u,'and it carries the frame reading, which is the only field separating a pane Chromium never drew from a page that lied: '+verdict);
+  /* The witness lands on its own lines. Run 46529710946 pasted it into the sentence above and the boot logger cut the
+   * message at 912 characters, so a five-account step reported the first two panes and nothing else: the ladder said
+   * "someone was on top" and withheld the name. Each state and each pane gets a line of its own, which is why the gate
+   * below measures every line instead of trusting one long one.
+   */
+  const state=warns.find(m=>/ witness: /u.test(m));
+  assert.ok(state&&/selected=signal-a/u.test(state)&&/count=2/u.test(state),'the state line names the selection and how many panes exist: '+JSON.stringify(warns));
+  assert.match(state,/rootVisible=true, minimized=false, focused=true/u,'and the window conditions a reader would otherwise re-run for: '+state);
+  const rows=warns.filter(m=>/ witness row: /u.test(m));
+  assert.equal(rows.length,2,'one line per pane, so a truncation cannot hide the fifth account: '+JSON.stringify(rows));
+  const stuck=rows.find(m=>m.includes('row: signal-a'));
+  assert.match(stuck,/declared=true widget=shown born=hidden page=background rect=0,0,100,100 overlap=1 repair=flag > resize > re-attach\(no seam\)/u,'the stuck pane says what every flag claims and who it thinks is covering it: '+stuck);
+  assert.match(rows.find(m=>m.includes('row: signal-b')),/born=warm.*overlap=0/u,'and the other pane is written down too, because an occluder is only identifiable from its row: '+rows.join(' | '));
+  for(const [name,message] of warns.entries()){
+    assert.ok(message.length<=700,`line ${name} has to survive the harness's own 700-byte cap, which is what makes the artifact readable without re-running it: ${message.length} ${message}`);
+  }
   assert.equal(view.__haituoRepair,undefined,'a finished loop does not block the next switch');
 });
 

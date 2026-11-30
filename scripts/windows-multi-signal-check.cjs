@@ -171,7 +171,21 @@ async function nativePointerTest(id){
   bytes:logBytes,bootLines,
   attachLines:grab(/will-attach-webview handler attached to window[^\n]*/gu,8),
   visibleRepairs:grab(/inprocess pane \([^)\n]*\) became visible after[^\n]*/gu),
-  stuckPanes:grab(/inprocess pane \([^)\n]*\) is declared visible but[^\n]*/gu)});
+  stuckPanes:grab(/inprocess pane \([^)\n]*\) is declared visible but[^\n]*/gu),
+  /* The stuck line alone says a pane was declared visible and stayed hidden; the witness lines that follow it are what
+   * say who was covering it. They are grabbed separately because the layer prints one per pane on purpose (the boot
+   * logger cuts a message at 912 characters) and a single 5-line cap would drop exactly the panes a five-account run
+   * is being run to find.
+   */
+  stuckWitness:grab(/inprocess pane \([^)\n]*\) witness[^\n]*/gu,32),
+  /* The protected settings store is the other story this log holds: 1.6.9's five-account run refused no writes, while
+   * run 46529710946 spent the whole session unable to save a setting (72 failed decrypts, 288 refused writes) because
+   * the recovery that was supposed to run after app ready had no caller in 1.7.5. Counts, not contents: these lines
+   * name a file, and a settings line can carry a key.
+   */
+  settingsDecryptFailures:(read.match(/decryption failed for/gu)||[]).length,
+  refusedSettingsWrites:(read.match(/refusing to overwrite/gu)||[]).length,
+  settingsRecovery:grab(/haituo: [^\n]*(stayed undecryptable on Windows|quarantined as|restoring settings from backup)[^\n]*/gu,6)});
 }catch(error){report.fatal=String(error.stack||error)}finally{
  if(root){for(const id of ids)try{await api('stop-signal-profile',{id})}catch{}try{await root.call('Browser.close')}catch{}try{root.ws.close()}catch{}}
  for(const c of clients.values())try{c.ws.close()}catch{}if(log!==undefined)fs.closeSync(log);

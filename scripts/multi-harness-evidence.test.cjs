@@ -24,9 +24,15 @@ test('macOS launches the bundle directly so the app inherits the boot log and th
 test('both platforms hand the report the same evidence fields, and count the same checks',()=>{
   for(const [name,source] of [['macOS',mac],['Windows',win]]){
     assert.match(source,/id:'STARTUP-EVIDENCE-WRITTEN'/u,name+' has to prove it wrote its own log');
-    for(const field of ['bytes:logBytes','bootLines,','attachLines:','visibleRepairs:','stuckPanes:']){
+    for(const field of ['bytes:logBytes','bootLines,','attachLines:','visibleRepairs:','stuckPanes:','stuckWitness:','settingsDecryptFailures:','refusedSettingsWrites:','settingsRecovery:']){
       assert.ok(source.includes(field),name+' must report '+field+' so a later run can be read without re-running it');
     }
+    /* A grab that keeps five lines is fine for "did the ladder ever succeed" and useless for "which of my five panes
+     * is the corpse": the witness is printed one line per pane, so the count has to be at least the accounts a step
+     * runs. This is the only place that keeps the harness from quietly truncating its own evidence back to nothing.
+     */
+    const witnessCap=Number(source.match(/stuckWitness:grab\([^,]+,(\d+)\)/u)[1]);
+    assert.ok(witnessCap>=24,name+' must keep enough witness lines to name every pane of a five-account step: '+witnessCap);
     assert.match(source,/ok:logBytes>1000&&bootLines>20&&\/renderer layer injected\/u\.test\(read\)/u,
       name+' gates on lines actually written, not on the launcher exiting cleanly');
     assert.match(source,/report\.checks\.length===4/u,name+' counts the evidence check as one of its own results');
@@ -35,12 +41,23 @@ test('both platforms hand the report the same evidence fields, and count the sam
   assert.deepEqual(fields(win),fields(mac),'the two artifacts have to be readable by the same recipe');
 });
 
+test('the settings counters the harness reports are lines the store actually writes',()=>{
+  // Same rule as grab() above: a counter that matches nothing reads as a clean run forever, which is how a session
+  // that could not save a single setting looked like a passing five-account step until the numbers were written down.
+  const store=fs.readFileSync(path.join(__dirname,'..','src','app','js','haituo-protected-store.js'),'utf8');
+  for(const phrase of ['decryption failed for','refusing to overwrite','stayed undecryptable on Windows','quarantined as','restoring settings from backup']){
+    assert.ok(store.includes(phrase),'the harness counts "'+phrase+'", so haituo-protected-store.js has to write it');
+  }
+});
+
 test('the recorded lines are the ones the repair ladder actually writes',()=>{
   // A grab() pattern that no product line matches would report an empty array forever and look like a passing check.
   const routes=fs.readFileSync(path.join(__dirname,'..','src','app','js','haituo-child-routes.js'),'utf8');
   assert.match(routes,/will-attach-webview handler attached to window/u,'attachLines: grabs a sentence the layer writes');
   assert.match(routes,/inprocess pane \(\$\{id\}\) became visible after/u,'visibleRepairs: grabs the ladder success line');
   assert.match(routes,/inprocess pane \(\$\{id\}\) is declared visible but/u,'stuckPanes: grabs the ladder failure line');
+  assert.match(routes,/inprocess pane \(\$\{id\}\) witness: /u,'stuckWitness: grabs the state line the ladder prints');
+  assert.match(routes,/inprocess pane \(\$\{id\}\) witness row: /u,'and the per-pane line, because one line per pane is the whole reason the witness survives the logger cap');
   for(const [name,source] of [['macOS',mac],['Windows',win]]){
     assert.match(source,/slice\(0,700\)/u,name+' caps a matched line, because the failure line carries a witness JSON');
   }

@@ -189,9 +189,59 @@ function create(deps) {
   // Recovery after app.ready: decrypt what the pre-ready read had to defer, and if a file stays unreadable,
   // restore the newest backup that still decrypts instead of silently running on defaults. `owns(file)`
   // carries the single-writer rule — a child profile may recover its own cache but never the shared settings.
-  async function recover(files, { owns = () => !0, onRecover, notify = () => {} } = {}) {
+  //
+  // A caller may classify a file by handing recover() `{ file, kind }` instead of a bare path. The kind is what
+  // licenses the last resort, and each kind's rule is a paid-for failure of its own, so the two strings are kept
+  // exactly as 1.6.9 logged them (his main.log is read by the same habit across versions):
+  // - `settings` quarantines only on Windows. DPAPI keys are stable per user profile, so a settings file written
+  //   under a different key — the old cross-profile writes to this shared path — can never decrypt here, and
+  //   without a fresh start every save stays refused forever. Off Windows the same file may yet decrypt after a
+  //   keychain answer, so it is left alone and the user keeps the on-disk ciphertext.
+  // - `cache` quarantines anywhere: cross-platform ciphertext (a macOS keychain blob opened on Windows) is
+  //   unrecoverable by definition, and a translation cache is worth a rename, not a dialog.
+  // Both rename and keep. Nothing in this module deletes a file, ever.
+  const QUARANTINE = {
+    settings: {
+      winOnly: !0, suffix: `unreadable-`,
+      preserved: name => `haituo: settings stayed undecryptable on Windows; preserved the old file as ${name} and started fresh so saves are accepted again`,
+      failed: `haituo: could not recover the undecryptable settings file: `,
+      dialog: name => ({
+        type: `warning`,
+        buttons: [ `知道了` ],
+        title: `设置文件无法解密`,
+        message: `检测到加密设置文件无法解密，海拓已用默认设置继续运行。`,
+        detail: `原文件已完整保留为 ${name}（未删除）。请重新填写 API 配置；如需找回旧设置，请保留该备份并携带 main.log 联系支持。`
+      }),
+    },
+    cache: {
+      winOnly: !1, suffix: `undecryptable-`,
+      preserved: name => `haituo: translation cache undecryptable on this platform; quarantined as ${name} (original preserved) and starting a fresh cache`,
+      failed: `haituo: could not quarantine undecryptable translation cache: `,
+    },
+  };
+
+  async function recover(files, { owns = () => !0, onRecover, onFresh, notify = () => {}, platform = process.platform } = {}) {
+    // A dialog is never the reason a file was unreadable, so it must never be the reason recovery is reported as
+    // having failed: a caller whose notify throws (no screen, a sync stub, a destroyed app) still gets the rename,
+    // the gate opened and the log line.
+    const tell = (options) => {
+      try {
+        Promise.resolve(notify(options)).catch(() => {});
+      } catch (err) {
+        warn(`haituo: settings dialog could not be shown: ${describeError(err)}`);
+      }
+    };
+    const kinds = new Map();
+    const listed = [];
+    for (const entry of files) {
+      const file = typeof entry === `string` ? entry : entry?.file;
+      if (!file) continue;
+      listed.push(file);
+      const kind = typeof entry === `string` ? null : entry?.kind;
+      if (kind) kinds.set(file, kind);
+    }
     const candidates = new Set(deferred.keys());
-    for (const file of files.filter(Boolean)) {
+    for (const file of listed) {
       if (readOk.has(file) || candidates.has(file) || !owns(file)) continue;
       try {
         m.statSync(file);
@@ -247,16 +297,42 @@ function create(deps) {
           warn(`haituo: ${s.basename(file)} could not be read; restoring settings from backup ${s.basename(backup)}`);
           deferred.delete(file); blockedFiles.delete(file); readOk.add(file);
           onRecover && await onRecover(file, backupValue, { source: `backup`, backup });
-          notify({
+          tell({
             type: `info`,
             buttons: [ `知道了` ],
             title: `设置已从备份恢复`,
             message: `上次启动未能读取加密设置，已从自动备份恢复。`,
             detail: `备份文件：${s.basename(backup)}。如设置仍异常，请携带 main.log 联系支持。`
-          }).catch?.(() => {});
+          });
           break;
         }
-        if (!readOk.has(file)) error(`haituo: ${s.basename(file)} and its backups are unreadable; the real settings stay preserved on disk and recovery will retry on next launch`);
+        if (!readOk.has(file)) {
+          error(`haituo: ${s.basename(file)} and its backups are unreadable; the real settings stay preserved on disk and recovery will retry on next launch`);
+          const kind = kinds.get(file);
+          const policy = kind ? QUARANTINE[kind] : null;
+          /* No classification means no licence: a caller that hands recover() a bare path gets the old behaviour
+           * (leave the bytes, keep the write gate shut) and cannot be surprised by a renamed settings file.
+           */
+          if (policy && (!policy.winOnly || platform === `win32`)) try {
+            const quarantined = `${file}.${policy.suffix}${Date.now()}`;
+            m.renameSync(file, quarantined);
+            readOk.add(file);
+            deferred.delete(file);
+            blockedFiles.delete(file);
+            warn(policy.preserved(s.basename(quarantined)));
+            // The dialog is shown first and the fresh start runs after it, each with its own failure line: the
+            // rename is the fact the user needs (his settings are on disk, not gone), and a caller whose defaults
+            // hand-off throws must not take that sentence down with it.
+            policy.dialog && tell(policy.dialog(s.basename(quarantined)));
+            if (onFresh) try {
+              await onFresh(file, { quarantined, kind });
+            } catch (err) {
+              warn(`haituo: ${s.basename(file)} was quarantined but the fresh start did not apply: ${describeError(err)}`);
+            }
+          } catch (err) {
+            warn(`${policy.failed}${describeError(err)}`);
+          }
+        }
       } catch (err) {
         warn(`haituoRecoverDeferredProtectedReads: recovery of ${s.basename(file)} failed: ${describeError(err)}`);
       }

@@ -116,7 +116,10 @@ test('the witness only reads, is registered as a route, and carries no page cont
  const out=run({views,selectedAccount:{id:'a',...GEOMETRY},root:ROOT});
  const keys=new Set();(function walk(value){if(value&&typeof value==='object'){for(const key of Object.keys(value)){keys.add(key);walk(value[key])}}})(out);
  for(const leak of ['innerText','text','html','token','password','key','message','cookie'])assert.equal(keys.has(leak),false,`the witness must not carry ${leak}: it is collected into CI evidence`);
- assert.deepEqual(Object.keys(out.panes[0]),['id','declared','widget','bounds','page','repair','overlap'],'the row is a fixed shape so a harness can read it by index');
+ assert.deepEqual(Object.keys(out.panes[0]),['id','declared','widget','bounds','page','repair','born','overlap'],'the row is a fixed shape so a harness can read it by index');
+  /* `born` is the Windows question of run 46529710946: a pane hidden at birth cannot be shown into, so every row has
+   * to say whether it was parked visible (warm) or hidden from the start. */
+  assert.equal(out.panes[0].born,'hidden','a pane that parkWarmPane never touched is reported as born hidden');
  assert.equal(out.panes[0].repair,null,'a pane no repair loop has touched says so instead of inventing a history');
  assert.deepEqual(out.panes[0].page,'background','a pane on background.html is the product case; anything else is said in full');
 });

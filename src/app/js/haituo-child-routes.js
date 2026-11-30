@@ -176,6 +176,62 @@ function parkHiddenPane(view, id, log) {
     return false;
   }
 }
+/* ------------------------------------------------ the first hide of a pane is a park, not a hide
+ * `views::View::SetVisible` is a no-op when the flag already matches the request, and on Windows a child window that
+ * is created *while invisible* is never handed a surface: runs 46502219856, 46512013351 and 46529710946 each ended
+ * with the selected pane reported as `widget:"shown"` on the rail's own rectangle while its page answered
+ * `{"painted":0,"stopped":true,"visibility":"hidden"}` for as long as the harness waited — not one requestAnimationFrame
+ * callback ever arrived, so there was never a visibility notification for it to have missed. The flag, the resize and
+ * the re-attach rungs all ran and none of them could undo it: a widget born hidden stays hidden, and attaching it to
+ * the content view again does not buy it a first frame.
+ *
+ * So the first time a pane leaves the visible slot it is parked rather than hidden: the rectangle moves off screen in
+ * the same synchronous task as the attach — which is the reason parking exists, so nothing can ever cover the account
+ * he is reading — and the widget stays shown, which is the condition Chromium needs to give it a surface at all.
+ * `PANE_WARM_MS` later, if the pane is still not the selected one, the hide lands for real and the account joins every
+ * other background pane: hidden, parked, cheap. A pane that has already been on screen (`__haituoShownOnce`) never
+ * comes through here, because for it a hide is a change of state and the notification does run.
+ *
+ * The stamps are this experiment's own readout, and the did-finish-load line prints them: `__haituoBornVisible` says
+ * the pane was parked visible instead of hidden at birth, `__haituoWarmHide` is the callback
+ * scripts/pane-visibility.test.cjs fires instead of waiting four seconds, and `__haituoHiddenAt` says the steady state
+ * really was reached.
+ */
+const PANE_WARM_MS = 4000;
+function parkWarmPane(view, id, log, { warmMs = PANE_WARM_MS, timers = { setTimeout } } = {}) {
+  let alive = false;
+  try {
+    alive = !!view.webContents && !view.webContents.isDestroyed();
+  } catch {
+    alive = false;
+  }
+  if (!alive) return false;
+  parkHiddenPane(view, id, log);
+  try {
+    view.setVisible(true);
+  } catch (error) {
+    log.warn(`inprocess pane (${id}) could not be parked visible: ${error?.message ?? error}`);
+    return false;
+  }
+  view.__haituoBornVisible = true;
+  view.__haituoParkedVisibleAt = Date.now();
+  if (view.__haituoWarmTimer !== undefined) return true; // one pending hide per pane, however many syncs ask for it
+  view.__haituoWarmHide = () => {
+    view.__haituoWarmTimer = undefined;
+    try {
+      // Selected again while it warmed, or torn down with its profile: either way nothing is hidden here.
+      if (view.__haituoVisible || !view.webContents || view.webContents.isDestroyed()) return;
+      view.setVisible(false);
+      view.__haituoHiddenAt = Date.now();
+    } catch (error) {
+      log.warn(`inprocess pane (${id}) could not be hidden after warming: ${error?.message ?? error}`);
+    }
+  };
+  const handle = timers.setTimeout(view.__haituoWarmHide, warmMs);
+  handle?.unref?.();
+  view.__haituoWarmTimer = handle;
+  return true;
+}
 
 /* -------------------------------------------------- the shown pane's own word about being seen
  * `view.__haituoVisible` is what this process asked for and `view.getVisible()` is what Electron holds; neither is
@@ -335,7 +391,14 @@ function repairPaneVisibility(view, id, log, options = {}) {
      */
     const truth = await frame(view);
     view.__haituoFrameTruth = truth;
-    log.warn(`inprocess pane (${id}) is declared visible but its own page still reads document.visibilityState="hidden" after ${attempts} read(s) and ${trail.length} repair(s) [${trail.join(" > ")}]: frame=${JSON.stringify(truth)} ${JSON.stringify(witness || {}).slice(0, 600)}`);
+    log.warn(`inprocess pane (${id}) is declared visible but its own page still reads document.visibilityState="hidden" after ${attempts} read(s) and ${trail.length} repair(s) [${trail.join(" > ")}]: frame=${JSON.stringify(truth)}`);
+    /* And the witness itself, one line per pane: the boot logger cuts a message at 912 characters, which is how run
+     * 46529710946 lost panes three to five of a five-account step — the whole point of the row is to say which pane
+     * was covering which. Short form, nothing omitted, no JSON pasted across a boundary that eats it. */
+    log.warn(`inprocess pane (${id}) witness: selected=${witness?.selected ?? "(none)"}, geometry=${JSON.stringify(witness?.geometry ?? null)}, root=${JSON.stringify(witness?.root?.bounds ?? null)}, rootVisible=${witness?.root?.visible ?? "?"}, minimized=${witness?.root?.minimized ?? "?"}, focused=${witness?.root?.focused ?? "?"}, count=${witness?.paneCount ?? 0}`);
+    for (const row of (Array.isArray(witness?.panes) ? witness.panes : []).slice(0, 8)) {
+      log.warn(`inprocess pane (${id}) witness row: ${row.id} declared=${row.declared} widget=${row.widget} born=${row.born ?? "?"} page=${row.page ?? "?"} rect=${row.bounds ? `${row.bounds.x},${row.bounds.y},${row.bounds.width},${row.bounds.height}` : "(none)"} overlap=${row.overlap} repair=${row.repair ?? "none"}`);
+    }
     return { attempts, last, outcome: "hidden", trail };
   })().catch(error => {
     log.warn(`inprocess pane (${id}) visibility repair stopped: ${error?.message ?? error}`);
@@ -586,20 +649,143 @@ function createAttachHandler(deps) {
 }
 
 /* =========================================================================== crash isolation */
-/* 639 `le`. Exported for scripts/wa-crash-isolation.test.cjs: a managed guest exit must be isolated (warned,
- * then recovered by haituo-wa-bootstrap's own reload ladder), while Signal's own renderers keep fatal reporting. */
+/* 639 `le`. Exported for scripts/wa-crash-isolation.test.cjs: a managed guest exit must be isolated (warned, then
+ * recovered by haituo-wa-bootstrap's own reload ladder) while Signal's own renderers keep fatal reporting.
+ *
+ * Why owning the emitter slot is the whole point of this function. Run 46529710946, macOS step 13: the step log ends
+ * with our own isolation line, then
+ *   Render process is gone: Error: Reason: killed, Exit Code: 2
+ *       at EventEmitter.<anonymous> (bundles:///main.js:12:2286)
+ *       at EventEmitter.emit (node:events:521:24)
+ *       at WebContents.<anonymous> (node:electron/js2c/browser_init:2:107248)
+ * and nothing after it: the fixture's 2 s heartbeat, its 250 ms loop probe and its app-level witness all went silent,
+ * the report froze at 15,009 ms and the launcher waited to 90,000 ms. A process that is merely awaiting keeps
+ * servicing its timers, so that listener did not fail to answer — it never came back. At that address the frozen
+ * core holds `oe(...)`, which is `dialog.showMessageBoxSync(...)` followed by `app.exit(1)`: a modal nobody clicks in
+ * CI blocks the main loop forever. One WhatsApp guest dying took the product down with it.
+ *
+ * 1.6.9 could not do that, because 1.6.9 *edited* the function. Its splice lived inside bundles/main.js at
+ * `const le = () => {`, so the app had exactly one render-process-gone listener and its `owns()` branch replaced the
+ * fatal path. The injection layer may not touch bundle bytes, so now two listeners exist, and Node settles what
+ * that means: `EventEmitter.prototype.emit` copies the handler array before calling anything in it, so neither a
+ * return value, nor a throw, nor `stopImmediatePropagation()` inside our listener can stop the sibling that was
+ * already queued — the first draft of this rewrite assumed they could, and that assumption is what the suite pins
+ * now. A veto is only available before the emit, at registration time, so this takes the registration over:
+ *   - listeners already on `app` for the event are absorbed into a private chain and removed from the emitter;
+ *   - `on/addListener/prependListener/once/prependOnceListener` are wrapped so a listener registered afterwards —
+ *     which is where the core's own `le()` lands — joins that chain in registration order instead of the emitter;
+ *   - this dispatcher is then the only listener the emitter holds, and it walks the chain for every death it does not
+ *     own with the original arguments, so the core's dialog and exit keep working unchanged for Signal's renderers;
+ *   - `removeListener/off` are wrapped too, so anything that unregisters what it registered still finds its entry.
+ * A death in a guest this layer owns stops here, exactly as it did in 1.6.9. `seam`, `absorbed` and `delegated` ride
+ * in the warn line so a shipped run proves the takeover instead of asserting it: `seam=absorbed absorbed=0` at a
+ * crash means nothing was ever handed to the core, and `seam=direct` means the emitter refused the wrapping and this
+ * isolation is as weak as the one that hung step 13.
+ *
+ * The fingerprint (kind, id, page path — never a query, a cookie or a credential) is written by the one handler that
+ * demonstrably runs, and it goes inside the message rather than in a second argument: this process' logger is
+ * `warn: message => note("layer: " + message)` (haituo-boot.js) and drops everything after the first, which is also
+ * why run 46529710946's `{reason, exitCode}` never reached anyone.
+ */
 function installCrashIsolation(deps) {
   const waBootstrap = deps.waBootstrap ?? require("./haituo-wa-bootstrap.js");
-  const counts = { isolated: 0, reported: 0 };
-  deps.electron.app.on("render-process-gone", (_event, contents, details) => {
-    const { reason, exitCode } = details || {};
-    if (reason !== "clean-exit" && waBootstrap.owns(contents)) {
-      counts.isolated += 1;
-      deps.log.warn(`WhatsApp guest renderer exited; isolated recovery`, { reason, exitCode });
-      return;
+  const EVENT = "render-process-gone";
+  const counts = { isolated: 0, reported: 0, absorbed: 0, delegated: 0, seam: "direct" };
+  const fingerprint = contents => {
+    const parts = [];
+    try {
+      parts.push(`type=${String(contents?.getType?.() || "unknown")}`);
+      parts.push(`id=${contents?.id ?? "none"}`);
+    } catch {
+      parts.push("type=(unreadable)");
     }
-    reason !== "clean-exit" && (counts.reported += 1, deps.onFatal(`Render process is gone`, Error(`Reason: ${reason}, Exit Code: ${exitCode}`)));
-  });
+    try {
+      const url = String(contents?.getURL?.() || "");
+      parts.push(`page=${((url.split("?")[0].split("#")[0]) || "(none)").slice(-60)}`);
+    } catch {
+      parts.push("page=(unreadable)");
+    }
+    return parts.join(" ");
+  };
+  /* The listeners this layer stands in front of, kept in the order they were registered on `app`. */
+  const chain = [];
+  const detach = entry => { const at = chain.indexOf(entry); at >= 0 && chain.splice(at, 1); };
+  const absorb = (fn, { prepend = false, once = false } = {}) => {
+    const entry = { fn, once };
+    entry.wrapper = (...args) => { entry.once && detach(entry); fn(...args); };
+    prepend ? chain.unshift(entry) : chain.push(entry);
+    counts.absorbed += 1;
+    return entry;
+  };
+  const dispatcher = (...args) => {
+    const contents = args[1];
+    const { reason, exitCode } = args[2] || {};
+    // 1.6.9 gated on the reason before doing anything at all, so an ordinary teardown stays silent here too —
+    // including for the absorbed chain, which is why that return comes first.
+    if (reason === "clean-exit") return;
+    if (waBootstrap.owns(contents)) {
+      counts.isolated += 1;
+      deps.log.warn(`WhatsApp guest renderer exited; isolated recovery: ${fingerprint(contents)}, reason=${reason}, exitCode=${exitCode}, seam=${counts.seam}, absorbed=${counts.absorbed}`);
+      return; // the chain is not entered: this guest belongs to this layer, and its reload ladder owns the aftermath
+    }
+    counts.reported += 1;
+    deps.onFatal(`Render process is gone`, Error(`Reason: ${reason}, Exit Code: ${exitCode}; ${fingerprint(contents)}`));
+    for (const entry of [...chain]) { counts.delegated += 1; entry.wrapper(...args); }
+  };
+  const app = deps.electron.app;
+  const raw = {};
+  for (const name of ["on", "listeners", "removeAllListeners", "removeListener"]) {
+    raw[name] = typeof app?.[name] === "function" ? app[name].bind(app) : null;
+  }
+  if (!raw.on) {
+    counts.seam = "none";
+    deps.log.warn(`WhatsApp crash isolation not installed: the app object exposes no on(), so no guest death can be gated`);
+    return counts;
+  }
+  /* 1. Take the slot. Absorb first: if the core got here before this layer, its listener is already in the table and
+   *    has to keep working for its own renderers. */
+  /* `listeners()` is read defensively: a surface that answers with something other than an array — a stub, or a
+   * future Electron object with a different shape — must not be able to throw here, because this runs during boot
+   * and a throw takes the layer down with it. scripts/injection-layer.test.cjs drives exactly that bare surface. */
+  let already = [];
+  try {
+    const listed = raw.listeners ? raw.listeners(EVENT) : [];
+    if (Array.isArray(listed)) already = listed;
+  } catch {}
+  for (const fn of already) fn !== dispatcher && absorb(fn);
+  raw.removeAllListeners?.(EVENT);
+  raw.on(EVENT, dispatcher);
+  /* 2. Stand in front of later registrations of this one event. Wrapped after step 1 so the `on` used above is still
+   *    the emitter's own, and every other event keeps its original behaviour untouched. */
+  for (const [name, opts] of [["on", {}], ["addListener", {}], ["prependListener", { prepend: true }],
+                              ["once", { once: true }], ["prependOnceListener", { prepend: true, once: true }]]) {
+    const original = app[name];
+    if (typeof original !== "function") continue;
+    try {
+      app[name] = function (event, fn) {
+        if (event !== EVENT || typeof fn !== "function") return original.apply(this, arguments);
+        absorb(fn, opts);
+        return this;
+      };
+      counts.seam = "absorbed";
+    } catch {
+      /* A sealed emitter. There is nothing to hide here: isolation then degrades to the exact best-effort that hung
+       * run 46529710946, and the warn line reports seam=direct so no one reads a later green step as a passing one. */
+    }
+  }
+  for (const name of ["removeListener", "off"]) {
+    const original = app[name];
+    if (typeof original !== "function") continue;
+    try {
+      app[name] = function (event, fn) {
+        if (event !== EVENT) return original.apply(this, arguments);
+        const at = chain.findIndex(entry => entry.fn === fn || entry.wrapper === fn);
+        at >= 0 && chain.splice(at, 1);
+        original.apply(this, arguments);
+        return this;
+      };
+    } catch {}
+  }
   return counts;
 }
 
@@ -1278,7 +1464,7 @@ function installMain(ctx) {
         }
         const wasVisible = view.__haituoVisible;
         view.__haituoVisible = visible;
-        if (visible) view.__haituoShownAt = Date.now();
+        if (visible) { view.__haituoShownAt = Date.now(); view.__haituoShownOnce = true; }
         /* views::View::SetVisible does nothing when the flag already says visible, and that is how a pane ends up
          * on screen while its page still reports document.visibilityState === "hidden". Measured on Windows in run
          * 46477572027: pane two had the right bounds, the shell's own focus verdict (data-haituo-focus=true) and
@@ -1307,11 +1493,18 @@ function installMain(ctx) {
             } catch {}
           });
           log.warn(`inprocess pane (${id}) visibility re-asserted after ${reason ?? "an event"}`);
+        } else if (visible) {
+          view.setVisible(true);
+        } else if (!view.__haituoShownOnce) {
+          /* A pane that has never been on screen is parked visible instead of hidden, because being hidden at birth
+           * is what leaves a Windows child window impossible to show — see parkWarmPane. Off screen it cannot cover
+           * the account he is reading, which is the only thing the hide was ever for. */
+          parkWarmPane(view, id, log);
         } else {
-          view.setVisible(visible);
           // Said after the hide so the move itself is never on screen, and only to a pane that is really being
           // hidden: parking the account on screen would put the reader's own window off the rails.
-          if (!visible) parkHiddenPane(view, id, log);
+          view.setVisible(false);
+          parkHiddenPane(view, id, log);
         }
         viewSecurity.publishFocus(view.webContents, visible && root.isFocused());
         if (visible && !wasVisible) {
@@ -1643,10 +1836,13 @@ function installMain(ctx) {
          * and the module is idempotent per window. See js/haituo-window-layout.js.
          */
         if (Z) require("./haituo-window-layout.js").attach({ window: Z, platform: process.platform, sync: reason => bridge.syncVisibility(selectedAccount?.id, reason), log: message => log.warn(message) });
-        // Said again after the attach: whether the hide sticks is a property of the view being in the window's
-        // child list, and this cannot be measured locally. Being explicit twice costs nothing; an unhidden pane
-        // costs him the account he was reading.
-        view.setVisible(false);
+        /* No `view.setVisible(false)` here any more, and that is the Windows fix rather than a tidy-up: this second
+         * hide after the attach produced a child window that was never shown, and every one of those panes answered
+         * `painted:0 / document.visibilityState:"hidden"` for its whole life however the ladder pulled on it. The
+         * sync two lines below is the one place that decides what this pane looks like — on screen if the rail is
+         * already on it, parked off screen and visible if it is not — and it runs in this same synchronous task, so
+         * the new pane never gets a frame painted on top of the account he is reading.
+         */
         view.webContents.on("dom-ready", () => { view.__haituoDomReadyAt = Date.now(); });
         // Attaching a child window to the same content view is one of the two moments a pane that is already
         // shown can lose its visibility notification (the other is the shell window coming back), so the visible
@@ -1662,6 +1858,13 @@ function installMain(ctx) {
           const span = stamp => (Number.isFinite(stamp) ? now - stamp : null);
           const declaredVisible = view.__haituoVisible === true;
           const parkMs = Number.isFinite(view.__haituoParkedAt) ? Math.max(0, (view.__haituoShownAt || now) - view.__haituoParkedAt) : null;
+          /* `bornVisible` is the experiment: true means this pane was parked off screen and left shown instead of
+           * hidden at birth, which is what runs 46502219856 through 46529710946 could not do. `warmMs` says how long
+           * it had been parked-visible when the page finished loading, and `hiddenMs` that the deferred hide landed.
+           */
+          const bornVisible = view.__haituoBornVisible === true;
+          const warmMs = Number.isFinite(view.__haituoParkedVisibleAt) ? Math.max(0, now - view.__haituoParkedVisibleAt) : null;
+          const hiddenMs = span(view.__haituoHiddenAt);
           view.__haituoVisible = false;
           view.__haituoAppearance = null;
           // Said from the main process, because a page-side check can only look at a pane DevTools lists. This one
@@ -1674,7 +1877,7 @@ function installMain(ctx) {
           } catch {
             paneStorage = "(unreadable)";
           }
-          log.info(`inprocess pane (${id}) finished loading: url=${view.webContents.getURL?.() || "(none)"}, storage=${paneStorage}, partition=${measuredPartition || "(none)"}, bootMs=${span(boot.loadUrlAt)}, sinceDomReadyMs=${span(view.__haituoDomReadyAt)}, sinceShownMs=${span(view.__haituoShownAt)}, parkCount=${view.__haituoParkCount || 0}, parkMs=${parkMs}, declaredVisible=${declaredVisible}`);
+          log.info(`inprocess pane (${id}) finished loading: url=${view.webContents.getURL?.() || "(none)"}, storage=${paneStorage}, partition=${measuredPartition || "(none)"}, bootMs=${span(boot.loadUrlAt)}, sinceDomReadyMs=${span(view.__haituoDomReadyAt)}, sinceShownMs=${span(view.__haituoShownAt)}, parkCount=${view.__haituoParkCount || 0}, parkMs=${parkMs}, declaredVisible=${declaredVisible}, bornVisible=${bornVisible}, warmMs=${warmMs}, hiddenMs=${hiddenMs}, shownOnce=${view.__haituoShownOnce === true}`);
           viewSecurity.resetFocus(view.webContents);
           bridge.syncVisibility(selectedAccount?.id, "create");
         });
@@ -1858,8 +2061,10 @@ function installMain(ctx) {
    * read-only on purpose — a witness that could show a pane would let a test pass without the product working.
    * `attachedViews` stays "unsupported" because Electron 44 gives this process no public way to list a View's
    * children; the frame truth the repair ladder reads (readPageFrameTruth) is the remaining fact that can be carried.
-   * `frame` is emitted before `panes`: the harness quotes this witness inside a truncated sentence, and a list of
-   * per-pane rectangles is exactly what would push the one field nobody else can read off the end of it.
+   * `frame` is emitted before `panes`: the repair ladder writes this witness one line per pane rather than as one
+   * JSON blob, because the boot logger cuts a message at 912 characters and a five-account step has more panes than
+   * fit in a sentence — but a reader who wants the whole witness as data still gets the fields in this order, with the
+   * one field nobody else can read (the frame) placed where a truncation would cost the least.
    */
   function paneWitness() {
     const root = mainWindow();
@@ -1877,7 +2082,7 @@ function installMain(ctx) {
       let url = "";
       try { url = String(view.webContents?.getURL?.() || "") } catch { url = "(unreadable)" }
       rects.push({ shown: widget === "shown", bounds });
-      panes.push({ id, declared: !!view.__haituoVisible, widget, bounds, page: url.includes("background.html") ? "background" : url.slice(0, 60) || "(none)", repair: (view.__haituoRepairTrail || []).join(" > ") || null });
+      panes.push({ id, declared: !!view.__haituoVisible, widget, bounds, page: url.includes("background.html") ? "background" : url.slice(0, 60) || "(none)", repair: (view.__haituoRepairTrail || []).join(" > ") || null, born: view.__haituoBornVisible === true ? "warm" : "hidden" });
     }
     /* `overlap` is what a pane that every flag calls visible and its own page calls hidden still needs answered:
      * how many OTHER panes Electron still reports shown on a rectangle that intersects this one. It measures the
@@ -2077,9 +2282,10 @@ function installMain(ctx) {
     electron,
     log,
     onFatal: (title, error) => {
-      // The splice routed this into Signal's fatal dialog (`oe`). That dialog belongs to the core's startup
-      // error surface, which the injection layer has not reached yet, so the honest stand-in is a loud log
-      // line; the isolation decision itself is what the retargeted suite pins.
+      // A death this layer does not own is delegated to Signal's own handler verbatim — that handler is `oe`, which
+      // shows the dialog and exits — so stopping it is not ours to decide. What is ours is that the reason is written
+      // down before the core's modal blocks the main loop: once `oe` returns the process is gone and the boot log is
+      // the only surviving account of why.
       log.error(`${title}: ${String(error?.message || error)}`);
     },
   });
@@ -2161,7 +2367,7 @@ function installMain(ctx) {
         // view. bundles/preload/wrapper.js itself is still untouched, which was the point of doing it this way.
         `child save forwarder: haituo-settings.js builds its hooks object at create() time, so hooks.requestGlobalSettings is wired only if the instance exposes it (installed=${settingsForwarding.installed})`,
         `signal-main soft refresh: caishengSoftRefreshWindow(28564) belongs to the window layer`,
-        `fatal-error dialog: reportFatal stands in for Signal's own startup dialog (oe)`,
+        `fatal-error dialog: an unowned renderer death is delegated to Signal's own absorbed handler (oe) verbatim, so the dialog and the exit are the core's; reportFatal only writes the reason into the boot log first. What stays unproven here is that the delegation reaches the dialog on a real desktop: scripts/wa-crash-isolation.test.cjs drives the absorbed handler itself, not Electron's screen.`,
       ],
       crashCounts,
       settingsForwarding,
@@ -2293,6 +2499,8 @@ module.exports = {
   // real bodies: a hidden account must give up the visible rectangle, and a pane this process shows is checked
   // against its own document.visibilityState instead of against this process's belief.
   parkHiddenPane,
+  parkWarmPane,
+  PANE_WARM_MS,
   repairPaneVisibility,
   applyPaneRepair,
   readPageVisibility,

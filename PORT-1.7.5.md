@@ -1049,7 +1049,94 @@ batch; the 65 s and 90 s ceilings are the ones that failed.
 Neither platform is green: macOS hangs at step 13, Windows loses pane 2 at step 12. Nothing in this section is
 delivery.
 
+## Run 46529710946: the two failures are different animals, and one of them was never ours to lose
+
+Both artifacts of that run are readable, which is the first run of this series where that sentence is true. They
+say two different things, and neither of them is "the pane is slow".
+
+**macOS, step 13.** The fixture's own report ends after the armed window is found and before any pane is examined,
+with no thrown error — the process is alive and simply never returns. Reading the frozen core, that is expected:
+`bundles/main.js` line 12 defines the listener installer (`const le=()=>{…app.on('render-process-gone',(e,t,n)=>…
+oe('Render process is gone',Error(…))…}`) and line 46 calls it (`le(),process.umask(63)`), so 8.36.0 registers a
+`render-process-gone` handler of its own before our layer runs. Its `oe()` path is
+`console.error` → logger → `dialog.showMessageBoxSync(...)` → `app.exit(1)`, and a synchronous modal on the main
+process thread is a hang in a headless runner: nobody is there to click 知道了. The fixture kills a guest renderer
+on purpose, so every one of its five guests reached that handler.
+
+The obvious fix — register ours first and stop propagation — does not work, and the reason is worth writing down
+because it is the reason 1.7.x kept losing this fight: `EventEmitter.prototype.emit` copies the handler array
+before it calls anything, so a sibling listener cannot be vetoed by `stopImmediatePropagation()`, by throwing, or by
+returning. The only takeover that exists is at registration time, which is what 1.6.9 used (it edited `le` into one
+ownership-aware handler inside the bundle). Since `bundles/` is frozen bytes now, `installCrashIsolation` performs
+the same takeover from the outside: it captures the raw `on`, absorbs every listener already registered and every
+listener registered afterwards into a private chain, calls `removeAllListeners('render-process-gone')`, and puts its
+own dispatcher in through the captured `on`. An owned guest death is isolated and logged; anything else is delegated
+to the absorbed chain verbatim, so Signal's own dialog and exit still happen for a crash we do not own. The counts
+(`isolated/reported/absorbed/delegated`) and the `seam` field (`absorbed` = takeover succeeded, `direct` = the emitter
+would not be wrapped, `none` = no `on()` to wrap at all) ride in the boot-info row, and
+`scripts/wa-crash-isolation.test.cjs` drives the shipped function to prove each of them, including one test that
+asserts the event object is never touched (`stopImmediatePropagation` is not what keeps the core out) and one that
+feeds it a sealed emitter so the weak position is reported instead of assumed. The honesty entry for this seam changed
+accordingly: unowned deaths now reach the core's real `oe`, so the old line claiming `reportFatal` stood in for it is
+gone; what stays unproven is that the delegation reaches a screen, because the test drives the absorbed handler, not
+Electron's dialog.
+
+**Windows, step 12.** Pane 2 reads `frame={"painted":0,"stopped":true,…}` — the page runs script and answers in
+314 ms, and Chromium composites nothing for it. That is the second of the three frame states, and it is not the same
+fault as 46520964203's `frame="unreadable"`. The mechanism is in Chromium, not in our flag bookkeeping:
+`views::View::SetVisible` returns immediately when the flag already matches, and a `WebContentsView` child window that
+is *born* invisible is never given a surface, so `document.visibilityState` stays `"hidden"` for the rest of its life
+and the ladder's three rungs — flag, resize, re-attach — each set a flag that already matched. Run 46494328177 is why
+the answer is not "then never hide it": a hidden Windows child window whose hide never reached the HWND still covers
+the visible pane. So the create path no longer hides at all. `syncVisibility` now distinguishes a pane that has been
+on screen (`__haituoShownOnce`, hidden immediately as before) from one that has not, and the latter is **parked
+off-screen but visible** by `parkWarmPane` for `PANE_WARM_MS` (4 s) before the real hide lands through
+`view.__haituoWarmHide()`. Four new readout fields on the load line tell whether that policy is what a given run
+needed: `bornVisible`, `warmMs`, `hiddenMs`, `shownOnce`, plus `born=warm|hidden` on each pane's witness row.
+
+**Why the witness is now five lines instead of one.** The boot logger cuts a message at 912 characters — the giving-up
+line of this run measured 912 — so a witness pasted into the sentence loses whichever panes fall off the end, which is
+exactly how a five-account step ends up reporting two. The ladder now writes the verdict (with `frame=`), one
+`witness:` state line, and one `witness row:` line per pane (`declared/widget/born/page/rect/overlap/repair`), and both
+platform harnesses grab them into `stuckWitness` with a 32-line cap; `scripts/multi-harness-evidence.test.cjs` pins the
+two blocks line-for-line identical and refuses a cap smaller than 24, and it now also asserts that every grab pattern
+matches a sentence the product actually writes.
+
+## The settings chain that was ported and never called
+
+Same log, third finding: 72 `decryption failed for translation-settings.json` and 288 `refusing to overwrite`, all of
+them the shared settings file, against 0 and 0 on macOS and 0 and 0 in 1.6.9's green run. The cause is not the store.
+`haituo-protected-store.js` is a faithful port of 1.6.9's protected store, including the recovery that is supposed to
+run once the app is ready — and in 1.7.5 nothing called it. Every encrypted read before ready parked its file in the
+deferred set and returned the fallback, the write gate then refused every save because the real contents had never been
+read back, and the deferred set just kept filling up for the whole session. A CI runner that gets a fresh
+`--user-data-dir` per step has a fresh `Local State` key, so the shared ciphertext can never decrypt there and the
+lockout is permanent: this is the 1.4.x "my settings disappeared / my settings never save" family, and the fix in
+1.6.9 was not the store, it was the call.
+
+`haituo-boot.js` now makes it, on `whenReady`, for both protected files, never awaited:
+`{ file: settings.file, kind: "settings" }` and `{ file: settings.cacheFile, kind: "cache" }`, with
+`owns: file => file !== settings.file || ownsSharedSettings` so the single-writer rule reaches recovery and not only
+`persistNow`. `recover()` gained the two last-resort branches 1.6.9 carried, with its log and dialog wording kept
+verbatim so his `main.log` reads the same across versions: a settings file that still cannot decrypt **on Windows** is
+renamed to `.unreadable-<ts>`, kept, and the app starts on defaults with the 设置文件无法解密 dialog naming the
+preserved file (off Windows it is left alone — a keychain prompt answered later is still a win); an undecryptable
+translation cache is renamed to `.undecryptable-<ts>` on any platform and restarted silently. A bare path handed to
+`recover()` gets no licence to rename anything, so the old behaviour is still what an unclassified caller sees. The
+rename and the fresh hand-off each own their failure line: a process with no screen cannot make a successful quarantine
+look like a failed recovery. `haituo-translate-engine.js` lost its dead `discardUnreadableTranslationCache` helper —
+two owners of one rename is how the write gate ends up pointing at a path that no longer exists — and a test now scans
+every app module to keep it that way. `scripts/startup-settings-deferred.test.cjs` drives all of it through the shipped
+store: 18 tests, including that a save lands after the quarantine, that a child never touches the shared file, and that
+boot's call site exists, is classified, is driven off ready, and is not awaited.
+
+Local: `node --test scripts/*.test.cjs` → **601 tests, 601 pass, 0 fail**; `python scripts/check-signal-frozen.py` →
+37 core files byte-identical to Signal 8.36.0. Nothing here is delivery: the two platform failures this section
+describes are fixed in the layer and pinned in tests, and the numbers that will decide whether they are fixed in the
+product come from the next dual-platform run.
+
 ## Non-negotiables
+
 
 1. Never edit `src/app/bundles/**`, `background.html`, `stylesheets/manifest.css`, or `src/app/package.json`'s
    `version`/`main`. The other identity fields in that file (`name`, `productName`, `desktopName`, `author`) are
