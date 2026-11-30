@@ -10,7 +10,14 @@ let fixtureCalls=0; const fixtureServer=require("node:http").createServer((req,r
 async function attach(target){const ws=new WebSocket(target.webSocketDebuggerUrl);await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('websocket connection timeout')),5000);ws.addEventListener('open',()=>{clearTimeout(timer);resolve()},{once:true});ws.addEventListener('error',reject,{once:true})});let sequence=0;const pending=new Map(),contexts=new Set();ws.addEventListener('message',event=>{const message=JSON.parse(event.data);if(message.id){const item=pending.get(message.id);if(item){pending.delete(message.id);clearTimeout(item.timer);message.error?item.reject(Error(JSON.stringify(message.error))):item.resolve(message.result)}}else if(message.method==='Runtime.executionContextCreated')contexts.add(message.params.context.id);else if(message.method==='Runtime.executionContextsCleared')contexts.clear();else if(message.method==='Runtime.exceptionThrown')report.errors.push(message.params.exceptionDetails);else if(message.method==='Log.entryAdded')report.errors.push(message.params.entry);else if(message.method==='Runtime.consoleAPICalled'&&message.params.type==='error')report.errors.push({console:message.params.args.map(x=>x.value||x.description)})});return{ws,contexts,call(method,params={}){return new Promise((resolve,reject)=>{const id=++sequence,timer=setTimeout(()=>{pending.delete(id);reject(Error('CDP timeout '+method))},7000);pending.set(id,{resolve,reject,timer});ws.send(JSON.stringify({id,method,params}))})}}}
 async function evaluate(expression,contextId){const r=await client.call('Runtime.evaluate',{expression,contextId,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(r.exceptionDetails.exception?.description||r.exceptionDetails.text);return r.result?.value}
 async function apiEvaluate(expression){for(const id of client.contexts){let available=false;try{available=await evaluate("typeof window.SignalContext?.caishengGetTranslationConfig==='function'",id)}catch{}if(available)return await evaluate(expression,id)}throw Error('TEST_BLOCKED: no initialized SignalContext in inspected execution worlds')}
-const snapshot=`(()=>{const visible=e=>!!e&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'&&getComputedStyle(e).display!=='none';return{shell:!!document.querySelector('.CaishengPlatformShell'),loading:[...document.querySelectorAll('.app-loading-screen')].some(visible),installed:[...document.querySelectorAll('[class*=InstallScreen],.inbox')].some(visible),visibility:document.visibilityState,settings:!!document.querySelector('.CaishengPlatformShell__settings'),bridge:typeof window.SignalContext?.caishengGetTranslationConfig==='function'}})()`;
+const snapshot=`(()=>{const visible=e=>!!e&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'&&getComputedStyle(e).display!=='none';return{shell:!!document.querySelector('.CaishengPlatformShell'),loading:[...document.querySelectorAll('.app-loading-screen')].some(visible),installed:[...document.querySelectorAll('[class*=InstallScreen],.inbox')].some(visible),visibility:document.visibilityState,settings:!!document.querySelector('.CaishengPlatformShell__settings'),bridge:typeof window.SignalContext?.caishengGetTranslationConfig==='function',bootMarker:document.documentElement.getAttribute('data-haituo-boot'),badge:!!document.getElementById('haituo-boot-badge'),haituo:typeof window.Haituo,call:typeof window.Haituo?.call,profile:window.Haituo?.profile||null,pending:(window.Haituo?.boot?.pendingFeatures||[]).join(','),bootInfo:window.Haituo?.boot?{release:window.Haituo.boot.release,electron:window.Haituo.boot.electron,signal:window.Haituo.boot.signalProtocolVersion}:null}})()`;
+/* The boot notes are the cheapest reading of a layer that came up half-done: haituo-boot.js prints one line per
+ * hook (scheme wrap, single-instance wrap, BrowserWindow wrap, each injection) and every one of them goes to
+ * stderr, so the difference between "workbench=no" and "renderer injection failed: …" is the difference between
+ * a missing module and a payload that threw on the real page. Read them whether or not the start failed.
+ */
+function bootNotes(logFile){try{const lines=fs.readFileSync(logFile,'utf8').split(/\r?\n/).filter(line=>/\[haituo/u.test(line));return {count:lines.length,head:lines.slice(0,12).map(line=>head(line,260)),tail:lines.slice(-14).map(line=>head(line,260))}}catch(e){return 'unreadable: '+e.message}}
+function scrub(text){return String(text).replace(/Bearer\s+[A-Za-z0-9_.-]+/g,'Bearer [redacted]').replace(/((?:token|apiKey|api_key|secret|authorization|password)["']?\s*[:=]\s*)[^,}\s"]+/gi,'$1[redacted]').slice(0,300)}
 /* ================================== how the packaged app gets started, and what a failure has to say about it
  * Run 46362886323 lost MAIN-DEFAULT-EMBEDDED-START with 'Application page unavailable: TypeError: fetch failed'
  * and an audit-results/inprocess-0.log of exactly 0 bytes — nineteen seconds after scripts/run-capture-ui.py had
@@ -27,7 +34,7 @@ const snapshot=`(()=>{const visible=e=>!!e&&e.getClientRects().length>0&&getComp
  * reading of this line says what happened instead of when we gave up.
  */
 function macExecutable(){const dir=path.join(app,'Contents/MacOS');try{const[name]=fs.readdirSync(dir).filter(n=>!n.startsWith('.'));if(name)return path.join(dir,name)}catch{}return null}
-async function waitForPage(ms){let last;const until=Date.now()+ms;while(Date.now()<until){try{const list=await(await fetch('http://127.0.0.1:19342/json/list')).json();const target=list.find(x=>x.type==='page'&&x.url.includes('background.html'));if(target)return{target};last=Error('no background.html page: '+list.map(x=>x.type+' '+String(x.url).slice(0,60)).join(', ').slice(0,200))}catch(e){last=e}await pause(250)}return{last}}
+async function waitForPage(ms,port){const devtools='http://127.0.0.1:'+(port||19342);let last;const until=Date.now()+ms;while(Date.now()<until){try{const list=await(await fetch(devtools+'/json/list')).json();const target=list.find(x=>x.type==='page'&&x.url.includes('background.html'));if(target)return{target};last=Error('no background.html page: '+list.map(x=>x.type+' '+String(x.url).slice(0,60)).join(', ').slice(0,200))}catch(e){last=e}await pause(250)}return{last}}
 function sh(file,args,timeoutMs){try{const r=cp.spawnSync(file,args,{encoding:'utf8',timeout:timeoutMs||15000,maxBuffer:8*1024*1024});const text=[r.stdout,r.stderr].filter(Boolean).join('\n');return r.error?('spawn failed: '+r.error.message):(('exit '+String(r.status)+'\n')+text)}catch(e){return 'probe failed: '+e.message}}
 function head(text,limit){const flat=String(text).replace(/\s+\n/g,'\n').trim();return flat.length>limit?flat.slice(0,limit)+'…':flat}
 function mainThreadSample(pid){const raw=sh('sample',[String(pid),'1','-mayDie'],30000);const lines=raw.split('\n');const at=lines.findIndex(line=>line.startsWith('Trace back'));const body=(at<0?lines:lines.slice(at)).join('\n');const frames=body.split('\n').filter(line=>/^\s+\d+\s+\S/.test(line)||line.startsWith('    Thread')).slice(0,26).join('\n');return head(frames||body,1800)}
@@ -69,7 +76,50 @@ async function rawRuntimeProbe(){const runtime=path.resolve('.build/capture-qa-r
  try{process.kill(proc.pid,'SIGKILL')}catch{}
  fs.closeSync(fd);let tail='';try{tail=head(fs.readFileSync(logFile,'utf8').split('\n').slice(-12).join('\n'),900)}catch{}
  return {pid:proc.pid,page:target?String(target.url).slice(0,120):null,listener,exitCode:proc.exitCode,logTail:tail}}
+/* ============================ the two Windows controls: launcher, injection, or the embedded-view branch
+ * Run 46381501982 is the first where macOS passes MAIN-DEFAULT-EMBEDDED-START while Windows still loses its page.
+ * The Windows evidence says: process alive (84.5MB, no exit code at diagnose time), stderr stops after Signal's
+ * own config banner — a banner that only exists because js/haituo-boot.js required bundles/main.js, so boot ran —
+ * and nothing listens on 19342. Three causes fit that and need different fixes: the packaged launcher (renamed
+ * exe, manifest, asar layout), the injection layer's own startup, and the embedded-view path boot turns on
+ * because the harness unsets HAITUO_INPROCESS. Two controls separate them:
+ *   raw-runtime — the same app.asar handed to the electron.exe scripts/run-capture-ui.py already downloaded,
+ *                 which is macOS's rawRuntimeProbe moved to Windows and separates launcher from content;
+ *   no-inprocess — the packaged exe with HAITUO_INPROCESS=0, i.e. 1.6.9's separate-process path, which separates
+ *                  the embedded-view branch from everything that runs before it.
+ * Both run with HAITUO_BOOT_LOG=1, so a control that still gets no page reports the last boot note it reached.
+ * Neither control lowers the bar: MAIN-DEFAULT-EMBEDDED-START still fails on the ordinary launch, and these rows
+ * only explain it.
+ */
+function runControl(name,port,envOverrides,binary,prepend){
+  return new Promise(async resolve=>{
+    const ctrlProfile=path.join(process.env.RUNNER_TEMP||os.tmpdir(),'haituo-ctrl-'+name);
+    fs.mkdirSync(ctrlProfile,{recursive:true});
+    const logFile=path.join(out,'control-'+name+'.log');const fd=fs.openSync(logFile,'w');
+    const argv=(prepend||[]).concat(['--user-data-dir='+ctrlProfile,'--remote-debugging-address=127.0.0.1','--remote-debugging-port='+String(port),'--enable-logging=stderr']);
+    const child=cp.spawn(binary,argv,{stdio:['ignore',fd,fd],env:{...process.env,HAITUO_BOOT_LOG:'1',...envOverrides}});
+    const wait=await waitForPage(25000,port);
+    const listener=await probePort(port);
+    cp.spawnSync('taskkill',['/PID',String(child.pid),'/T','/F'],{timeout:20000,stdio:'ignore'});
+    try{process.kill(child.pid,'SIGKILL')}catch{}
+    await pause(400);fs.closeSync(fd);
+    let body='';try{body=fs.readFileSync(logFile,'utf8')}catch(e){body='unreadable: '+e.message}
+    const lines=body.split(/\r?\n/);const notes=lines.filter(line=>/\[haituo/u.test(line));
+    return resolve({port,binary:binary.endsWith('.exe')?path.basename(binary):binary,page:wait.target?String(wait.target.url).slice(0,140):null,fetchError:String(wait.last||'no page target').slice(0,160),listener,exitCode:child.exitCode,signal:child.signal,logBytes:body.length,bootNoteCount:notes.length,bootNotesTail:notes.slice(-8).map(line=>head(line,220)),tail:head(lines.slice(-18).join('\n'),1200)});
+  });
+}
+async function windowsControls(){
+  const evidence={};
+  try{evidence.noInprocess=await runControl('no-inprocess',19344,{HAITUO_INPROCESS:'0'},app)}catch(e){evidence.noInprocess='control failed: '+e.message}
+  try{
+    const runtime=path.resolve('.build/capture-qa-runtime/electron.exe');
+    const archive=path.join(path.dirname(app),'resources','app.asar');
+    if(!fs.existsSync(runtime)||!fs.existsSync(archive))evidence.rawRuntime='control unavailable: '+(fs.existsSync(runtime)?'asar':'runtime')+' missing';
+    else evidence.rawRuntime=await runControl('raw-runtime',19345,{},runtime,[archive]);
+  }catch(e){evidence.rawRuntime='control failed: '+e.message}
+  return evidence}
 async function diagnose(logFile){const evidence={launch:report.launch,logTail:''};try{evidence.logTail=fs.readFileSync(logFile,'utf8').split('\n').slice(-60).join('\n').slice(0,6000)}catch(e){evidence.logTail='unreadable: '+e.message}
+  try{const body=fs.readFileSync(logFile,'utf8');const lines=body.split(/\r?\n/);const notes=lines.filter(line=>/\[haituo/u.test(line));evidence.logBytes=body.length;evidence.logHead=head(lines.slice(0,40).join('\n'),1600);evidence.bootNoteCount=notes.length;evidence.bootNotes=notes.slice(0,16).map(line=>head(line,240));evidence.bootNotesTail=notes.slice(-12).map(line=>head(line,240))}catch(e){evidence.logHead='unreadable: '+e.message}
  try{
   if(mac){const ps=cp.execSync('ps -axo pid=,command=',{encoding:'utf8'});evidence.processes=ps.split('\n').filter(line=>line.includes(app)||line.includes('--user-data-dir='+profile)).map(line=>line.trim().slice(0,460)).slice(0,10)}
   else{
@@ -82,14 +132,26 @@ async function diagnose(logFile){const evidence={launch:report.launch,logTail:''
    const script="[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new(); @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like ('*'+$env:HAITUO_QA_MATCH+'*') } | ForEach-Object { [PSCustomObject]@{pid=$_.ProcessId;parent=$_.ParentProcessId;rssMB=[Math]::Round([double]$_.WorkingSetSize/1MB,1);command=$_.CommandLine} }) | ConvertTo-Json -Compress -Depth 3";
    const text=cp.execFileSync('powershell.exe',['-NoProfile','-Command',script],{encoding:'utf8',timeout:20000,env:{...process.env,HAITUO_QA_MATCH:'--user-data-dir='+profile}}).trim().replace(/^\uFEFF/,'');
    const rows=JSON.parse(text||'[]');evidence.processes=(Array.isArray(rows)?rows:[rows]).map(row=>'pid '+row.pid+' parent '+row.parent+' rss '+row.rssMB+'MB :: '+head(row.command,380)).slice(0,10);
+   /* Alive with no DevTools listener is two different failures, and only one of them is "the code never ran":
+    * a process whose UI thread is pumping a modal error dialog is stuck inside Electron's main-process exception
+    * handler, a process with no window at all is stuck somewhere before createWindow. Get-Process answers that
+    * without an external binary, and Responding says whether the message loop is even drained.
+    */
+   const pids=(Array.isArray(rows)?rows:[rows]).map(row=>row.pid).filter(Boolean);
+   evidence.windows=(()=>{
+    if(!pids.length)return 'no live process';
+    const script="[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new(); $out=@(); foreach($id in ($env:HAITUO_QA_PIDS -split ',')){ try{ $p=Get-Process -Id $id -ErrorAction Stop; $out+=[PSCustomObject]@{pid=[int]$id;title=$p.MainWindowTitle;responding=$p.Responding;threads=$p.Threads.Count;handles=$p.HandleCount} }catch{ $out+=[PSCustomObject]@{pid=[int]$id;gone=$true} } }; $out | ConvertTo-Json -Compress -Depth 3";
+    try{const json=cp.execFileSync('powershell.exe',['-NoProfile','-Command',script],{encoding:'utf8',timeout:20000,env:{...process.env,HAITUO_QA_PIDS:pids.join(',')}}).trim().replace(/^\uFEFF/,'');return head(json,1400)}catch(e){return 'probe failed: '+e.message}
+   })();
   }
  }catch(e){evidence.processes='probe failed: '+e.message}
  evidence.listener19342=mac?await probePort(19342):(()=>{try{const socks=cp.execSync('netstat -ano -p tcp',{encoding:'utf8'});return socks.split('\n').filter(line=>line.includes('19342')).map(line=>line.trim().slice(0,200)).slice(0,6)}catch(e){return 'probe failed: '+e.message}})();
  try{collectStartupLogs();evidence.startup=(report.startupLogs||[]).map(item=>({name:item.name,tail:String(item.tail).replace(/\s+/g,' ').slice(0,600)})).slice(0,4)}catch(e){evidence.startup='unreadable: '+e.message}
  if(mac){try{evidence.deep=await macDeepDive(logFile)}catch(e){evidence.deep='deep dive failed: '+e.message}}
+ else{evidence.devtools19342=await probePort(19342);try{evidence.controls=await windowsControls()}catch(e){evidence.controls='controls failed: '+e.message}}
  return JSON.stringify(evidence)}
-async function start(){const logFile=path.join(out,'inprocess-'+report.checks.length+'.log');log=fs.openSync(logFile,'w');const args=['--user-data-dir='+profile,'--remote-debugging-address=127.0.0.1','--remote-debugging-port=19342','--enable-logging=stderr'];report.launch=[];const attempts=mac?[{mode:'direct-exec',binary:macExecutable()},{mode:'launchservices-open',binary:'/usr/bin/open'}].filter(item=>item.binary):[{mode:'direct-exec',binary:app}];let last;
- for(const attempt of attempts){const started=Date.now();const argv=attempt.mode==='launchservices-open'?['-n','-a',app,'--args',...args]:args;proc=cp.spawn(attempt.binary,argv,{stdio:['ignore',log,log]});const item={mode:attempt.mode,binary:attempt.binary,pid:proc.pid,page:false};proc.on('exit',(code,signal)=>{item.exitCode=code;item.signal=signal;item.livedMs=Date.now()-started;if(attempt.mode==='launchservices-open')item.note='exit code is /usr/bin/open\'s: it returns once launchd accepts the bundle, so 0 here says nothing about the app'});report.launch.push(item);const wait=await waitForPage(attempt.mode==='launchservices-open'?15000:25000);last=wait.last;if(wait.target){item.page=true;item.pageMs=Date.now()-started;client=await attach(wait.target);await client.call('Runtime.enable');await client.call('Log.enable');break}item.fetchError=String(wait&&wait.last||'no page target').slice(0,200)}
+async function start(){const logFile=path.join(out,'inprocess-'+report.checks.length+'.log');report.logFile=logFile;log=fs.openSync(logFile,'w');const args=['--user-data-dir='+profile,'--remote-debugging-address=127.0.0.1','--remote-debugging-port=19342','--enable-logging=stderr'];report.launch=[];const attempts=mac?[{mode:'direct-exec',binary:macExecutable()},{mode:'launchservices-open',binary:'/usr/bin/open'}].filter(item=>item.binary):[{mode:'direct-exec',binary:app}];let last;
+ for(const attempt of attempts){const started=Date.now();const argv=attempt.mode==='launchservices-open'?['-n','-a',app,'--args',...args]:args;proc=cp.spawn(attempt.binary,argv,{stdio:['ignore',log,log],env:{...process.env,HAITUO_BOOT_LOG:'1'}});const item={mode:attempt.mode,binary:attempt.binary,pid:proc.pid,page:false};proc.on('exit',(code,signal)=>{item.exitCode=code;item.signal=signal;item.livedMs=Date.now()-started;if(attempt.mode==='launchservices-open')item.note='exit code is /usr/bin/open\'s: it returns once launchd accepts the bundle, so 0 here says nothing about the app'});report.launch.push(item);const wait=await waitForPage(attempt.mode==='launchservices-open'?15000:25000);last=wait.last;if(wait.target){item.page=true;item.pageMs=Date.now()-started;client=await attach(wait.target);await client.call('Runtime.enable');await client.call('Log.enable');break}item.fetchError=String(wait&&wait.last||'no page target').slice(0,200)}
  if(!client){let detail;try{detail=await diagnose(logFile)}catch(e){detail='diagnostics failed: '+e.message}throw Error('Application page unavailable: '+last+' | '+detail)}
  let state;const deadline=Date.now()+30000;while(Date.now()<deadline){state=await evaluate(snapshot);if(state.shell&&state.installed&&!state.loading)break;await pause(500)}return state}
 
@@ -107,7 +169,7 @@ function windowsProcessInventory(){
 }
 async function check(id,work){try{const result=await work();report.checks.push({id,ok:true,result})}catch(e){report.checks.push({id,ok:false,error:String(e.stack||e)})}}
 (async()=>{try{
- await check('MAIN-DEFAULT-EMBEDDED-START',async()=>{const state=await start();if(!state.installed||state.loading)throw Error(JSON.stringify(state));return state});
+ await check('MAIN-DEFAULT-EMBEDDED-START',async()=>{const state=await start();report.bootNotes=bootNotes(report.logFile);if(!state.installed||state.loading)throw Error(JSON.stringify(state));return state});
  if(client){
   if(mac&&process.env.GITHUB_ACTIONS==='true')await check('SEED-ISOLATED-TEST-SETTINGS',async()=>{
    const before=await apiEvaluate(`window.SignalContext.caishengGetTranslationConfig()`);
@@ -243,4 +305,4 @@ async function check(id,work){try{const result=await work();report.checks.push({
  }
 }catch(error){report.fatal=String(error.stack||error)}finally{
  if(previousTranslationSettings&&client)try{const current=await apiEvaluate(`window.SignalContext.caishengGetTranslationConfig()`);const restore={...previousTranslationSettings,__v:current.__v};await apiEvaluate(`window.SignalContext.caishengSetTranslationConfig(${JSON.stringify(restore)})`)}catch(error){report.fatal=String(error.stack||error)}
- collectStartupLogs();await stop();report.ok=!report.fatal&&report.checks.every(x=>x.ok);fs.writeFileSync(path.join(out,'inprocess-native.json'),JSON.stringify(report,null,2));console.log('INPROCESS_NATIVE_SUMMARY',JSON.stringify({ok:report.ok,checks:report.checks,fatal:report.fatal}));process.exitCode=report.ok?0:1}})();
+ collectStartupLogs();await stop();report.ok=!report.fatal&&report.checks.every(x=>x.ok);fs.writeFileSync(path.join(out,'inprocess-native.json'),JSON.stringify(report,null,2));console.log('INPROCESS_NATIVE_SUMMARY',JSON.stringify({ok:report.ok,checks:report.checks,fatal:report.fatal,bootNotes:report.bootNotes,errors:(report.errors||[]).map(scrub).slice(0,6),childDatabases:report.childDatabases}));process.exitCode=report.ok?0:1}})();
