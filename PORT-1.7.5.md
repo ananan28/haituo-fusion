@@ -217,6 +217,99 @@ name — and each of them crosses to the main process; nothing is stubbed. DOM a
 `js/haituo-workbench.js` (lines 66-67, 424, 908, 1263) and stay valid. If a page-side check cannot find the door,
 it says `TEST_BLOCKED:` with what it looked for, which is a real failure and not a skipped one.
 
+## How an embedded pane gets its media, emoji and fonts
+
+An Electron protocol handler belongs to one session, not to the app
+([`docs/api/protocol.md`](https://www.electronjs.org/docs/latest/api/protocol): "if you define a `partition` or
+`session` on your `browserWindow`'s `webPreferences`, then that window will use a different session and your custom
+protocol will not work if you just use `electron.protocol.XXX`"). The publisher registers all three of its custom
+schemes that way, on the default session of whichever process loaded it — measured in the frozen bytes:
+`f.protocol.handle('emoji',…)` at code unit 581703, `…('asset',…)` at 583475, `f.protocol.handle('attachment',Ot)`
+at 119835, and `registerSchemesAsPrivileged([{asset},{attachment}])` at 643387 (which *is* app-wide, so the scheme
+exists in every session; only the handler does not).
+
+So a pane on `persist:haituo-signal-<id>` has the schemes and no answer for them, and a page-side `fetch` reports
+that as a bare `NetworkError: A network error occurred.` — the same shape for a font that never loads.
+`js/haituo-signal-media.js` is the ported answer, in two halves that must both exist:
+
+* `install(session, child)` — shell process, called from `bridge.ready()` for the view's own session. It registers
+  `attachment`/`asset`/`emoji` there and forwards each request over the child's IPC pipe as
+  `haituo-signal-media-v1` frames, streaming the reply in ≤64 KiB pulls so a video is never buffered.
+* `serve(process, handlers)` — backend process, called from `installChild()`. It answers with **the core's own
+  handler functions**, because only they know the disposition→directory map, the `weakReference` rule and the
+  decrypt path. Those functions are obtained with `capture(electron.protocol)`, which wraps `protocol.handle`
+  before `js/haituo-boot.js:647` requires `bundles/main.js` and records what the bundle registers. `capture()` also
+  reports `alreadyHandled`: a scheme registered before the wrap exists is genuinely unreachable, and saying so
+  beats inventing a substitute handler that could diverge from a byte-frozen bundle.
+
+Run 46458737146 is why the capture half exists: `installChild()` passed `createRegistry().handlers` — an empty
+`Map` — so every pane request hit `serve()`'s "no handler" branch, answered `op:'error'`, and the page could not
+show one attachment or one symbol glyph on either platform. `scripts/signal-media.test.cjs` now pins the whole
+seam: a fake protocol object receives the core's registrations, `capture()` records them, and a request made
+through the fake pane session comes back with the core handler's exact bytes; the empty-map shape is pinned too, so
+the bug cannot return silently.
+
+Where a fixture file lives follows the same split, and getting it wrong tests nothing. The pane's *browser* storage
+lives under `<user-data-dir>/Partitions/haituo-signal-<id>` (Electron's `MakePartitionName` drops `persist:`), but
+`attachment://` resolves inside the backend process against **its own** `userData`, i.e.
+`<appData>/Haituo/SignalProfiles/<id>/attachments.noindex` (`bundles/chunks/mini-1CPyQIfq.js` code unit 481640:
+`attachments.noindex`, `drafts.noindex`, `stickers.noindex`, `avatars.noindex`, `downloads.noindex`, `temp`). The
+packaged gate writes fixtures to the backend directories, refuses to run if the shell already owns the same file
+name (then the two stores could not be told apart), and reports both roots.
+
+## Two script worlds, and which door a probe must knock on
+
+The shell window carries two worlds: the injected layer's (`window.Haituo.call`, from
+`js/haituo-page-preload.js`) and the publisher's own renderer API (`window.SignalContext`, built at
+`bundles/preload/main.js` code unit 34407 as `gt={activeWindowService:$e,config:De,…}` and installed at 35999 by
+`window.SignalContext=yt`). Neither is wrong and neither sees the other's globals, so a check has to name the door
+it needs instead of taking whichever world comes first. `apiEvaluate` prefers the Haituo world; when the
+CHILD-FOCUS-SERVICE probe asked *it* for `window.SignalContext.activeWindowService.isActive()` it got
+`TypeError: Cannot read properties of undefined` and reported a product failure that was really a wrong door. The
+harness now has `coreEvaluate(target, expression, label)`, which measures every execution context against
+`typeof window.SignalContext?.activeWindowService?.isActive==='function'` before choosing, and names the worlds it
+inspected when none has it. Partition identity still comes from the Haituo door (`readPartition`), so the focus
+comparison reads the same API in two windows rather than two different APIs.
+
+Two more measurement rules that came out of the same run:
+
+* A route whose own grace period is 6s (`stopEmbeddedProfile`, `js/haituo-child-routes.js:1123`) must not be judged
+  by a 7s per-call CDP ceiling. CHILD-PROFILE-STOP now leaves the call running in the page, marks its outcome on
+  `document.documentElement.dataset.haituoStop` — visible from both worlds — and polls for up to 40s while counting
+  backend processes. The assertion is the same (`done|true`), plus elapsed time.
+* Cleanup never overwrites a failure. The settings restore in the `finally` block used to assign `report.fatal`,
+  which is how run 46458737146 reported only `TEST_BLOCKED …` and hid the timeout that caused it. It now appends a
+  `SETTINGS-RESTORE:` line to the existing fatal and retries the door four times first; failing to restore still
+  makes the run fatal.
+
+## The startup guest fixture (workflow step 13)
+
+Step 13 of `.github/workflows/resident165.yml` runs `scripts/wa-guest-native-check.cjs`, which launches the packaged
+app with `HAITUO_WA_GUEST_TEST=1` and `HAITUO_WA_GUEST_REPORT=<path>` and fails unless that JSON says `ok`. On 1.6.9
+that wiring was spliced into the bundle (old-main.js code unit 1283194) and reached three bundle locals:
+`HaituoWABootstrap`, the `haituoAttachWebviewHandler` listener read back off the app window, and `E_.close()` — the
+core's `Database` (code unit 1051473, awaited in the app's own quit path at 1072517). None of them are reachable on
+the frozen 8.36.0 core, and before this cycle `HAITUO_WA_GUEST_TEST` was read **nowhere** in `src/app/js`: the step
+could only ever have timed out.
+
+The same three objects are now published from outside the bundle:
+
+* `js/haituo-child-routes.js` exports `ctx.webviewAttach = {handler, bootstrap, preloadPath, backendIsUp,
+  backendState}` — the `will-attach-webview` listener this install really registered, the bootstrap it configures,
+  the preload path it writes into `webPreferences`, and the readiness probe built from the two facts the app itself
+  uses (`ipcMain.listenerCount('get-config') > 0` and `<userData>/sql/db.sqlite` existing).
+* `js/haituo-boot.js` (end of file) runs the fixture for `profile === "signal-main"` only. It refuses to substitute:
+  no `ctx.webviewAttach.handler` is a fatal naming `will-attach-webview`, `waitForAppReady()` waits for the live
+  listener on a real window rather than accepting a stand-in, and `shutdown()` asks the app to quit and then will
+  not claim a clean close while `sql/db.sqlite-wal` or `-shm` still exist. A failure writes `{ok:false,fatal}` and
+  exits 1, because a step that cannot find its door must not read as a pass.
+* `scripts/wa-guest-boot.test.cjs` drives the real boot script with a fake electron whose `BrowserWindow` carries
+  44.1.0's non-configurable getter, whose sessions are cached per partition and expose `storagePath` (there is no
+  `session.partition`), and which intercepts only the fixture module. It asserts `args.electron === view`, that
+  `waitForAppReady()` resolves to the exact listener on the app window, then calls it for a real guest and checks
+  the hardened `webPreferences` — sandbox, context isolation, no node integration, the shipped preload, the
+  workspace argument — so a door that is not the production one cannot pass.
+
 ## Non-negotiables
 
 1. Never edit `src/app/bundles/**`, `background.html`, `stylesheets/manifest.css`, or `src/app/package.json`'s

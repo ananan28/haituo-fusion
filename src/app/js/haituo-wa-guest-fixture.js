@@ -63,8 +63,15 @@ async function run({electron,bootstrap,preloadPath,reportPath,waitForAppReady,sh
   report.ok=!report.errors.length&&report.checks.every(x=>x.ok);
  }catch(error){report.ok=false;report.fatal=String(error.stack||error)}finally{
   host?.destroy();releaseSlow();for(const timer of slowTimers)clearTimeout(timer);
-  try{await shutdown()}catch(error){report.ok=false;report.teardownError=String(error.stack||error)}
-  fs.mkdirSync(path.dirname(reportPath),{recursive:true});fs.writeFileSync(reportPath,JSON.stringify(report,null,2));console.log('WA_GUEST_STARTUP_REPORT',JSON.stringify(report));app.exit(report.ok?0:1);
+  // The verdict is written before teardown, then again after it. 1.6.9 awaited a handle it owned (E_.close() on
+  // the bundle's Database); on the frozen 8.36.0 core the only way to close that database is the app's own quit
+  // path, which may end this process on its own — and a step that lost its report that way would read as a 90s
+  // harness timeout instead of the checks it actually ran. The second write is the authoritative one.
+  const persist=()=>{fs.mkdirSync(path.dirname(reportPath),{recursive:true});fs.writeFileSync(reportPath,JSON.stringify(report,null,2));console.log('WA_GUEST_STARTUP_REPORT',JSON.stringify(report))};
+  persist();
+  try{await shutdown();report.teardownClosed=true}catch(error){report.ok=false;report.teardownError=String(error.stack||error)}
+  persist();
+  app.exit(report.ok?0:1);
  }
 }
 module.exports={run};

@@ -14,7 +14,30 @@ async function evaluate(expression,contextId){const r=await client.call('Runtime
  * died on "Cannot read properties of undefined (reading 'call')" — a harness bug hiding the real one, which was the
  * document CSP refusing every fetch to haituo-bridge://. The world with our layer is the one worth finding first.
  */
-async function apiEvaluate(expression){const probe=async(script,id)=>{try{return await evaluate(script,id)===true}catch{return false}};for(const id of client.contexts)if(await probe("typeof window.Haituo?.call==='function'",id))return await evaluate(expression,id);for(const id of client.contexts)if(await probe("typeof window.SignalContext?.activeWindowService?.isActive==='function'",id))return await evaluate(expression,id);throw Error('TEST_BLOCKED: no injected Haituo world and no SignalContext among the '+client.contexts.size+' inspected execution contexts')}
+async function apiEvaluate(expression){const probe=async(script,id)=>{try{return await evaluate(script,id)===true}catch{return false}};for(const id of client.contexts)if(await probe(DOOR_HAITUO,id))return await evaluate(expression,id);for(const id of client.contexts)if(await probe(DOOR_CORE,id))return await evaluate(expression,id);const worlds=[];for(const id of client.contexts)worlds.push({id:String(id),haituo:await probe(DOOR_HAITUO,id),signalContext:await probe(DOOR_CORE,id)});throw Error('TEST_BLOCKED: no injected Haituo world and no SignalContext among the '+client.contexts.size+' inspected execution contexts: '+JSON.stringify(worlds))}
+/* =========================================== two doors, two script worlds, and a probe must be read at the right one
+ * `window.Haituo.call` belongs to the injected layer (js/haituo-page-preload.js);
+ * `window.SignalContext.activeWindowService` belongs to the publisher's own renderer API
+ * (src/app/bundles/preload/main.js, measured: code unit 34407 builds `gt={activeWindowService:$e,config:De,…}` and
+ * code unit 35999 finishes with `window.SignalContext=yt`). They are not the same execution context, so asking one
+ * world for the other's global does not return undefined because the product is broken — it returns undefined
+ * because the probe knocked on the wrong door. Run 46458737146 is the proof: CHILD-FOCUS-SERVICE used apiEvaluate,
+ * which prefers the Haituo world whenever one exists, and died with
+ * `TypeError: Cannot read properties of undefined (reading 'activeWindowService')` while the service was live.
+ * `coreEvaluate` therefore names the door it needs, measures every world before choosing one, and says so when none
+ * has it. The door a check uses is never inferred from whichever world happened to come first.
+ */
+const DOOR_HAITUO="typeof window.Haituo?.call==='function'";
+const DOOR_CORE="typeof window.SignalContext?.activeWindowService?.isActive==='function'";
+async function pickWorld(target,door){const seen=[];for(const id of target.contexts){let ok=false;try{const r=await target.call('Runtime.evaluate',{expression:door,contextId:id,returnByValue:true});ok=r.result?.value===true}catch{}if(ok)return{id,seen};seen.push(String(id))}return null}
+async function coreEvaluate(target,expression,label){
+ const world=await pickWorld(target,DOOR_CORE);
+ if(!world)throw Error('TEST_BLOCKED: no world of '+(label||'this window')+' exposes window.SignalContext.activeWindowService.isActive (inspected '+target.contexts.size+' execution contexts)');
+ const r=await target.call('Runtime.evaluate',{expression,contextId:world.id,returnByValue:true,awaitPromise:true});
+ if(r.exceptionDetails)throw Error(r.exceptionDetails.exception?.description||r.exceptionDetails.text);
+ return r.result?.value;
+}
+async function readPartition(target){for(const id of target.contexts){try{const r=await target.call('Runtime.evaluate',{expression:`window.Haituo?.partition||''`,contextId:id,returnByValue:true});if(String(r.result?.value||''))return r.result.value}catch{}}return null}
 /* =========================================== the door the 1.7.5 renderer actually has
  * The splice era hung the main-process API off window.SignalContext: caishengGetTranslationConfig,
  * caishengSetTranslationConfig, caishengLaunchSignalProfile, caishengSyncSignalProfile, caishengEditAccountLabel,
@@ -25,7 +48,7 @@ async function apiEvaluate(expression){const probe=async(script,id)=>{try{return
  * haituo-bridge answers over the privileged scheme. Same routes, same assertions, real door.
  *
  * SignalContext itself is Signal's own contextBridge and stays live for what Signal exposes there
- * (activeWindowService at bundles/preload/main.js:34411), which is why the focus check keeps using it.
+ * (activeWindowService at bundles/preload/main.js:34407), which is why the focus check keeps using it.
  */
 async function bridgeCall(name,payload){const value=await apiEvaluate(`window.Haituo.call(${JSON.stringify(name)},${JSON.stringify(payload===undefined?null:payload)})`);if(value&&value.ok===false&&value.error)throw Error('bridge '+name+': '+String(value.error).slice(0,200));return value}
 const snapshot=`(()=>{const visible=e=>!!e&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'&&getComputedStyle(e).display!=='none';return{shell:!!document.querySelector('.CaishengPlatformShell'),loading:[...document.querySelectorAll('.app-loading-screen')].some(visible),installed:[...document.querySelectorAll('[class*=InstallScreen],.inbox')].some(visible),visibility:document.visibilityState,settings:!!document.querySelector('.CaishengPlatformShell__settings'),bridge:typeof window.Haituo?.call==='function',bootMarker:document.documentElement.getAttribute('data-haituo-boot'),badge:!!document.getElementById('haituo-boot-badge'),badgeText:(document.getElementById('haituo-boot-badge')||{}).textContent||null,bridgeError:window.Haituo?.bridgeError||null,bootState:window.Haituo?.bootState||null,partition:window.Haituo?.partition||null,strips:document.querySelectorAll('.CaishengMessageTranslation').length,haituo:typeof window.Haituo,call:typeof window.Haituo?.call,profile:window.Haituo?.profile||null,pending:(window.Haituo?.boot?.pendingFeatures||[]).join(','),bootInfo:window.Haituo?.boot?{release:window.Haituo.boot.release,electron:window.Haituo.boot.electron,signal:window.Haituo.boot.signalProtocolVersion}:null,transport:window.Haituo?.transport||null,door:window.haituoPagePreload?.door||null,doorSignalPreload:window.haituoPagePreload?.signalPreload||null,doorRelay:window.haituoPagePreload?.relay||null}})()`;
@@ -198,8 +221,18 @@ async function start(){const logFile=path.join(out,'inprocess-'+report.checks.le
  let state;const deadline=Date.now()+30000;while(Date.now()<deadline){state=await evaluate(snapshot);if(state.shell&&state.installed&&!state.loading)break;await pause(500)}return state}
 
 function fileEvidence(stage){const item={stage,profile,files:[]};const roots=[profile,path.join(os.homedir(),'Library/Application Support/Haituo'),path.join(process.env.APPDATA||os.tmpdir(),'Haituo')];for(const base of roots){for(const name of ['Local State','config.json','translation-settings.json']){const file=path.join(base,name);if(fs.existsSync(file)){const bytes=fs.readFileSync(file);let data;try{data=JSON.parse(bytes)}catch{}item.files.push({file,size:bytes.length,hash:require('node:crypto').createHash('sha256').update(bytes).digest('hex'),encrypted:data?.haituoEncrypted===1,cryptoKeyHash:data?.os_crypt?.encrypted_key?require('node:crypto').createHash('sha256').update(data.os_crypt.encrypted_key).digest('hex'):undefined})}}}report.files??=[];report.files.push(item)}
+/* The embedded account's own data directory, i.e. the userData js/haituo-boot.js redirects for a child process.
+ * Both platform spellings are listed because the same helper has to work on either runner, and the caller picks the
+ * one that actually holds a database. This is NOT the pane's session partition: the pane (shell process, its own
+ * persist:haituo-signal-<id> session) and the backend process (its own userData) are two storages, and an
+ * attachment file belongs to the second one — the core's `attachment://` handler resolves the disposition against
+ * `app.getPath('userData')`, which for a child is this directory.
+ */
+function childProfileRoots(id){
+ return [path.join(os.homedir(),'Library/Application Support/Haituo/SignalProfiles',id),path.join(process.env.APPDATA||os.tmpdir(),'Haituo/SignalProfiles',id)];
+}
 function collectStartupLogs(){
- const childRoots=[path.join(os.homedir(),'Library/Application Support/Haituo/SignalProfiles/signal-ci-inprocess'),path.join(process.env.APPDATA||os.tmpdir(),'Haituo/SignalProfiles/signal-ci-inprocess')];
+ const childRoots=childProfileRoots('signal-ci-inprocess');
  /* Two different storages have to exist for an embedded account, and only reading both tells them apart: the child
   * PROCESS keeps its SQLCipher database under Haituo/SignalProfiles/<id> (js/haituo-boot.js redirects userData),
   * while the embedded PANE lives in the shell process and owns the partitioned session under the shell's own
@@ -223,8 +256,28 @@ function windowsProcessInventory(){
  const script="[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new(); @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -eq $env:HAITUO_QA_PROCESS_EXE } | ForEach-Object { $kind='main'; if($_.CommandLine -match '--type=renderer'){$kind='renderer'}elseif($_.CommandLine -match '--type=gpu-process'){$kind='gpu'}elseif($_.CommandLine -match '--type=utility'){$kind='utility'}elseif($_.CommandLine -match '--caisheng-profile='){$kind='signal-backend'}; [PSCustomObject]@{pid=$_.ProcessId;parent=$_.ParentProcessId;kind=$kind;workingSetMB=[Math]::Round([double]$_.WorkingSetSize/1MB,1)} }) | ConvertTo-Json -Compress";
  const text=cp.execFileSync('powershell.exe',['-NoProfile','-Command',script],{encoding:'utf8',timeout:15000,env:{...process.env,HAITUO_QA_PROCESS_EXE:app}}).trim().replace(/^\uFEFF/,'');const rows=JSON.parse(text||'[]');return Array.isArray(rows)?rows:[rows];
 }
-async function check(id,work){try{const result=await work();report.checks.push({id,ok:true,result})}catch(e){report.checks.push({id,ok:false,error:String(e.stack||e)})}}
-(async()=>{try{
+/* The same inventory on both platforms. The PowerShell version above could only run on Windows, so run
+ * 46458737146 skipped STOPPED-PROFILE-HAS-NO-BACKEND-PROCESS on macOS entirely: a backend that outlived its
+ * account would have been invisible there. `ps -axo pid=,ppid=,args=` carries the same three distinguishing
+ * switches (--caisheng-profile=, --type=…) inside argv[0..n], and the bundle's own binary lives under
+ * <海拓.app>/Contents/MacOS, so a row belongs to this product only when its command starts with that path —
+ * the runner's other Electron processes stay out.
+ */
+const macBinary=mac?path.join(app,'Contents','MacOS'):null;
+function processInventory(){
+ if(!mac)return windowsProcessInventory();
+ const text=cp.execFileSync('/bin/ps',['-axo','pid=,ppid=,args='],{encoding:'utf8',timeout:15000});
+ const rows=[];
+ for(const line of text.split('\n')){
+  const m=/^\s*(\d+)\s+(\d+)\s+(.*)$/u.exec(line);if(!m)continue;
+  const args=m[3];if(!args.startsWith(macBinary))continue;
+  const tail=args.slice(macBinary.length);
+  const kind=/--type=renderer/u.test(tail)?'renderer':/--type=gpu-process/u.test(tail)?'gpu':/--type=utility/u.test(tail)?'utility':/--type=/.u.test(tail)?'other-child':/--caisheng-profile=/u.test(tail)?'signal-backend':'main';
+  rows.push({pid:Number(m[1]),parent:Number(m[2]),kind,workingSetMB:null,args:head(tail,140)});
+ }
+ return rows;
+}
+async function check(id,work){try{const result=await work();report.checks.push({id,ok:true,result})}catch(e){report.checks.push({id,ok:false,error:String(e.stack||e)})}}(async()=>{try{
  await check('MAIN-DEFAULT-EMBEDDED-START',async()=>{const state=await start();report.bootNotes=bootNotes(report.logFile);if(!state.installed||state.loading)throw Error(JSON.stringify(state));return state});
  /* ================================================ the round trip every feature depends on
   * Nothing in the injection layer reaches the main process except window.Haituo.call, so if this fetch fails the
@@ -311,9 +364,11 @@ async function check(id,work){try{const result=await work();report.checks.push({
     if(cfg?.inputTranslationProvider!=='google-cloud'||!String(cfg.googleCloudApiKey||'').startsWith('__HAITUO_REDACTED__')||!String(cfg.translationPools?.primary?.[0]?.apiKey||'').startsWith('__HAITUO_REDACTED__'))throw Error('Child did not receive redacted Google configuration before use');
     return{inputProvider:'google-cloud',googleKeyPresent:true,poolKeyPresent:true,rendererSecretsRedacted:true};
    });
-   if(!mac)await check('CHILD-LAUNCH-IDEMPOTENT-PROCESS-INVENTORY',async()=>{
+   await check('CHILD-LAUNCH-IDEMPOTENT-PROCESS-INVENTORY',async()=>{
+    // Windows proved this in run 46458737146. The inventory now exists for the macOS bundle too, so the second
+    // launch is pinned on both platforms instead of only on the one where PowerShell could run.
     await bridgeCall('launch-signal-profile',{id:'signal-ci-inprocess'});await bridgeCall('launch-signal-profile',{id:'signal-ci-inprocess'});
-    const rows=windowsProcessInventory(),backends=rows.filter(x=>x.kind==='signal-backend');if(backends.length!==1)throw Error('Repeated launch did not retain exactly one backend: '+JSON.stringify(rows));return{backends:backends.length,processes:rows};
+    const rows=processInventory(),backends=rows.filter(x=>x.kind==='signal-backend');if(backends.length!==1)throw Error('Repeated launch did not retain exactly one backend: '+JSON.stringify(rows));return{platform:process.platform,backends:backends.length,processes:rows};
    });
    await check('CHILD-FOCUS-SERVICE',async()=>{
     // Let the hidden backend's legacy 10s focus timer fire; it must not
@@ -321,9 +376,15 @@ async function check(id,work){try{const result=await work();report.checks.push({
     // both sides before comparing: Signal also has a separate 15s idle cutoff.
     await pause(10500);
     const selectedInUI=await evaluate(`document.querySelector('button[data-caisheng-tab-workspace="signal-ci-inprocess"]')?.getAttribute('aria-pressed')==='true'`);if(!selectedInUI)throw Error('Focus comparison requires the child tab to be selected');
-    const parentActive=await apiEvaluate(`(()=>{document.dispatchEvent(new MouseEvent('mousemove',{bubbles:true}));return window.SignalContext.activeWindowService.isActive()})()`);let childActive;
-    for(const contextId of childClient.contexts){const result=await childClient.call('Runtime.evaluate',{expression:`(()=>{if(!String(window.Haituo?.partition||'').includes('signal-ci-inprocess'))return null;document.dispatchEvent(new MouseEvent('mousemove',{bubbles:true}));return window.SignalContext.activeWindowService.isActive()})()`,contextId,returnByValue:true});if(typeof result.result?.value==='boolean'){childActive=result.result.value;break;}}
-    if(typeof parentActive!=='boolean'||childActive!==parentActive)throw Error('Embedded focus does not match parent '+JSON.stringify({parentActive,childActive}));return{parentActive,childActive,selectedInUI};
+    // Both sides are asked through the core's own world, so the comparison is between the same measurement taken by
+    // the same API in two windows — see the DOOR_CORE note above (run 46458737146 read the shell in the injected
+    // world, where window.SignalContext is legitimately absent, and called that a product failure).
+    const readActive=target=>coreEvaluate(target,`(()=>{document.dispatchEvent(new MouseEvent('mousemove',{bubbles:true}));return window.SignalContext.activeWindowService.isActive()})()`,target===client?'the shell window':'the embedded pane');
+    const parentActive=await readActive(client);
+    const childPartition=await readPartition(childClient);
+    if(!String(childPartition||'').includes('signal-ci-inprocess'))throw Error('The pane whose focus is being compared never identified its own partition, got '+JSON.stringify(childPartition));
+    const childActive=await readActive(childClient);
+    if(typeof parentActive!=='boolean'||typeof childActive!=='boolean'||childActive!==parentActive)throw Error('Embedded focus does not match parent '+JSON.stringify({parentActive,childActive,childPartition,selectedInUI}));return{parentActive,childActive,selectedInUI,childPartition,door:'window.SignalContext.activeWindowService.isActive(), read in the world that owns it'};
    });
    await check('CHILD-VIEW-BOUNDS-UPDATE',async()=>{
     const sizes=[];
@@ -357,38 +418,80 @@ async function check(id,work){try{const result=await work();report.checks.push({
     const result=await operation;if(result.error)throw result.error;if(result.value!==null)throw Error('Account label cancel did not return null');return{shown:true,cancelled:true};
    });
    await check('CHILD-PARTITION-MEDIA-AND-SYMBOL-FONT',async()=>{
-    /* The isolated storage root of an embedded account is its session partition: the view is created with
-     * `partition: 'persist:haituo-signal-<id>'` (js/haituo-child-routes.js launchProfile) and Electron keeps that
-     * session's files under <user-data-dir>/Partitions/<name>, where <name> is MakePartitionName(partition): the
-     * `persist:` prefix is dropped (electron_api_session.cc:1744) and what the filesystem cannot hold is sanitised.
-     * The splice-era page had SignalContext.config.userDataPath; on this core the renderer bundle carries no such
-     * key at all (measured: 0 occurrences of userDataPath), so the page publishes what its own Session says —
-     * partition, the proof behind it, and storagePath — and the directory has to exist before a fixture is written.
+    /* Two storages, and the fixture has to go into the right one.
+     * The PANE is isolated by session: the view is created with `partition: 'persist:haituo-signal-<id>'`
+     * (js/haituo-child-routes.js launchProfile) and Electron keeps that session under <user-data-dir>/Partitions/
+     * <name>, where <name> is MakePartitionName(partition) — the `persist:` prefix dropped
+     * (electron_api_session.cc:1744) and what the filesystem cannot hold sanitised. The page publishes what its own
+     * Session says (partition, the proof behind it, storagePath) because the splice-era
+     * SignalContext.config.userDataPath is gone: measured 0 occurrences of `userDataPath` in the renderer bundle.
+     * `attachment://`, though, is not resolved against the pane's session. The core joins the disposition directory
+     * onto the userData of the process that registered the handler (bundles/main.js code unit 119835
+     * `f.protocol.handle('attachment',Ot)`, and inside Ot `join(c,…)` with c one of
+     * attachments/drafts/stickers/avatarData), and for an embedded account that process is the backend, whose
+     * userData is Haituo/SignalProfiles/<id>. Writing the fixture into the partition folder would therefore prove
+     * nothing: the pane would be served from — or refused by — files it does not own. So the media fixtures are
+     * written where the backend keeps them, and the pane folder stays measured as the session-isolation proof.
      */
     let identity=null;
     for(const contextId of childClient.contexts){try{const r=await childClient.call('Runtime.evaluate',{expression:`(()=>{const h=window.Haituo;return{partition:h?.partition||null,proof:h?.partitionProof||null,storage:h?.storagePath||null}})()`,contextId,returnByValue:true});if(r.result?.value?.partition){identity=r.result.value;break}}catch{}}
     if(!identity?.partition?.startsWith('persist:haituo-signal-'))throw Error('Child page published no isolated partition, got '+JSON.stringify(identity));
     if(!['session-identity','storage-path'].includes(identity.proof))throw Error('The child partition was never proven, got '+JSON.stringify(identity));
     const partition=identity.partition;
-    const root=identity.storage||path.join(profile,'Partitions',partition.replace(/^persist:/u,''));
-    if(!fs.existsSync(root))throw Error('Refuse media fixture: the partition directory is absent at '+root);
-    if(!root.includes('signal-ci-inprocess'))throw Error('Refuse media fixture outside isolated profile: '+root);
+    const paneRoot=identity.storage||path.join(profile,'Partitions',partition.replace(/^persist:/u,''));
+    if(!fs.existsSync(paneRoot))throw Error('Refuse media fixture: the pane session directory is absent at '+paneRoot);
+    if(!paneRoot.includes('signal-ci-inprocess'))throw Error('Refuse media fixture outside isolated profile: '+paneRoot);
+    const root=childProfileRoots('signal-ci-inprocess').find(dir=>fs.existsSync(path.join(dir,'sql','db.sqlite')));
+    if(!root)throw Error('The embedded account owns no database directory, so it has no attachment store to serve from: '+JSON.stringify(childProfileRoots('signal-ci-inprocess')));
+    /* The shell must own none of these file names. That is what makes the result mean "served by this account's
+     * backend": a pane answered by the shell's own handlers could not find the fixture, and a fixture present in
+     * both stores could not tell the two apart.
+     */
+    const shadowed=['attachments.noindex','drafts.noindex','stickers.noindex','avatars.noindex']
+      .map(dir=>path.join(profile,dir,'haituo-media-ci.png')).filter(file=>fs.existsSync(file));
+    if(shadowed.length)throw Error('Refuse media fixture: the shell already owns '+shadowed[0]+', so the two stores could not be told apart');
     const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC','base64');
     const fixtures=[['attachment','attachments.noindex'],['draft','drafts.noindex'],['sticker','stickers.noindex'],['avatarData','avatars.noindex']];
+    const fontUrl='asset:///fonts/signal-symbols/SignalSymbolsVariable.woff2';
     try{
      for(const [kind,dir] of fixtures){fs.mkdirSync(path.join(root,dir),{recursive:true});fs.writeFileSync(path.join(root,dir,'haituo-media-ci.png'),png)}
+     /* Each request is measured and kept, rather than the first throw escaping as one anonymous
+      * `NetworkError: A network error occurred.` — which is exactly how run 46458737146 reported this, on both
+      * platforms, leaving the reader to guess between the `asset` font and the four `attachment` dispositions.
+      * They are different schemes with the same constraint: an Electron protocol handler belongs to one session
+      * (docs/api/protocol.md: "if you define a `partition` or `session` on your browserWindow's webPreferences …
+      * your custom protocol will not work if you just use electron.protocol.XXX"), while bundles/main.js registers
+      * all three that way (measured: `f.protocol.handle('emoji',…)` code unit 581703, `…('asset',…)` 583475,
+      * `f.protocol.handle('attachment',Ot)` 119835). So the pane on persist:haituo-signal-<id> is servable only if
+      * js/haituo-signal-media.js install() registered on that session and the backend answered with the handler
+      * capture() recorded in installChild(). A missing registration here is a product gap, not a fixture problem.
+      */
      const expression=`(async()=>{
-      const font=await new FontFace('HaituoSymbolProbe','url("asset:///fonts/signal-symbols/SignalSymbolsVariable.woff2")').load();document.fonts.add(font);if(font.status!=='loaded')throw Error('Symbol font failed');
-      const results=[];
+      const measure={font:{url:${JSON.stringify(fontUrl)}},images:[]};
+      try{
+       const font=await new FontFace('HaituoSymbolProbe','url("${fontUrl}")').load();document.fonts.add(font);
+       measure.font={url:${JSON.stringify(fontUrl)},ok:font.status==='loaded',status:font.status};
+      }catch(error){measure.font={url:${JSON.stringify(fontUrl)},ok:false,error:String(error.name+': '+error.message)}}
       for(const disposition of ['attachment','draft','sticker','avatarData']){
        const url='attachment://v1/haituo-media-ci.png?contentType=image%2Fpng&size=${png.length}&disposition='+disposition;
-       const response=await fetch(url);if(!response.ok||response.headers.get('content-type')!=='image/png')throw Error('Media response failed '+disposition);
-       const bytes=await response.arrayBuffer();const image=new Image();image.src=url;await image.decode();if(image.naturalWidth!==1||bytes.byteLength!==${png.length})throw Error('Media decode failed '+disposition);
-       results.push({disposition,width:image.naturalWidth,bytes:bytes.byteLength});
+       try{
+        const response=await fetch(url);const bytes=await response.arrayBuffer();
+        const image=new Image();image.src=url;await image.decode();
+        measure.images.push({disposition,url,ok:response.ok&&response.headers.get('content-type')==='image/png'&&bytes.byteLength===${png.length}&&image.naturalWidth===1,status:response.status,contentType:response.headers.get('content-type'),bytes:bytes.byteLength,width:image.naturalWidth});
+       }catch(error){measure.images.push({disposition,url,ok:false,error:String(error.name+': '+error.message)})}
       }
-      return{font:font.status,images:results,fixtureOnly:true,realAccountSend:'UNTESTED'};
+      return measure;
      })()`;
-     const result=await childClient.call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(result.exceptionDetails)throw Error(result.exceptionDetails.exception?.description||result.exceptionDetails.text);return result.result.value;
+     const result=await childClient.call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});
+     if(result.exceptionDetails)throw Error(result.exceptionDetails.exception?.description||result.exceptionDetails.text);
+     const measured=result.result?.value||{};
+     const failures=[];
+     if(!measured.font||measured.font.ok!==true)failures.push(Object.assign({scheme:'asset',what:'symbol font'},measured.font||{ok:false,error:'the page returned no measurement for it'}));
+     for(const entry of measured.images||[])if(entry.ok!==true)failures.push(Object.assign({scheme:'attachment'},entry));
+     if(failures.length)throw Error('Embedded pane on '+partition+' could not load its own files: '+JSON.stringify(failures).slice(0,700)
+       +' | measured: '+JSON.stringify(measured).slice(0,600)
+       +' | what to fix: the pane session must carry the backend\'s own attachment/asset handlers (js/haituo-signal-media.js install + js/haituo-child-routes.js installChild capture)');
+     return{font:measured.font,images:measured.images,servedFrom:root,paneSessionRoot:paneRoot,fixtureOnly:true,realAccountSend:'UNTESTED'};
     }finally{for(const [,dir] of fixtures)fs.rmSync(path.join(root,dir,'haituo-media-ci.png'),{force:true})}
    });
    await check('CHILD-VIEW-SCREENSHOT',async()=>{const screenshot=await childClient.call('Page.captureScreenshot',{format:'png'});fs.writeFileSync(path.join(out,'inprocess-child.png'),Buffer.from(screenshot.data,'base64'));return{file:'inprocess-child.png'}});
@@ -413,9 +516,51 @@ async function check(id,work){try{const result=await work();report.checks.push({
    throw Error('Refreshed embedded renderer did not initialize. New pages seen: '+JSON.stringify(seen.slice(-4)).slice(0,900)+' | pages before refresh: '+before.length);
   });
   await check('SWITCH-BACK-TO-MAIN',async()=>{await evaluate(`document.querySelector('button[data-caisheng-tab-workspace="signal-main"]').click()`);await pause(200);if(!await evaluate(`document.querySelector('button[data-caisheng-tab-workspace="signal-main"]')?.getAttribute('aria-pressed')==='true'`))throw Error('Main tab was not selected');return{selectedInUI:true}});
-  await check('CHILD-PROFILE-STOP',async()=>{const result=await bridgeCall('stop-signal-profile',{id:'signal-ci-inprocess'});if(result!==true)throw Error('Child backend did not shut down gracefully: '+JSON.stringify(result).slice(0,200));return result});
-  if(!mac)await check('STOPPED-PROFILE-HAS-NO-BACKEND-PROCESS',async()=>{const rows=windowsProcessInventory();if(rows.some(x=>x.kind==='signal-backend'))throw Error('Stopped profile still owns a backend process');return{backends:0,processes:rows}});
+  await check('CHILD-PROFILE-STOP',async()=>{
+   /* stopEmbeddedProfile gives the backend 6s to close its own database before it terminates the process
+    * (js/haituo-child-routes.js:1123), which sits right against this harness's 7s per-call CDP ceiling. Run
+    * 46458737146 lost that race on macOS: `CDP timeout Runtime.evaluate`, and the settings restore in the finally
+    * block then reported its own TEST_BLOCKED over the top of it, so the run named neither problem. The call is
+    * therefore left running in the page and its outcome polled for. The gate is unchanged — the route still has to
+    * answer exactly `true`, meaning the backend exited on its own — and the marker travels on the <html> dataset
+    * rather than a JS global, because that is the one place both script worlds of this document can see it (the
+    * same reason CHILD-VIEW-BOOTSTRAP publishes its identity there).
+    */
+   await apiEvaluate(`(()=>{const el=document.documentElement;el.dataset.haituoStop='pending';const at=Date.now();window.Haituo.call('stop-signal-profile',{id:'signal-ci-inprocess'}).then(v=>{el.dataset.haituoStop='done|'+String(v)+'|'+(Date.now()-at)+'ms'},e=>{el.dataset.haituoStop='error|'+String(e&&e.message||e).slice(0,140)+'|'+(Date.now()-at)+'ms'});return true})()`);
+   const deadline=Date.now()+40000;let marker=null;const backendsWhileWaiting=[];
+   while(Date.now()<deadline){
+    marker=await evaluate(`(()=>{const v=document.documentElement.dataset.haituoStop||'';return v&&v!=='pending'?v:null})()`);
+    if(marker)break;
+    backendsWhileWaiting.push(processInventory().filter(x=>x.kind==='signal-backend').length);
+    await pause(500);
+   }
+   if(!marker)throw Error('stop-signal-profile never answered within 40s; backend processes seen while waiting: '+JSON.stringify(backendsWhileWaiting.slice(-12)));
+   const [state,value,elapsed]=String(marker).split('|');
+   if(state==='error')throw Error('stop-signal-profile rejected: '+value+' (after '+elapsed+')');
+   if(state!=='done'||value!=='true')throw Error('Child backend did not shut down gracefully: '+String(marker).slice(0,200));
+   return{graceful:true,elapsed,backendsWhileWaiting:backendsWhileWaiting.slice(-6)};
+  });
+  await check('STOPPED-PROFILE-HAS-NO-BACKEND-PROCESS',async()=>{
+   const deadline=Date.now()+20000;let rows=processInventory();
+   while(Date.now()<deadline&&rows.some(x=>x.kind==='signal-backend')){await pause(500);rows=processInventory()}
+   const left=rows.filter(x=>x.kind==='signal-backend');
+   if(left.length)throw Error('Stopped profile still owns a backend process: '+JSON.stringify(left).slice(0,400));
+   return{platform:process.platform,backends:0,mainProcesses:rows.filter(x=>x.kind==='main').length,renderers:rows.filter(x=>x.kind==='renderer').length,rows};
+  });
  }
 }catch(error){report.fatal=String(error.stack||error)}finally{
- if(previousTranslationSettings&&client)try{const current=await bridgeCall('caisheng.get-translation-config');const restore={...previousTranslationSettings,__v:current.__v};await bridgeCall('caisheng.set-translation-config',restore)}catch(error){report.fatal=String(error.stack||error)}
+ if(previousTranslationSettings&&client)try{
+  /* The settings restore is cleanup, and it used to write report.fatal over whatever the failing check had just
+   * recorded — run 46458737146 on macOS reported only
+   * `TEST_BLOCKED: no injected Haituo world and no SignalContext among the 2 inspected execution contexts`, which
+   * was true of this call and said nothing about CHILD-PROFILE-STOP losing the harness's 7s CDP ceiling. The
+   * primary failure is now kept and this is added to it, and the page is given a moment to answer again before the
+   * cleanup itself is called a failure. Not restoring the seeded settings is still fatal: it is the machine's own
+   * CI profile, but a run that cannot undo what it did must not read as clean.
+   */
+  let current=null;
+  for(let attempt=0;attempt<4&&!current;attempt++){try{current=await bridgeCall('caisheng.get-translation-config')}catch{await pause(2500)}}
+  if(!current)throw Error('the page never answered again, so the seeded translation settings could not be read back');
+  await bridgeCall('caisheng.set-translation-config',{...previousTranslationSettings,__v:current.__v});
+ }catch(error){const line='SETTINGS-RESTORE: '+String(error.message||error);report.fatal=report.fatal?report.fatal+'\n'+line:line}
  collectStartupLogs();await stop();report.ok=!report.fatal&&report.checks.every(x=>x.ok);const pageErrors=(report.errors||[]).map(entry=>scrub(describeError(entry)));const counts=new Map();for(const line of pageErrors)counts.set(line,(counts.get(line)||0)+1);report.pageErrorSummary=[...counts].map(([line,count])=>count+'× '+line).sort((a,b)=>b.localeCompare(a)).slice(0,12);fs.writeFileSync(path.join(out,'inprocess-native.json'),JSON.stringify(report,null,2));console.log('INPROCESS_NATIVE_SUMMARY',JSON.stringify({ok:report.ok,checks:report.checks,fatal:report.fatal,bootNotes:report.bootNotes,pageErrors:pageErrors.length,pageErrorSummary:report.pageErrorSummary,childDatabases:report.childDatabases,partitions:report.partitions}));process.exitCode=report.ok?0:1}})();

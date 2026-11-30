@@ -693,4 +693,125 @@ try {
   note("web-contents-created hook unavailable: " + error.message);
 }
 
+/* ------------------------------------------------- the WhatsApp guest fixture, step 13 of resident165.yml
+ * scripts/wa-guest-native-check.cjs launches the packaged app with HAITUO_WA_GUEST_TEST=1 and
+ * HAITUO_WA_GUEST_REPORT=<path>, then reads that JSON and fails unless it says ok. 1.6.9 answered the same two
+ * variables from inside the bundle (old-main.js code unit 1283194), where the three things the fixture needs were
+ * bundle locals: `HaituoWABootstrap`, the named `haituoAttachWebviewHandler` read back off the app window, and
+ * `E_.close()` — the core's Database, constructed at code unit 1051473. `bundles/**` is byte-frozen in 1.7.5, so
+ * those locals no longer exist to be reached; the same three live objects are published instead by
+ * js/haituo-child-routes.js as ctx.webviewAttach, and the readiness moment is measured the way the embedded
+ * account announce measures it (`sql/db.sqlite` present and the publisher's get-config handler registered).
+ *
+ * What this does NOT do is fake a pass. A fixture that cannot find a real window carrying the production
+ * listener, or cannot find the database, throws — and the throw lands in the report as `fatal`, which the harness
+ * turns into a failed build step. This is the only reason the app is allowed to exit by itself here.
+ */
+if (process.env.HAITUO_WA_GUEST_TEST === "1" && profile === "signal-main") {
+  const fixtureReport = process.env.HAITUO_WA_GUEST_REPORT || (() => {
+    try {
+      return path.join(electron.app.getPath("temp"), "haituo-wa-guest-startup.json");
+    } catch {
+      return path.join(require("node:os").tmpdir(), "haituo-wa-guest-startup.json");
+    }
+  })();
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const reportFailure = error => {
+    const message = String((error && error.stack) || error);
+    console.error("[haituo-wa-fixture] " + message);
+    try {
+      fs.mkdirSync(path.dirname(fixtureReport), { recursive: true });
+      fs.writeFileSync(fixtureReport, JSON.stringify({
+        scope: "REAL_ELECTRON_SIX_WEBVIEWS_SYNTHETIC_PAGES",
+        realAccount: "UNTESTED",
+        versions: process.versions,
+        checks: [],
+        errors: [],
+        events: [],
+        ok: false,
+        fatal: message,
+      }, null, 2));
+    } catch (writeError) {
+      console.error("[haituo-wa-fixture] could not write " + fixtureReport + ": " + writeError.message);
+    }
+    try {
+      electron.app.exit(1);
+    } catch {
+      process.exit(1);
+    }
+  };
+  // 1.6.9's lookup, kept: the handler is taken off a live window, so a green fixture is proof the production
+  // listener is actually attached to the app's own window and not only constructed in a closure. `attachWebview`
+  // is this release's registered listener; `haituoAttachWebviewHandler` is the name inside it.
+  const HANDLER_NAMES = ["attachWebview", "haituoAttachWebviewHandler"];
+  const productionHandler = () => {
+    for (const win of electron.BrowserWindow.getAllWindows()) {
+      try {
+        if (!win || win.isDestroyed() || typeof win.webContents.listeners !== "function") continue;
+        const found = win.webContents.listeners("will-attach-webview").find(fn => HANDLER_NAMES.includes(fn && fn.name));
+        if (found) return found;
+      } catch {
+        // A window torn down between getAllWindows and the read is not the one to learn from.
+      }
+    }
+    return null;
+  };
+  electron.app.whenReady().then(async () => {
+    const attach = ctx.webviewAttach;
+    if (!attach || typeof attach.handler !== "function" || !attach.bootstrap) {
+      throw Error("js/haituo-child-routes.js installed no will-attach-webview handler, so the fixture would be "
+        + "hardening guests through a door that does not exist in this build");
+    }
+    return require("./haituo-wa-guest-fixture.js").run({
+      electron,
+      bootstrap: attach.bootstrap,
+      preloadPath: attach.preloadPath,
+      reportPath: fixtureReport,
+      waitForAppReady: async () => {
+        const end = Date.now() + 45000;
+        let state = attach.backendState();
+        let handler = productionHandler();
+        while (!(state.up && handler) && Date.now() < end) {
+          await wait(50);
+          state = attach.backendState();
+          handler = productionHandler();
+        }
+        if (!state.up) {
+          throw Error("Application database initialization did not start or failed: "
+            + (state.dir ? "no " + state.sqlFile : "this process has no userData directory")
+            + " with " + state.handlers + " get-config handler(s) registered");
+        }
+        if (!handler) {
+          throw Error("Production webview attach handler unavailable: no live window carries "
+            + HANDLER_NAMES.join(" or ") + " as a will-attach-webview listener");
+        }
+        return handler;
+      },
+      // 1.6.9 awaited E_.close() on the bundle's Database. The core owns that handle now, so the same outcome is
+      // asked for through the app's own shutdown and then measured: SQLite removes sql/db.sqlite-wal and -shm when
+      // the connection closes, and those two files are in the core's own fsync list (js/haituo-child-routes.js:576).
+      shutdown: async () => {
+        const dir = attach.backendState().dir;
+        const pending = ["sql/db.sqlite-wal", "sql/db.sqlite-shm"];
+        electron.app.quit();
+        const end = Date.now() + 15000;
+        let left = pending;
+        while (Date.now() < end) {
+          left = pending.filter(name => {
+            try {
+              return dir && fs.existsSync(path.join(dir, name));
+            } catch {
+              return false;
+            }
+          });
+          if (!left.length) return;
+          await wait(250);
+        }
+        throw Error("Application database never closed: " + left.join(", ") + " was still present in "
+          + (dir || "an unknown userData directory") + " 15s after app.quit()");
+      },
+    });
+  }).catch(reportFailure);
+}
+
 

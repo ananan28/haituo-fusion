@@ -8,6 +8,44 @@ function createRegistry(){
  const handlers=new Map();
  return {handlers,handle(protocol,scheme,handler){if(!SCHEMES.has(scheme))throw Error('Unsupported media scheme');const result=protocol.handle(scheme,handler);handlers.set(scheme,handler);return result;}};
 }
+/* Why this module exists at all: Electron scopes a protocol registration to one session — docs/api/protocol.md,
+ * "if you define a `partition` or `session` on your browserWindow's webPreferences, then that window will use a
+ * different session and your custom protocol will not work if you just use electron.protocol.XXX". The publisher
+ * registers exactly that way (src/app/bundles/main.js, measured: `f.protocol.handle('attachment',Ot)` at code unit
+ * 119835, `f.protocol.handle('asset',…)` at 583475, `f.protocol.handle('emoji',…)` at 581703), so the shell's own
+ * window answers media requests and an embedded pane on `persist:haituo-signal-<id>` gets none of them: the fetch
+ * fails as `NetworkError: A network error occurred.` and the symbol font never loads.
+ *
+ * `install()` therefore registers the three schemes on the pane's session and forwards. What it forwards to has to
+ * be the core's own handler in the account's backend process — that process owns the SQLCipher key and the
+ * attachment directories, and only `Ot` knows the disposition→directory map, the `weakReference` rule and the
+ * decrypt path. A reimplementation here would be a second authority able to diverge from a byte-frozen bundle, so
+ * this function takes the real one by watching it being registered: `bundles/main.js` is required after
+ * js/haituo-boot.js installs the layers, so wrapping `protocol.handle` in the child records exactly the functions
+ * the publisher hands Electron. `serve()` then answers the pane with them, and nothing about the file layout or the
+ * crypto is duplicated in this file.
+ *
+ * Returns {handlers, patched, already, error} — `handlers` is the live map serve() reads, `patched` says the wrap
+ * took (a non-writable `handle` would leave it false), and `already` lists schemes the publisher had registered
+ * before this wrapper existed, which is the one state where a media request can legitimately not be answerable.
+ */
+function capture(protocol,observe){
+ const handlers=new Map();
+ const result={handlers,patched:false,already:[],error:'',restore(){}};
+ if(!protocol||typeof protocol.handle!=='function'){result.error='protocol.handle is not a function';return result}
+ for(const scheme of SCHEMES){try{protocol.isProtocolHandled?.(scheme)&&result.already.push(scheme)}catch{}}
+ const original=protocol.handle;
+ try{
+  protocol.handle=function haituoCaptureHandle(scheme,handler,...rest){
+   const name=String(scheme);
+   if(SCHEMES.has(name)&&typeof handler==='function'){handlers.set(name,handler);try{observe?.(name)}catch{}}
+   return original.call(this,scheme,handler,...rest);
+  };
+  result.patched=true;
+  result.restore=()=>{if(protocol.handle!==original){try{protocol.handle=original}catch{}}};
+ }catch(error){result.error=error.message}
+ return result;
+}
 function serve(endpoint,handlers){
  const streams=new Map();
  const send=message=>new Promise((resolve,reject)=>{if(!endpoint.connected)return reject(Error('Backend disconnected'));endpoint.send({type:CHANNEL,...message},error=>error?reject(error):resolve());});
@@ -73,4 +111,4 @@ function install(session,child){
  }));
  return {dispose(){if(disposed)return;for(const id of requests.keys()){try{send({id,op:'cancel'})}catch{}fail(id)}disposed=true;child.removeListener('message',listener);child.removeListener('exit',unavailable);child.removeListener('disconnect',unavailable);for(const scheme of SCHEMES)session.protocol.unhandle(scheme);}};
 }
-module.exports={createRegistry,serve,install};
+module.exports={createRegistry,capture,serve,install,SCHEMES};

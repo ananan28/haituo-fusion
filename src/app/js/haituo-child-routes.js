@@ -455,6 +455,35 @@ function ownUserData(ctx) {
   }
 }
 
+/* ========================================================================= "our own backend is up"
+ * One implementation of the moment 1.6.9 spliced as `await Vv` (sql.initialize), because two halves of this
+ * release need it and they must not drift: installChildSide()'s announce (below) and js/haituo-boot.js's
+ * WhatsApp guest fixture, which may only replace the app's own attach handler once the core is really running.
+ * Both read the same two facts — the publisher's `ipcMain.on('get-config')` exists and this process' own
+ * `sql/db.sqlite` was created — because a boolean here is a claim about the shipped app, so it has to be a
+ * measurement. `dir`/`sqlFile`/`handlers` come back with it so a failure can be named instead of asserted.
+ */
+const SQL_BACKEND_FILE = path.join("sql", "db.sqlite");
+function backendState(ctx, fsImpl) {
+  const dir = ownUserData(ctx);
+  let handlers = 0;
+  try {
+    handlers = Number(ctx?.electron?.ipcMain?.listenerCount?.("get-config") || 0);
+  } catch {
+    handlers = 0;
+  }
+  let database = false;
+  try {
+    database = Boolean(dir) && Boolean(fsImpl?.existsSync?.(path.join(dir, SQL_BACKEND_FILE)));
+  } catch {
+    database = false;
+  }
+  return { up: Boolean(dir) && handlers > 0 && database, dir, sqlFile: dir ? path.join(dir, SQL_BACKEND_FILE) : "", handlers };
+}
+function backendIsUp(ctx, fsImpl) {
+  return backendState(ctx, fsImpl).up;
+}
+
 /* ============================================================================ child-side half */
 /* 28591-28659, the `$u !== signal-main` message listener. Runs in every child main process. */
 function installChildSide(deps) {
@@ -593,7 +622,7 @@ function installChildSide(deps) {
   // The file the core's own fsync list names right after sql.initialize: proof the database opened, not a guess
   // that it will. It is relative to the userData this process was given — which is the child's own directory,
   // because js/haituo-boot.js redirects it before the bundle resolves its paths.
-  const SQL_FILE = path.join("sql", "db.sqlite");
+  const SQL_FILE = SQL_BACKEND_FILE;
   // Checked every 250ms for up to two minutes: a first launch has to create the schema, and a slow disk on the
   // Windows runner measured 4-6s from process start to the ready handler finishing. The limit only exists so the
   // failure gets a sentence instead of silence.
@@ -604,16 +633,10 @@ function installChildSide(deps) {
   // stack reads on a busy process; every 2s still opens the account within one keystroke of it becoming ready.
   const SQL_RETRY_AFTER = 2000;
   function sqlBackendIsUp() {
-    const dir = ownUserData(ctx);
-    if (!dir) return false;
-    try {
-      // The publisher registers `ipcMain.on('get-config')` while initialising, and the embedded page needs that
-      // answer, so both halves have to be true before the parent is told it may load a view.
-      if (!ctx.electron?.ipcMain?.listenerCount?.("get-config")) return false;
-      return fs.existsSync(path.join(dir, SQL_FILE));
-    } catch {
-      return false;
-    }
+    // Both halves of the check live in backendIsUp now, so the announce and the WhatsApp fixture can never
+    // disagree about what "the core is running" means. `fs` is this install's own (stubbed by
+    // scripts/bridge-ready-handshake.test.cjs), which is what keeps the pinned suite driving the real region.
+    return backendIsUp(ctx, fs);
   }
   // One sentence per distinct reason, however many announce attempts make it. The watch below retries, and a log
   // that repeats the same failure every two seconds buries the one line that matters.
@@ -1533,6 +1556,24 @@ function installMain(ctx) {
     });
   }
 
+  /* The door step 13 of .github/workflows/resident165.yml knocks on.
+   * 1.6.9 answered it from inside the bundle (old-main.js code unit 1283194): the splice handed
+   * js/haituo-wa-guest-fixture.js the bundle's own `HaituoWABootstrap`, read the production listener back off the
+   * app window with `listeners('will-attach-webview').find(fn => fn.name === 'haituoAttachWebviewHandler')`, and
+   * awaited `E_.close()` (the bundle's Database, constructed at code unit 1051473). On the frozen core none of
+   * those three are reachable as locals — so the fixture is given the same live objects from the outside: the
+   * listener this install really registered, the bootstrap that handler configures, and the preload path the
+   * handler writes into webPreferences. Nothing here is a stand-in: if the fixture cannot harden a guest through
+   * `handler`, the six-session suite reports it as a rejection rather than passing.
+   */
+  ctx.webviewAttach = {
+    handler: attachWebview,
+    bootstrap: waBootstrap,
+    preloadPath: path.join(APP_DIR, "js", "caisheng-webview-preload.js"),
+    backendIsUp: () => backendIsUp(ctx, require("node:fs")),
+    backendState: () => backendState(ctx, require("node:fs")),
+  };
+
   /* ------------------------------------------------------- 639 render-process-gone crash isolation */
   const crashCounts = installCrashIsolation({
     electron,
@@ -1637,12 +1678,25 @@ function installChild(ctx) {
   const channels = [];
   const notes = [];
   let backend = null;
+  let mediaCapture = null;
   if (inprocess) {
     // 21-23 of the splice: this process owns the SQLCipher key, so it serves its own attachment/asset/emoji
     // protocol responses to the parent over the IPC pipe.
     backend = require("./haituo-inprocess-ipc.js").capture(ctx.electron.ipcMain);
     const mediaModule = require("./haituo-signal-media.js");
-    mediaModule.serve(process, mediaModule.createRegistry().handlers);
+    /* The map handed to serve() used to come from `createRegistry().handlers` — an empty Map nothing ever filled,
+     * because that registry records handlers *this* module registers, not the publisher's. Every frame from an
+     * embedded pane therefore hit serve()'s `!handler` branch and answered `op:'error'`, which install() turns into
+     * "Signal media unavailable" and Chromium surfaces in the page as
+     * `NetworkError: A network error occurred.` (run 46458737146, CHILD-PARTITION-MEDIA-AND-SYMBOL-FONT, on both
+     * platforms). capture() is the missing half: it wraps electron.protocol.handle now, before
+     * js/haituo-boot.js:647 requires bundles/main.js, so the three handlers the core registers itself are the ones
+     * served to the pane.
+     */
+    mediaCapture = mediaModule.capture(ctx.electron.protocol, scheme => notes.push(`media capture: ${scheme}`));
+    mediaModule.serve(process, mediaCapture.handlers);
+    if (!mediaCapture.patched) notes.push(`media capture could not wrap protocol.handle: ${mediaCapture.error}`);
+    if (mediaCapture.already.length) notes.push(`media schemes already handled before capture, so a pane cannot be served for: ${mediaCapture.already.join(",")}`);
   }
   // The relay — pipe listener, pushed snapshot and stamp guard — is created once per child process and cached on
   // ctx.childSideState, so a re-install never splits freshness across two objects (see installChildSide()).
@@ -1692,6 +1746,13 @@ function installChild(ctx) {
         ...(ctx.pushedSettings ? [] : [ `the pushed snapshot is held here, not in haituo-settings.js: childSnapshot() returns a fresh object per call, so ctx.settings.read() still answers with defaults until that module exposes a setter for it` ]),
       ],
       inprocess,
+      // Whether this process can answer a pane's media request, and with which of the core's own handlers.
+      mediaCapture: mediaCapture && {
+        patched: mediaCapture.patched,
+        schemes: [ ...mediaCapture.handlers.keys() ],
+        alreadyHandled: mediaCapture.already,
+        error: mediaCapture.error,
+      },
       child: childSide,
       // What the announce decided, read live: `{sent:false, error:""}` means the child is still waiting for its
       // own database file, which is the state a blank embedded pane is in when the parent's gate times out.
@@ -1719,6 +1780,10 @@ module.exports = {
   getSQLKey,
   generateDatabaseKey,
   backgroundUrl,
+  // The single "this process' core is running" probe, exported so scripts/wa-guest-boot.test.cjs can pin that the
+  // fixture and the embedded announce agree on it.
+  backendIsUp,
+  backendState,
   sendToChild,
   terminateChild,
   createConfigVersion,

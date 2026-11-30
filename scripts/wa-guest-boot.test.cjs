@@ -1,0 +1,357 @@
+'use strict';
+/*
+Step 13 of .github/workflows/resident165.yml, tested without Electron.
+
+scripts/wa-guest-native-check.cjs launches the packaged app with HAITUO_WA_GUEST_TEST=1 and
+HAITUO_WA_GUEST_REPORT=<path>, then fails unless that JSON says ok. On 1.6.9 the answer was spliced into the
+bundle (old-main.js code unit 1283194) and reached three bundle locals: `HaituoWABootstrap`, the
+`haituoAttachWebviewHandler` listener read back off the app window, and `E_.close()` — the core's Database
+(code unit 1051473, awaited in the app's own quit path at code unit 1072517). None of those are reachable on the
+byte-frozen 8.36.0 core, so 1.7.5 wires the same three through js/haituo-boot.js + ctx.webviewAttach.
+
+This suite drives the real boot script and the real feature installs and replaces only the fixture, so what is
+pinned is the seam: the objects boot hands over must be the live production ones. The handler is then called for
+real and the guest webPreferences it produces are checked, so a stand-in door cannot pass — and the negative
+cases prove the fixture waits or reports rather than guessing.
+*/
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path'),Module=require('node:module');
+const root=path.join(__dirname,'..');
+const js=name=>path.join(root,'src','app','js',name);
+const PRELOAD=js('caisheng-webview-preload.js');
+
+function listenerBag(){
+  const listeners=new Map();
+  const bag={
+    on(name,fn){(listeners.get(name)||listeners.set(name,[]).get(name)).push(fn);return bag},
+    once(name,fn){return bag.on(name,fn)},
+    off(name,fn){const list=listeners.get(name)||[];const at=list.indexOf(fn);if(at>=0)list.splice(at,1);return bag},
+    removeListener(name,fn){return bag.off(name,fn)},
+    removeAllListeners(name){if(name)listeners.delete(name);else listeners.clear();return bag},
+    listeners:name=>listeners.get(name)||[],
+    listenerCount:name=>(listeners.get(name)||[]).length,
+    emit(name,...args){for(const fn of [...(listeners.get(name)||[])])fn(...args);return true},
+  };
+  return bag;
+}
+
+function makeElectron(userDataDir){
+  const noop=()=>{};
+  const app=Object.assign(listenerBag(),{
+    name:'海拓',isPackaged:false,getVersion:()=>'8.36.0',getPath:key=>userDataDir,setPath:noop,
+    setAppUserModelId:noop,hide:noop,show:noop,relaunch:noop,restart:noop,disableHardwareAcceleration:noop,setLoginItemSettings:noop,
+    quit:()=>{app.quits++},exit:code=>{app.exits.push(code)},
+    whenReady:()=>Promise.resolve(),isReady:()=>true,isDone:()=>true,quits:0,exits:[],
+  });
+  const ipcMain=Object.assign(listenerBag(),{handle:noop,removeHandler:noop,removeAllHandlers:noop});
+  /* One Session per partition string, because that is what Electron 44.1.0 does (electron_api_session.cc:1907 →
+   * ElectronBrowserContext::From) and the fixture's six guest partitions are only meaningfully separate against a
+   * cache. Each session answers storagePath — the property that exists on this runtime; there is no
+   * session.partition, which is what packaged run 46454913461 measured and js/haituo-boot.js proves around.
+   */
+  const sessions=new Map();
+  const sessionFor=partition=>{
+    const key=String(partition||'');
+    if(!sessions.has(key))sessions.set(key,Object.assign(listenerBag(),{
+      partition:key,
+      storagePath:key?path.join(userDataDir,'Partitions',key.replace(/^persist:/u,'')):userDataDir,
+      setPermissionRequestHandler:noop,setPermissionCheckHandler:noop,preconnect:noop,setUserAgent:noop,
+      clearCache:()=>Promise.resolve(),closeAllConnections:noop,cookies:{get:()=>Promise.resolve([])},
+      protocol:{handle:noop,registerStringProtocol:()=>Promise.resolve()},
+      webRequest:{onBeforeSendHeaders:noop,onBeforeRequest:noop,onHeadersReceived:noop},
+    }));
+    return sessions.get(key);
+  };
+  const contentsList=[];
+  const makeContents=id=>{
+    const contents=Object.assign(listenerBag(),{
+      id,type:'window',_destroyed:false,_url:'',
+      isDestroyed:()=>contents._destroyed,isMainFrame:()=>true,getType:()=>'window',getURL:()=>contents._url,
+      loadURL:url=>{contents._url=url;return Promise.resolve()},
+      executeJavaScript:()=>Promise.resolve(undefined),insertCSS:()=>Promise.resolve(''),
+      send:noop,setWindowOpenHandler:noop,getBackgroundThrottling:()=>false,setBackgroundThrottling:noop,
+      setUserAgent:noop,session:sessionFor(''),
+    });
+    contentsList.push(contents);
+    return contents;
+  };
+  class NativeWindow{
+    constructor(options){
+      this.id=NativeWindow.next++;this.options=options;
+      this.webContents=makeContents(this.id);
+      this.webContents.session=sessionFor(options?.webPreferences?.partition||'');
+      NativeWindow.all.push(this);
+      this.isDestroyed=()=>false;this.isVisible=()=>true;this.show=noop;this.focus=noop;this.close=noop;
+      this.setBounds=noop;this.setSize=noop;this.setMenu=noop;this.destroy=noop;
+    }
+    static getAllWindows(){return NativeWindow.all}
+    static fromWebContents(contents){return NativeWindow.all.find(w=>w.webContents===contents)||null}
+  }
+  NativeWindow.all=[];NativeWindow.next=1;
+  const electron={
+    app,ipcMain,
+    protocol:Object.assign(listenerBag(),{registerSchemesAsPrivileged:()=>true,handle:noop,registerStringProtocol:()=>Promise.resolve()}),
+    webContents:Object.assign(listenerBag(),{getAllWebContents:()=>contentsList,fromId:id=>contentsList.find(c=>c.id===id)||null}),
+    net:Object.assign(listenerBag(),{Response:function Response(body,init){this.body=body;this.init=init},request:()=>Object.assign(listenerBag(),{end:noop,write:noop})}),
+    session:Object.assign(listenerBag(),{fromPartition:sessionFor,defaultSession:sessionFor('')}),
+    screen:{getAllDisplays:()=>[{id:1,bounds:{x:0,y:0,width:1920,height:1080}}],getPrimaryDisplay:()=>({id:1,bounds:{x:0,y:0,width:1920,height:1080},workAreaSize:{width:1920,height:1080},scaleFactor:1}),getCursorScreenPoint:()=>({x:10,y:10})},
+    Menu:Object.assign(listenerBag(),{buildFromTemplate:()=>({popup:noop,close:noop,setContextMenuItems:noop}),setApplicationMenu:noop}),
+    MenuItem:function MenuItem(options){Object.assign(this,options||{})},
+    Tray:function Tray(){Object.assign(this,listenerBag());this.setToolTip=noop;this.destroy=noop},
+    globalShortcut:Object.assign(listenerBag(),{register:()=>true,unregister:noop,unregisterAll:noop,isRegistered:()=>false}),
+    shell:{openExternal:()=>Promise.resolve(),writeText:noop,readText:()=>''},
+    dialog:{showOpenDialog:()=>Promise.resolve({canceled:true,filePath:''}),showMessageBox:()=>Promise.resolve({response:0}),showErrorBox:noop},
+    clipboard:{readImage:()=>null,writeImage:noop,readText:()=>''},
+    nativeImage:{createEmpty:()=>({toPNG:()=>Buffer.alloc(0),isEmpty:()=>true,size:{width:0,height:0}}),createFromDataURL:()=>({toPNG:()=>Buffer.alloc(0),isEmpty:()=>false,size:{width:1,height:1}})},
+    safeStorage:{isEncryptionAvailable:()=>true,encryptString:()=>Buffer.from('e'),decryptString:()=>'{}'},
+    BrowserView:class FakeView{},
+  };
+  // The real descriptor, measured on 44.1.0: get-only and non-configurable. A data property here is what let a
+  // boot that passed locally kill the packaged app in run 46371314173.
+  Object.defineProperty(electron,'BrowserWindow',{enumerable:true,configurable:false,get:()=>NativeWindow});
+  return {electron,app,ipcMain,sessionFor,makeContents,NativeWindow};
+}
+
+/* The fixture is required from inside app.whenReady(), i.e. after boot's module scope has finished, so the hook
+ * has to outlive the load. loadBootWith restores whatever Module._load it was handed, which keeps this one in the
+ * chain and means the object below is the one boot actually reaches for.
+ */
+function installFixtureFake(){
+  const real=Module._load;
+  const calls=[];
+  const fake={run:async args=>{calls.push(args);return args}};
+  Module._load=function(request,parent,isMain){
+    if(typeof request==='string'&&request.endsWith('haituo-wa-guest-fixture.js'))return fake;
+    return real.apply(this,arguments);
+  };
+  return {calls,restore(){Module._load=real}};
+}
+
+/* Load the real boot script with electron, the publisher bundle and the fixture intercepted. `captured` records
+ * what boot handed to the fixture; every other module — the feature installs, ctx.webviewAttach, the readiness
+ * probe — is the shipped code running. `intercept` lets one test remove a domain to prove the honest failure.
+ */
+function loadBootWith(electron,intercept={}){
+  const seam=installFixtureFake();
+  const real=Module._load;
+  Module._load=function(request,parent,isMain){
+    if(request==='electron')return electron;
+    if(request==='../bundles/main.js'||request.endsWith(path.join('bundles','main.js')))return {};
+    for(const [needle,replacement] of Object.entries(intercept))if(request.endsWith(needle))return replacement;
+    return real.apply(this,arguments);
+  };
+  const argv=process.argv.slice();
+  process.argv=[argv[0],js('haituo-boot.js')];
+  let view=null;
+  try{
+    delete require.cache[js('haituo-boot.js')];
+    require(js('haituo-boot.js'));
+    view=Module._load.call(Module,'electron',null,false);
+  }finally{Module._load=real;process.argv=argv}
+  return {view,captured:seam.calls,restore:seam.restore};
+}
+
+// The child-profile boot, which must not run the shell's fixture at all.
+function loadChildBoot(electron,profileId){
+  const seam=installFixtureFake();
+  const real=Module._load;
+  Module._load=function(request,parent,isMain){
+    if(request==='electron')return electron;
+    if(request==='../bundles/main.js'||request.endsWith(path.join('bundles','main.js')))return {};
+    return real.apply(this,arguments);
+  };
+  const argv=process.argv.slice();
+  process.argv=[argv[0],js('haituo-boot.js'),'--caisheng-profile='+profileId];
+  try{
+    delete require.cache[js('haituo-boot.js')];
+    require(js('haituo-boot.js'));
+  }finally{Module._load=real;process.argv=argv}
+  return {calls:seam.calls,restore:seam.restore};
+}
+
+function quiet(){
+  const saved={log:console.log,error:console.error};
+  const lines=[];
+  console.log=message=>lines.push(String(message));
+  console.error=message=>lines.push(String(message));
+  return {lines,restore(){console.log=saved.log;console.error=saved.error;return lines}};
+}
+
+function makeUserData(){
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'haituo-wa-boot-'));
+  fs.mkdirSync(path.join(dir,'sql'),{recursive:true});
+  return dir;
+}
+function settle(){return new Promise(resolve=>setImmediate(resolve))}
+async function raceWith(promise,ms,label){
+  let timer;
+  const outcome=await Promise.race([
+    promise.then(value=>({state:'settled',value}),error=>({state:'rejected',error})),
+    new Promise(resolve=>{timer=setTimeout(()=>resolve({state:label}),ms)}),
+  ]);
+  clearTimeout(timer);
+  return outcome;
+}
+function enableFixture(dir){
+  process.env.HAITUO_WA_GUEST_TEST='1';
+  process.env.HAITUO_WA_GUEST_REPORT=path.join(dir,'wa-guest-startup.json');
+}
+function disableFixture(){delete process.env.HAITUO_WA_GUEST_TEST;delete process.env.HAITUO_WA_GUEST_REPORT}
+// The two facts the shipped probe reads for "the core is running", produced the way the publisher produces them.
+function startTheCore(dir,ipcMain){
+  fs.writeFileSync(path.join(dir,'sql','db.sqlite'),'fixture');
+  ipcMain.on('get-config',()=>{});
+}
+
+test('the fixture module is real and its preload is a shipped file',()=>{
+  const fixture=require(js('haituo-wa-guest-fixture.js'));
+  assert.equal(typeof fixture.run,'function','js/haituo-wa-guest-fixture.js must still export run()');
+  assert.ok(fs.existsSync(PRELOAD),'the preload the fixture hardens guests with has to be a file this package ships');
+});
+
+test('boot hands the fixture the production attach handler, the live bootstrap and a measured gate',async()=>{
+  const dir=makeUserData();
+  const {electron,app,ipcMain,sessionFor,NativeWindow}=makeElectron(dir);
+  const quietBoot=quiet();
+  let args=null,unfake=null;
+  try{
+    enableFixture(dir);
+    process.env.HAITUO_BOOT_LOG='1';
+    const booted=loadBootWith(electron);
+    unfake=booted.restore;
+    const {view,captured}=booted;
+    await settle();
+    assert.equal(captured.length,1,'boot must drive the fixture exactly once for the main profile');
+    args=captured[0];
+    assert.equal(args.electron,view,'the fixture runs on the same electron view Signal\'s bundle is handed, so a '
+      + 'window it makes is a real app window and its listeners are the ones this suite reads back');
+    assert.equal(args.electron.app,app,'and the view still answers with this process\' app object');
+    assert.equal(args.reportPath,process.env.HAITUO_WA_GUEST_REPORT,'and writes where the harness told it to');
+    assert.equal(args.preloadPath,PRELOAD,'the guest preload is the app\'s own absolute path');
+    for(const method of ['prepare','installSession','attach']){
+      assert.equal(typeof args.bootstrap?.[method],'function','the fixture needs the real bootstrap.'+method);
+    }
+    assert.equal(typeof args.waitForAppReady,'function','plus the readiness gate boot publishes');
+    assert.equal(typeof args.shutdown,'function','plus the database close it asks for');
+
+    // Signal's own window appears, then the core registers get-config and creates its SQLCipher file.
+    const win=new view.BrowserWindow({width:1200,height:800,webPreferences:{preload:'x'}});
+    app.emit('ready');
+    startTheCore(dir,ipcMain);
+    const handler=await args.waitForAppReady();
+    assert.equal(typeof handler,'function','waitForAppReady must resolve to a callable handler');
+    const registered=win.webContents.listeners('will-attach-webview').map(fn=>fn.name);
+    assert.ok(win.webContents.listeners('will-attach-webview').includes(handler),
+      'the handler must be the listener the app window really carries, not a copy: '+registered.join(','));
+
+    // Call it exactly as Electron does, for one of the fixture's six offline guests.
+    const partition='persist:caisheng-whatsapp-startup-fixture-boot-0';
+    const event={sender:win.webContents,prevented:false,preventDefault(){event.prevented=true}};
+    const prefs={nodeIntegration:true,contextIsolation:false,sandbox:false};
+    await handler(event,prefs,{src:'https://web.whatsapp.com/haituo-startup-fixture?slot=0',partition});
+    assert.equal(event.prevented,false,'the production handler accepts a WhatsApp guest on a whatsapp partition');
+    assert.equal(prefs.sandbox,true,'and hardens it: sandbox');
+    assert.equal(prefs.contextIsolation,true,'context isolation');
+    assert.equal(prefs.nodeIntegration,false,'no node integration');
+    assert.match(String(prefs.preload),/caisheng-webview-preload\.js$/u,'with the shipped preload');
+    assert.ok(String(prefs.additionalArguments||[]).includes('--caisheng-web-workspace=startup-fixture-boot-0'),
+      'the guest keeps its workspace identity: '+JSON.stringify(prefs.additionalArguments));
+
+    // The bootstrap handed to the fixture is the one that handler configured, so the fixture's own recovery
+    // ladder recognises the session the guest really runs on.
+    const guest=Object.assign(listenerBag(),{
+      id:77,isDestroyed:()=>false,getURL:()=>'https://web.whatsapp.com/haituo-startup-fixture?slot=0',
+      session:sessionFor(partition),send:()=>{},getLastWebPreferences:()=>prefs,executeJavaScript:()=>Promise.resolve(undefined),
+    });
+    assert.equal(args.bootstrap.attach(guest,win.webContents),true,
+      'bootstrap.attach must recognise the session the production handler installed');
+    guest.emit('destroyed');
+    assert.ok(NativeWindow.all.includes(win),'and the window came from the wrapped class');
+  }finally{
+    unfake&&unfake();
+    const logs=quietBoot.restore();
+    delete process.env.HAITUO_BOOT_LOG;disableFixture();
+    fs.rmSync(dir,{recursive:true,force:true});
+    assert.ok(Array.isArray(logs),'boot output is captured, not printed: '+logs.length);
+  }
+});
+
+test('with no live listener on any window the fixture waits instead of accepting a stand-in',async()=>{
+  const dir=makeUserData();
+  const {electron,ipcMain}=makeElectron(dir);
+  const quietBoot=quiet();
+  let booted=null;
+  try{
+    enableFixture(dir);
+    booted=loadBootWith(electron);
+    await settle();
+    assert.equal(booted.captured.length,1,'the main profile must run the fixture');
+    // The core is up, but the app never made a window, so no window carries the production listener.
+    startTheCore(dir,ipcMain);
+    const outcome=await raceWith(booted.captured[0].waitForAppReady(),1500,'waiting');
+    assert.equal(outcome.state,'waiting','unable to find the real listener must mean waiting, not a fallback: '+JSON.stringify(outcome).slice(0,200));
+  }finally{
+    booted&&booted.restore();quietBoot.restore();disableFixture();fs.rmSync(dir,{recursive:true,force:true});
+  }
+});
+
+test('a build with no WhatsApp domain reports the missing door and exits non-zero instead of passing',async()=>{
+  const dir=makeUserData();
+  const report=path.join(dir,'wa-guest-startup.json');
+  const {electron,app}=makeElectron(dir);
+  const quietBoot=quiet();
+  let booted=null;
+  try{
+    enableFixture(dir);
+    booted=loadBootWith(electron,{'haituo-child-routes.js':{install(){throw Error('fixture: haituo-child-routes is not installed')}}});
+    await settle();
+    const written=JSON.parse(fs.readFileSync(report,'utf8'));
+    assert.equal(written.ok,false,'the harness must never read a pass: '+JSON.stringify(written).slice(0,300));
+    assert.match(String(written.fatal),/will-attach-webview/u,'and it must be told which door is missing: '+written.fatal);
+    assert.deepEqual(app.exits,[1],'the fixture leaves a non-zero exit code: '+JSON.stringify(app.exits));
+  }finally{
+    booted&&booted.restore();quietBoot.restore();disableFixture();fs.rmSync(dir,{recursive:true,force:true});
+  }
+});
+
+test('shutdown asks the app to close its database and will not claim a clean close',async()=>{
+  const dir=makeUserData();
+  const {electron,app,ipcMain}=makeElectron(dir);
+  const quietBoot=quiet();
+  let booted=null;
+  try{
+    enableFixture(dir);
+    booted=loadBootWith(electron);
+    const {view,captured}=booted;
+    await settle();
+    const args=captured[0];
+    new view.BrowserWindow({webPreferences:{}});
+    app.emit('ready');
+    startTheCore(dir,ipcMain);
+    fs.writeFileSync(path.join(dir,'sql','db.sqlite-wal'),'open');
+    const watching=await raceWith(args.shutdown(),1500,'waiting');
+    assert.equal(watching.state,'waiting','a WAL the core still holds must not be reported as closed');
+    assert.ok(app.quits>=1,'the close is asked for through the app\'s own shutdown path');
+    fs.rmSync(path.join(dir,'sql','db.sqlite-wal'),{force:true});
+    fs.rmSync(path.join(dir,'sql','db.sqlite-shm'),{force:true});
+    await args.shutdown();
+  }finally{
+    booted&&booted.restore();quietBoot.restore();disableFixture();fs.rmSync(dir,{recursive:true,force:true});
+  }
+});
+
+test('an account window does not run the shell fixture',async()=>{
+  const dir=makeUserData();
+  const {electron}=makeElectron(dir);
+  const quietBoot=quiet();
+  let child=null;
+  try{
+    enableFixture(dir);
+    child=loadChildBoot(electron,'signal-child-one');
+    const calls=child.calls;
+    await settle();
+    assert.equal(calls.length,0,'an embedded account must not run the shell\'s six-guest fixture');
+    assert.equal(fs.existsSync(path.join(dir,'wa-guest-startup.json')),false,'and must not write the shell\'s report');
+  }finally{
+    child&&child.restore();quietBoot.restore();disableFixture();fs.rmSync(dir,{recursive:true,force:true});
+  }
+});
