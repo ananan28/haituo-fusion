@@ -1,0 +1,161 @@
+'use strict';
+/*
+Injection-layer wiring, tested without Electron.
+
+The point of this layer is that nothing depends on Signal's minified locals any more, so the things worth
+pinning are the seams between our own files: the names the injected page calls, the routes the feature modules
+register, the scheme Signal's own bundle must not be able to drop, and the identity the badge shows. Those seams
+are where a port breaks silently — a route registered as "caisheng.translate" and called as "translate" leaves
+the UI looking dead rather than wrong.
+*/
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path'),Module=require('node:module');
+const root=path.join(__dirname,'..');
+const js=name=>path.join(root,'src','app','js',name);
+const bridge=require('../src/app/js/haituo-bridge.js');
+const FEATURES=['haituo-translate-routes','haituo-voice-routes','haituo-screenshot-routes','haituo-web-routes','haituo-child-routes'];
+
+test('a route is reachable from the page short form, the 1.6.9 channel and the dotted form',()=>{
+  const hit=()=>({ok:true});
+  for(const [registered,call] of [['caisheng.translate','translate'],['caisheng:ping','ping'],['caisheng:pong','caisheng:pong'],['bare-only','bare-only']]){
+    bridge.addRoute(registered,hit);
+    assert.equal(bridge.resolve(call),hit,registered+' must answer '+call);
+    assert.equal(bridge.resolve('caisheng:'+call),hit,'the channel spelling must also answer');
+    assert.equal(bridge.resolve('caisheng.'+call),hit,'and so must the dotted spelling');
+  }
+  assert.equal(bridge.resolve('no-such-route'),null,'an unknown name must not resolve to something');
+});
+
+// Boot's own list: if a required feature module is missing, the release is not "1.6.9 with the protocol
+// upgraded" — the badge must say so, and this assertion says so first.
+test('every feature boot demands exists as a file',()=>{
+  const source=fs.readFileSync(js('haituo-boot.js'),'utf8');
+  const start=source.indexOf('const REQUIRED_FEATURES = ['),end=source.indexOf('];',start);
+  assert.ok(start>=0&&end>start,'boot must declare the features a release is allowed to be judged by');
+  const names=[...source.slice(start,end).matchAll(/"([^"]+)"/gu)].map(m=>m[1]);
+  assert.deepEqual(names,FEATURES,'the required feature list and the suite agree on one set');
+  for(const name of names)assert.ok(fs.existsSync(js(name+'.js')),name+'.js is missing');
+});
+
+// The injected page code is a generated string, so the markers below are the contract between it and the main
+// process: the gate names, the anchors a translation is paired to, and the call names resolve() must answer.
+test('the injected renderer layer keeps the 1.6.9 translation switches enforceable',()=>{
+  const source=require(js('haituo-renderer.js')).source('signal-main');
+  for(const marker of ['autoTranslateIncoming','backTranslationEnabled','groupBackTranslationEnabled']){
+    assert.ok(source.includes(marker),'the '+marker+' switch is no longer enforced in the page layer');
+  }
+  assert.match(source,/policy\.refresh/u,'a config push from the main process needs this entry point');
+  assert.match(source,/policy\.epoch/u,'a switch change must invalidate results that are already in flight');
+  assert.match(source,/policy\.allows\(/u,'translation must be gated per message, not run unconditionally');
+  assert.match(source,/\.module-message/u,'each node must stay anchored to the message it translated');
+  assert.match(source,/haituo-signal-translation/u,'and must never be paired by guessed line counts');
+  assert.match(source,/document\.getElementById\("haituo-boot-badge"\)/u,'the badge is the visible proof the layer is alive');
+});
+
+// Own keys win, anything else is a no-op: a feature module that reaches for an Electron API this stub never
+// imagined still installs, so the assertions below are about our wiring, not about the completeness of a fake.
+function stub(overrides){
+  const noop=()=>{};
+  return new Proxy(Object.assign({
+    on:noop,once:noop,off:noop,removeListener:noop,removeHandler:noop,emit:noop,send:noop,set:noop,get:()=>undefined,
+    getPath:()=>os.tmpdir(),whenReady:()=>Promise.resolve(),isReady:()=>true,isDone:()=>true,
+    isDestroyed:()=>false,isMainFrame:()=>true,getURL:()=>'',insertCSS:noop,executeJavaScript:()=>Promise.resolve(),
+    getAllWebContents:()=>[],getAllWindows:()=>[],setWindowOpenHandler:noop,getBackgroundThrottling:()=>false,
+  },overrides),{get:(target,key)=>key in target?target[key]:(key==='then'?undefined:noop),set:(target,key,value)=>{target[key]=value;return true;}});
+}
+
+function makeElectron(){
+  const noop=()=>{};
+  const registered=[];
+  const channels=new Set();
+  const contents=stub({id:1});
+  class NativeWindow{
+    constructor(options){this.options=options;this.id=1;this.webContents=contents;this.isDestroyed=()=>false;this.isVisible=()=>true;}
+    static getAllWindows(){return[];}
+    static fromWebContents(){return null;}
+  }
+  const electron={
+    app:stub({name:'海拓',getVersion:()=>'8.36.0',setAppUserModelId:noop,isPackaged:false,hide:noop,show:noop,quit:noop,relaunch:noop,restart:noop}),
+    protocol:stub({registerSchemesAsPrivileged:list=>{registered.push((Array.isArray(list)?list:[]).map(s=>s&&s.scheme).join(','));return true;},handle:noop}),
+    ipcMain:stub({handle:channel=>{channels.add(channel);return true;},on:channel=>{channels.add(channel);return true;}}),
+    webContents:stub({getAllWebContents:()=>[contents],fromId:()=>contents}),
+    BrowserWindow:NativeWindow,
+    net:stub({Response:function Response(body,init){this.body=body;this.init=init;}}),
+    session:stub({fromPartition:()=>stub({setPermissionRequestHandler:noop,setPermissionCheckHandler:noop,clearCache:()=>Promise.resolve(),cookies:stub({get:()=>Promise.resolve([])})}),defaultSession:stub({})}),
+    screen:stub({getAllDisplays:()=>[{id:1,bounds:{x:0,y:0,width:1920,height:1080}}],getPrimaryDisplay:()=>({id:1,bounds:{x:0,y:0,width:1920,height:1080},workAreaSize:{width:1920,height:1080},scaleFactor:1}),getCursorScreenPoint:()=>({x:10,y:10})}),
+    Menu:stub({buildFromTemplate:()=>({popup:noop,close:noop}),setApplicationMenu:noop,popup:noop}),
+    MenuItem:function MenuItem(options){Object.assign(this,options||{});},
+    Tray:function Tray(){this.on=noop;this.setToolTip=noop;this.destroy=noop;},
+    shell:stub({openExternal:()=>Promise.resolve(),writeText:noop,readText:()=>''}),
+    dialog:stub({showOpenDialog:()=>Promise.resolve({canceled:true,filePath:''}),showMessageBox:()=>Promise.resolve({response:0}),showErrorBox:noop}),
+    globalShortcut:stub({register:()=>true,unregister:noop,unregisterAll:noop,isRegistered:()=>false}),
+    clipboard:stub({readImage:()=>null,writeImage:noop,readText:()=>''}),
+    nativeImage:stub({createEmpty:()=>({toPNG:()=>Buffer.alloc(0),isEmpty:()=>true,size:{width:0,height:0}}),createFromDataURL:()=>({toPNG:()=>Buffer.alloc(0),isEmpty:()=>false,size:{width:1,height:1}})}),
+    safeStorage:stub({isEncryptionAvailable:()=>true,encryptString:()=>Buffer.from('e'),decryptString:()=>'{}',availableSync:true}),
+    BrowserView:class FakeView{},
+    ipcRenderer:undefined,
+  };
+  return {electron,channels,registered,contents,NativeWindow};
+}
+
+function makeCtx(electron,channels){
+  const settings={read:()=>({translationPools:{primary:[],backup:[]}}),redact:c=>c,unredact:c=>c,apply:()=>({ok:true}),snapshot:()=>({}),broadcast:()=>({}),onChange:noop,path:'',cacheFile:''};
+  const errors=[];
+  return {
+    profile:'signal-main',settings,protectedStore:stub({key:'k'}),electron,
+    mainWindow:()=>null,windows:[],inject:()=>{},attach:noop,release:'1.7.5',protocol:'8.36.0',
+    pkg:{version:'8.36.0',haituoVersion:'1.7.5'},log:{info:noop,warn:noop,error:message=>errors.push(String(message))},bridge,errors,channels,
+  };
+}
+const noop=()=>{};
+
+test('every ported feature registers the routes and channels the page and the 1.6.9 preload use',()=>{
+  const rendererSource=require(js('haituo-renderer.js')).source('signal-main');
+  const called=new Set([...rendererSource.matchAll(/haituo\.call\("([^"]+)"/gu)].map(m=>m[1]));
+  assert.ok(called.size>=2,'expected the page to reach the main process, saw: '+[...called].join(','));
+  const {electron,channels}=makeElectron();
+  const ctx=makeCtx(electron,channels);
+  // register() is what installs boot-info and the protocol handler; without it the page's first call fails.
+  bridge.register(electron,ctx);
+  for(const name of FEATURES){
+    assert.doesNotThrow(()=>require(js(name+'.js')).install(Object.assign({bridge},ctx)),name+'.js must install on a bare Electron surface');
+  }
+  assert.deepEqual(ctx.errors,[],'a ported module must not log an install error');
+  for(const name of called)assert.ok(bridge.resolve(name),'the page calls "'+name+'" but no ported module registers it');
+  // The channels 1.6.9 exposed to its own preload must still exist, so an untouched Signal page and our panel
+  // keep working through ipc as well as through the bridge.
+  for(const channel of ['caisheng:get-translation-config','caisheng:set-translation-config','caisheng:translate','caisheng:transcribe-audio','caisheng:capture-voice-media']){
+    assert.ok(channels.has(channel),'ipc channel '+channel+' is not wired, '+channels.size+' channels registered');
+  }
+});
+
+// Boot is a script, not a module, so it is loaded with electron and the publisher bundle intercepted.
+test('boot survives Signal\'s own scheme registration and wraps every window it hands over',()=>{
+  const {electron,channels,registered,NativeWindow}=makeElectron();
+  const loadBoot=()=>{
+    const real=Module._load;
+    Module._load=function(request,parent,isMain){
+      if(request==='electron')return electron;
+      if(request==='../bundles/main.js'||request.endsWith(path.join('bundles','main.js')))return {};
+      return real.apply(this,arguments);
+    };
+    try{
+      const file=js('haituo-boot.js');
+      delete require.cache[file];
+      require(file);
+    }finally{Module._load=real;}
+  };
+  const argv=process.argv.slice();
+  process.argv=[argv[0],path.join(root,'src','app','js','haituo-boot.js')];
+  try{loadBoot();}finally{process.argv=argv;}
+  assert.ok(registered.length>=1,'boot must declare the bridge scheme before anything else registers');
+  // Exactly what the 8.36.0 bundle does, in the same order: it runs after boot and passes its own two schemes.
+  electron.protocol.registerSchemesAsPrivileged([{scheme:'asset',privileges:{corsEnabled:true}},{scheme:'attachment',privileges:{standard:true,supportFetchAPI:true,corsEnabled:true,stream:true}}]);
+  const last=registered[registered.length-1].split(',');
+  assert.ok(last.includes('haituo-bridge'),'Signal\'s own registration dropped our scheme: '+registered[registered.length-1]);
+  assert.ok(last.includes('asset')&&last.includes('attachment'),'the merge must not lose Signal\'s schemes either');
+  assert.notEqual(electron.BrowserWindow,NativeWindow,'BrowserWindow must be wrapped, not handed through');
+  assert.ok(Object.prototype.isPrototypeOf.call(NativeWindow,electron.BrowserWindow),'and the wrapper must still be a real BrowserWindow');
+  const window=new electron.BrowserWindow({webPreferences:{}});
+  assert.deepEqual(window.options,{webPreferences:{}},'the options must reach the native constructor');
+  assert.ok(channels.size>=20,'boot must wire the feature channels before the bundle runs: '+channels.size);
+});

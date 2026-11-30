@@ -19,14 +19,29 @@ function addRoute(name, fn) {
   return true;
 }
 
+/*
+ * One table, three spellings. The injected page code calls the short form ("translate"), feature modules keep
+ * the channel names 1.6.9 used ("caisheng:translate"), and a module may register the dotted form
+ * ("caisheng.translate") because that is how its ipc channel reads without a colon collision. Whichever a
+ * module picks, the route must be reachable from both sides: a page call that misses its route fails as
+ * {ok:false} in the renderer and looks like a dead feature, not like a naming disagreement.
+ */
+function resolve(name) {
+  const raw = String(name || "");
+  const bare = raw.replace(/^caisheng[:.]/u, "");
+  for (const key of [raw, "caisheng:" + raw, "caisheng." + raw, bare, "caisheng:" + bare, "caisheng." + bare]) {
+    const fn = routes.get(key);
+    if (fn) return fn;
+  }
+  return null;
+}
+
 function register(electron, ctx) {
   const report = [];
   const { ipcMain, protocol, app } = electron;
 
   const call = async (name, payload, event) => {
-    // Feature modules keep the channel names 1.6.9 used ("caisheng:translate"), injected page code calls the
-    // short form ("translate"). One table, two spellings, so a route can never be reachable from only one side.
-    const route = routes.get(name) || routes.get("caisheng:" + name) || routes.get(String(name).replace(/^caisheng:/u, ""));
+    const route = resolve(name);
     if (!route) throw new Error("unknown bridge route: " + name);
     return route(payload, event, ctx);
   };
@@ -100,4 +115,4 @@ function register(electron, ctx) {
   return report;
 }
 
-module.exports = { register, addRoute, routes, BRIDGE_SCHEME };
+module.exports = { register, addRoute, resolve, routes, BRIDGE_SCHEME };

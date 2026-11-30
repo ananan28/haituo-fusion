@@ -43,15 +43,24 @@ process.env.HAITUO_PROFILE = profile;
 /* ------------------------------------------------------------------------- electron */
 const electron = require("electron");
 
-// A privileged scheme must be declared before app is ready, and Signal's own module is what reaches ready, so
-// this call only works from in front of their require() below.
+/* Signal's own bundle calls registerSchemesAsPrivileged for {asset, attachment} at its top level (verified in
+ * the 8.36.0 bytes), and it runs after this file. Whether a second call adds to or replaces the first is an
+ * Electron implementation detail, and getting it wrong kills every bridge call — the page would just look dead.
+ * So the API we hand them is a merge: whatever they declare lands beside ours, and ours can never be dropped.
+ */
+const PRIVILEGED_SCHEMES = [
+  {
+    scheme: "haituo-bridge",
+    privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
+  },
+];
+const nativeRegisterSchemes = electron.protocol.registerSchemesAsPrivileged;
+electron.protocol.registerSchemesAsPrivileged = schemes => {
+  const theirs = Array.isArray(schemes) ? schemes.filter(s => s && s.scheme && s.scheme !== "haituo-bridge") : [];
+  return nativeRegisterSchemes.call(electron.protocol, PRIVILEGED_SCHEMES.concat(theirs));
+};
 try {
-  electron.protocol.registerSchemesAsPrivileged([
-    {
-      scheme: "haituo-bridge",
-      privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
-    },
-  ]);
+  electron.protocol.registerSchemesAsPrivileged(PRIVILEGED_SCHEMES);
   note("declared haituo-bridge: as privileged");
 } catch (error) {
   note("scheme declaration skipped: " + error.message);

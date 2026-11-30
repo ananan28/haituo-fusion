@@ -2,7 +2,11 @@ const {createRequire}=require('node:module');
 const path=require('node:path'),fs=require('node:fs'),os=require('node:os');
 const load=createRequire(path.join(process.env.HAITUO_PACKED_APP,'resources','app.asar','package.json'));
 const signal=load('@signalapp/libsignal-client');
-const versions=[['previous','1.1.22'],['baseline','8.29.0-alpha.1']];
+const app=load('./package.json');
+// The baseline arm must be the protocol version this package actually ships, not the version someone was
+// testing when the probe was written: 1.7.5 carries Signal 8.36.0 core, and a pinned 8.29 UA would prove the
+// transport works for an app nobody installs. 'previous' stays a deliberately old UA to show the gate is real.
+const versions=[['previous','1.1.22'],['baseline',app.signalProtocolVersion||app.version]];
 async function check(label,version){
  const net=new signal.Net.Net({env:signal.Net.Environment.Production,userAgent:`Signal-Desktop/${version} Windows ${os.release()}`});
  const result={label,version};
