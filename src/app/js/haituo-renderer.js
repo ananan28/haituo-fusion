@@ -520,6 +520,11 @@ function source(profile) {
     }
 
     haituo.scan = schedule;
+    /* Published for js/haituo-signal-voice.js, which translates the words of a voice note and must pick the same
+     * target language a bubble gets. 1.6.9 had both flows in one splice file calling the same Ove(); split in
+     * two strings, the rule would otherwise be free to drift.
+     */
+    haituo.incomingTarget = incomingTarget;
 
     // Pull the switches once so a window that opens between two saves still knows the policy; the main process
     // pushes every later change straight into policy.refresh (see js/haituo-boot.js).

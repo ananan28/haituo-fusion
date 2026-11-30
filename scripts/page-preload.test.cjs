@@ -31,7 +31,7 @@ const root = path.resolve(__dirname, '..');
 const js = name => path.join(root, 'src', 'app', 'js', name);
 const PRELOAD = js('haituo-page-preload.js');
 
-function loadPreload({inprocess = false, profile = 'signal-1', bridge = 'available', publisherThrows = false} = {}) {
+function loadPreload({inprocess = false, profile = 'signal-1', bridge = 'available', publisherThrows = false, document: pageDocument = undefined} = {}) {
   const calls = [];
   const ipcRenderer = {
     invoke: (channel, ...args) => {
@@ -88,6 +88,11 @@ function loadPreload({inprocess = false, profile = 'signal-1', bridge = 'availab
   const previousWindow = globalThis.window;
   const pageWindow = {};
   globalThis.window = pageWindow;
+  // Step 2b writes the focus verdict onto <html data-haituo-focus>, so the fake has to be a document the real
+  // file can actually write to. A missing document is a case of its own: the listener must survive it.
+  const hadDocument = 'document' in globalThis;
+  const previousDocument = globalThis.document;
+  if (pageDocument !== undefined) globalThis.document = pageDocument;
   let exported;
   let thrown;
   try {
@@ -110,6 +115,8 @@ function loadPreload({inprocess = false, profile = 'signal-1', bridge = 'availab
     process.argv = argv;
     if (hadWindow) globalThis.window = previousWindow;
     else delete globalThis.window;
+    if (hadDocument) globalThis.document = previousDocument;
+    else delete globalThis.document;
   }
   return {calls, exposed, signalPreload, state: exported && exported.state, thrown, page: pageWindow};
 }
@@ -152,20 +159,27 @@ test('an in-process account relays Signal ipc calls but keeps its bridge door di
   assert.equal(loaded.state.signalPreload, 'loaded', 'and Signal still gets its own preload afterwards');
   const door = loaded.exposed.haituoPageBridge;
 
+  // Step 2b is the one subscription this preload makes for itself, and the relay is what turns its channel name
+  // into the one the shell writes. Counted separately below because it is ours, not Signal's, and it must not be
+  // mistaken for a relayed call.
+  const subscriptions = loaded.calls.filter(call => call.kind === 'on');
+  assert.deepEqual(
+    subscriptions.map(call => call.channel),
+    ['haituo-child-push:set-window-focus'],
+    'the focus witness subscribes through the relay, so it hears haituo-inprocess-view-security.js instead of a channel nothing writes',
+  );
+  const rest = () => loaded.calls.filter(call => call.kind !== 'on').map(call => [call.kind, call.channel, call.args]);
+
   // Signal's preload captured ipcRenderer.invoke before the wrap — that capture is what must be relayed.
   await loaded.signalPreload.invoke('caisheng:get-translation-config', 5);
   assert.deepEqual(
-    loaded.calls.map(call => [call.kind, call.channel, call.args]),
+    rest(),
     [['invoke', 'haituo-child-invoke', [{channel: 'caisheng:get-translation-config', args: [5]}]]],
     'a Signal ipc call is relayed to the account backend instead of the shell',
   );
 
   await door.call('launch-signal-profile', {id: 'signal-ci-inprocess'});
-  assert.deepEqual(loaded.calls[1], {
-    kind: 'invoke',
-    channel: 'caisheng:bridge',
-    args: [{name: 'launch-signal-profile', payload: {id: 'signal-ci-inprocess'}}],
-  }, 'the bridge door was bound before the relay, so it reaches the parent route table rather than looping through the account');
+  assert.deepEqual(rest()[1], ['invoke', 'caisheng:bridge', [{name: 'launch-signal-profile', payload: {id: 'signal-ci-inprocess'}}]], 'the bridge door was bound before the relay, so it reaches the parent route table rather than looping through the account');
 });
 
 test('a missing publisher preload is reported and does not take the door with it', async () => {
@@ -201,4 +215,57 @@ test('the injected renderer asks the door first and says which one it used', () 
   assert.match(source, /haituo\.transport = "protocol"/u, 'and so is the fallback, so a badge can tell them apart');
   assert.match(source, /未连上主程序（通道：" \+ haituo\.transport/u, 'a failure on screen names the door that failed, not just "Failed to fetch"');
   assert.match(source, /8 秒内没有回应 boot-info（通道："/u, 'so does the timeout');
+});
+
+/* Run 46465009368 read parentActive:false against childActive:true on both platforms. The cause was not a page
+ * inventing focus: js/haituo-inprocess-view-security.js publishes Signal's own `set-window-focus` channel from
+ * syncVisibility only, and nothing re-ran it when the shell window itself was focused or blurred, so a pane kept
+ * the verdict it was given at selection time. ActiveWindowService holds that boolean (bundles/preload/main.js:31764
+ * `isActive(){return this.#t?Date.now()<this.#i+15e3:…}`) and Signal suppresses notifications while it is true, so
+ * the account stayed silent in the background. The pane now witnesses what it was told, and these tests are the
+ * witness: the packaged gate reads it, and a gate that cannot see the push cannot tell a missing channel from a
+ * correct one.
+ */
+test('an in-process pane records the focus verdicts the shell publishes', () => {
+  const dataset = {};
+  const loaded = loadPreload({inprocess: true, profile: 'signal-ci-inprocess', document: {documentElement: {dataset}}});
+  const door = loaded.exposed.haituoPageBridge;
+  assert.equal(loaded.state.focusPushes, 0, 'nothing has been published yet');
+  const subscriptions = loaded.calls.filter(entry => entry.kind === 'on');
+  assert.deepEqual(
+    subscriptions.map(entry => entry.channel),
+    ['haituo-child-push:set-window-focus'],
+    'the pane subscribes on the relayed channel, which is exactly what step 2 makes "set-window-focus" mean — the same name Signal\'s own preload uses, not a new protocol',
+  );
+  const published = subscriptions[0].fn;
+  published(null, {args: [true]});
+  assert.equal(loaded.state.focusPushes, 1);
+  assert.equal(loaded.state.focusActive, true, 'the last verdict is kept, not just counted');
+  assert.equal(dataset.haituoFocus, 'true', 'and the page world can read it with no door of its own');
+  published(null, {args: [false]});
+  assert.equal(loaded.state.focusPushes, 2);
+  assert.equal(loaded.state.focusActive, false, 'a blur has to land: a stale true is what swallows the account’s notifications');
+  assert.equal(dataset.haituoFocus, 'false');
+  assert.deepEqual(
+    {pushes: door.state().focusPushes, active: door.state().focusActive},
+    {pushes: 2, active: false},
+    'state() answers live, because the object contextBridge published is a snapshot taken at load',
+  );
+});
+
+test('a shell window takes no focus witness, and a page with no document still keeps the door', () => {
+  const shell = loadPreload();
+  assert.deepEqual(
+    shell.calls.filter(entry => entry.kind === 'on').map(entry => entry.channel),
+    [],
+    'the relay only exists for an in-process account; subscribing by name in the shell would listen on a channel nothing writes',
+  );
+  assert.equal(shell.state.focusPushes, 0);
+  const blind = loadPreload({inprocess: true, document: undefined});
+  assert.equal(blind.thrown, undefined, 'no writable <html> may take the preload down');
+  assert.equal(blind.state.door, 'contextBridge', 'the door still lands');
+  const subscription = blind.calls.find(entry => entry.kind === 'on');
+  assert.ok(subscription, 'and the listener is still installed');
+  assert.doesNotThrow(() => subscription.fn(null, {args: [true]}), 'so a push without a document must not throw into the ipc emitter');
+  assert.equal(blind.state.focusActive, true, 'the count and value survive even when the marker cannot be painted');
 });

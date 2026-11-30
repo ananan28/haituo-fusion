@@ -27,6 +27,9 @@ Order inside this file is the load-bearing part, and test it is (scripts/page-pr
   1. capture the raw ipcRenderer.invoke — our own door must not travel through the account relay;
   2. wrapRenderer(ipcRenderer) when this page belongs to an in-process account, so every ipc call that page makes
      afterwards is relayed to that account's own backend, exactly as 1.6.9's spliced preload did;
+  2b. subscribe to the relayed `set-window-focus` channel, so the shell's verdict about this pane is visible from
+      inside the pane (state.focusPushes/focusActive and <html data-haituo-focus>) — this step is only meaningful
+      because it comes after step 2, which is what turns that channel name into the relayed one;
   3. require the publisher's wrapper.js, because that is where window.SignalContext and activeWindowService come
      from — and it has to run after step 2: a preload binds ipcRenderer methods at load time (ipc.invoke.bind(ipc)),
      so a wrapper applied later would be invisible to whatever Signal already captured;
@@ -58,6 +61,9 @@ const state = {
   channel: BRIDGE_CHANNEL,
   profile: "",
   inprocess: false,
+  // Step 2b. How many focus verdicts the shell has published to this pane, and the last one.
+  focusPushes: 0,
+  focusActive: null,
 };
 
 const profileArg = process.argv.find(arg => arg.startsWith(PROFILE_PREFIX));
@@ -71,6 +77,37 @@ if (state.inprocess) {
     state.relay = "wrapped";
   } catch (error) {
     state.relay = "failed";
+    state.relayError = message(error);
+  }
+}
+
+/* Step 2b. Record the shell's focus verdict for this pane, in the pane's own document.
+ *
+ * js/haituo-inprocess-view-security.js:12 publishes `set-window-focus` through the relay, and Signal's own
+ * ActiveWindowService consumes exactly that channel to decide isActive() (src/app/bundles/preload/main.js:31764),
+ * which is what suppresses notifications for a window the user is looking at. The channel is therefore the one
+ * piece of state a packaged regression has to be able to see: without a witness, a pane that never received a push
+ * and a pane that received the right one both read as isActive() === false and the gate proves nothing.
+ *
+ * Listening after step 2 is what makes this work at all — wrapRenderer maps ipcRenderer.on("set-window-focus")
+ * onto the relayed channel the shell writes, so this is the same subscription Signal's preload makes, not a
+ * second protocol. It is recorded twice on purpose: on `state`, live through haituoPageBridge.state(), and on
+ * <html data-haituo-focus>, which any page-world read can see without a door.
+ */
+if (state.inprocess) {
+  // Held from this document, not looked up on every push: a preload runs once per document, and the reference is
+  // what a test and a navigation can both rely on.
+  const ownDocument = typeof document === "undefined" ? null : document;
+  try {
+    ipcRenderer.on("set-window-focus", (event, active) => {
+      state.focusPushes += 1;
+      state.focusActive = !!active;
+      try {
+        if (ownDocument && ownDocument.documentElement) ownDocument.documentElement.dataset.haituoFocus = String(!!active);
+      } catch {}
+    });
+  } catch (error) {
+    state.relay = state.relay === "wrapped" ? "focus-listener-failed" : state.relay;
     state.relayError = message(error);
   }
 }

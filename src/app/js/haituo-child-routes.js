@@ -1270,6 +1270,13 @@ function installMain(ctx) {
         Z?.contentView?.addChildView(view);
         const bounds = Z?.getContentBounds();
         bounds && view.setBounds({ x: 0, y: 0, width: bounds.width, height: bounds.height });
+        /* 1.6.9 kept a pane glued to its window from the shell side (tmpsyn/old-main.js:29132), and this is the
+         * same seam: without it the pane keeps the rectangle it was created with until the rail re-publishes
+         * geometry, so maximizing the window leaves a gutter and a macOS titlebar drag leaves the account
+         * trailing the window. Attached here, at the first pane, because that is the moment the geometry matters
+         * and the module is idempotent per window. See js/haituo-window-layout.js.
+         */
+        if (Z) require("./haituo-window-layout.js").attach({ window: Z, platform: process.platform, sync: () => bridge.syncVisibility(selectedAccount?.id), log: message => log.warn(message) });
         view.setVisible(false);
         view.webContents.on("did-finish-load", () => {
           view.__haituoVisible = false;

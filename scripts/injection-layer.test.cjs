@@ -213,6 +213,17 @@ test('a page that appears after boot is injected with the settings panel in the 
   assert.ok(panelAt>=0&&shellAt>panelAt,'the rail is concatenated after the panel, so its gear button has a panel to open');
   assert.match(payload,/;\(function\(\)\{var h=window\.Haituo\|\|\(window\.Haituo=\{\}\);[\s\S]{0,80}h\.token=/u,'the page is never told which window it is, so every origin-guarded bridge route would refuse it');
   assert.ok(!payload.includes('require("./haituo-workbench'),'the rail must be resolved in the main process like the other two');
+  /* The two Signal-chat page layers ride in this same payload: 语音转文字并翻译 and 划词复制. Their markers are the
+   * install guards, not the button labels, because a label that moved would be a content change while a guard that
+   * vanished means the layer never installed. The tail assertion is the one that caught a real defect: a string
+   * assembled as "("+fn+");" parses happily, rides in the payload forever, and installs nothing.
+   */
+  const voiceAt=payload.search(/__haituoSignalVoiceInstalled/u),copyAt=payload.search(/__haituoSelectionCopyInstalled/u);
+  assert.ok(voiceAt>=0,'the voice layer is missing from the payload, so a voice note has no button at all');
+  assert.ok(copyAt>=0,'the 划词复制 layer is missing from the payload, so Ctrl+C keeps copying Signal’s chrome');
+  const rendererAt=payload.search(/window\.Haituo\s*=\s*haituo/u);
+  assert.ok(rendererAt>=0&&rendererAt<voiceAt&&voiceAt<copyAt,'the page layers come after the renderer, which is where haituo.call and haituo.incomingTarget appear');
+  assert.match(payload,/\}\)\(\);\s*$/u,'the last string in the payload must call itself');
   assert.ok(window,'the wrapped BrowserWindow still constructs');
 });
 

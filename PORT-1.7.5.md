@@ -27,6 +27,16 @@ git show acba10a4:src/app/bundles/preload/main.js # renderer splice
 | `src/app/js/haituo-settings.js` | normalized config, sentinel redaction, save/broadcast | already ported |
 | `src/app/js/haituo-protected-store.js` | encrypted read/write gates | already ported |
 | `src/app/js/haituo-<domain>-routes.js` | one feature domain: its `ipcMain` channels, its bridge routes, its window work | one agent each |
+| `src/app/js/haituo-page-preload.js` | the preload every Haituo page runs: relay, Signal's own `bundles/preload/wrapper.js`, then `window.haituoPageBridge` | main agent |
+| `src/app/js/haituo-window-layout.js` | shell window → pane geometry and visibility sync, including `focus`/`blur` | main agent |
+| `src/app/js/haituo-signal-voice.js`, `haituo-clipboard.js` | page-world layers: the audio-button transliteration, selection copy | main agent |
+
+`haituo-boot.js:inject()` concatenates, in this order, and the order is the contract: renderer, panel, shell, then
+the page layers (`voice`, then `selectionCopy`), all in one `executeJavaScript`. Each of those last two is emitted as
+`"(" + function + ")(" + JSON.stringify(config) + ");"` — the trailing `)();` is the feature. `"("+fn+");"` parses
+fine, installs nothing and looks identical in a diff; that was the 划词复制 bug, and
+`scripts/injection-layer.test.cjs` now asserts the last string in the payload calls itself while
+`scripts/signal-voice-layer.test.cjs` asserts a real `mouseup` produces a clipboard write.
 
 The pre-existing feature modules (`js/haituo-translation-pools.js`, `haituo-google.js`, `haituo-network.js`,
 `haituo-screenshot.js`, `haituo-message-translations.js`, `haituo-local-chat-records.js`, `haituo-wa-*.js`,
@@ -281,6 +291,44 @@ Two more measurement rules that came out of the same run:
   which is how run 46458737146 reported only `TEST_BLOCKED …` and hid the timeout that caused it. It now appends a
   `SETTINGS-RESTORE:` line to the existing fatal and retries the door four times first; failing to restore still
   makes the run fatal.
+
+## Who may call a pane visible, and how a gate sees it
+
+`activeWindowService.isActive()` is the boolean Signal suppresses notifications with — measured at
+`bundles/preload/main.js:31764`: `isActive(){return this.#t?Date.now()<this.#i+15e3:(this.#o>=this.#a?!1:Date.now()<this.#a+1e3)}`,
+fed by `t.on('set-window-focus',(e,t)=>{this.#l(!!t)})` plus six capture listeners on the document. Upstream,
+`NotificationService` returns early while it is true, as does `notifyForCall`, and `markRead` is guarded by it. So
+for an embedded account the question "is this pane on screen" decides whether the user hears about a message at all,
+and there is exactly one authority: the shell, which is the window the OS actually focuses.
+
+Run 46465009368 measured `parentActive:false` against `childActive:true` on both platforms. Not a page inventing
+focus: `js/haituo-inprocess-view-security.js:12` publishes `set-window-focus` from `syncVisibility` only, and
+`syncVisibility` only ran when the selected tab changed. Nothing re-published the verdict when the shell window
+itself gained or lost OS focus, so a pane kept whatever it was handed at selection time and either swallowed
+notifications for an account the user was not looking at, or notified for one they were.
+
+The fix is in three places, and each one is why a specific test exists:
+
+* `js/haituo-window-layout.js` puts `focus` and `blur` in `SYNC_EVENTS`, so a window focus change runs the same
+  `sync()` that a resize does (`scripts/window-layout-sync.test.cjs` asserts each event reaches `sync()` exactly
+  once and records it as `lastReason`).
+* `js/haituo-page-preload.js` step 2b subscribes to `set-window-focus` *after* `wrapRenderer`, which is what turns
+  that name into the relayed `haituo-child-push:set-window-focus` the shell writes — the same subscription Signal's
+  own preload makes, not a second protocol. It records the verdict twice: on `state` (live through
+  `haituoPageBridge.state()`, because the object `contextBridge` published is a snapshot taken at load) and on
+  `<html data-haituo-focus>`, which any page-world read can see without a door.
+* `scripts/inprocess-native-check.cjs` CHILD-FOCUS-SERVICE now demands the witness before it compares: the pane must
+  report `focusPushes > 0` and a boolean `focusActive`, and `focusActive === childActive`. Without that, a pane that
+  never received a push and a pane that received the right one both read as `isActive() === false`, and the gate
+  proves nothing; `scripts/page-preload.test.cjs` pins the push handler and the marker so the packaged gate can tell
+  a missing channel from a correct one.
+
+`workingSetMB` on macOS and the process kinds come from the same honesty rule: the darwin inventory is a `ps` parse
+that no Windows run ever executed, and run 46465009368 was its first, dying on `/--type=/.u.test(tail)` — a legal
+expression that reads the `u` property of a RegExp and calls `.test` on `undefined`.
+`scripts/native-check-inventory.test.cjs` now runs the shipped `processInventory()` against real-shaped `ps` rows and
+screens the whole harness for that flag-as-property shape, because `node --check` cannot see it and only a mac build
+can reach it.
 
 ## The startup guest fixture (workflow step 13)
 

@@ -272,7 +272,10 @@ function processInventory(){
   const m=/^\s*(\d+)\s+(\d+)\s+(.*)$/u.exec(line);if(!m)continue;
   const args=m[3];if(!args.startsWith(macBinary))continue;
   const tail=args.slice(macBinary.length);
-  const kind=/--type=renderer/u.test(tail)?'renderer':/--type=gpu-process/u.test(tail)?'gpu':/--type=utility/u.test(tail)?'utility':/--type=/.u.test(tail)?'other-child':/--caisheng-profile=/u.test(tail)?'signal-backend':'main';
+  // `/--type=/.u.test(…)` is what run 46465009368 died on: a stray dot turns the flag into a property read and
+  // every row becomes Cannot read properties of undefined (reading 'test'). node --check cannot see that, and
+  // only the darwin branch runs this function, so the mac build was the first time it executed at all.
+  const kind=/--type=renderer/u.test(tail)?'renderer':/--type=gpu-process/u.test(tail)?'gpu':/--type=utility/u.test(tail)?'utility':/--type=/u.test(tail)?'other-child':/--caisheng-profile=/u.test(tail)?'signal-backend':'main';
   rows.push({pid:Number(m[1]),parent:Number(m[2]),kind,workingSetMB:null,args:head(tail,140)});
  }
  return rows;
@@ -380,11 +383,22 @@ async function check(id,work){try{const result=await work();report.checks.push({
     // the same API in two windows — see the DOOR_CORE note above (run 46458737146 read the shell in the injected
     // world, where window.SignalContext is legitimately absent, and called that a product failure).
     const readActive=target=>coreEvaluate(target,`(()=>{document.dispatchEvent(new MouseEvent('mousemove',{bubbles:true}));return window.SignalContext.activeWindowService.isActive()})()`,target===client?'the shell window':'the embedded pane');
+    /* The witness js/haituo-page-preload.js step 2b leaves inside the pane: how many focus verdicts the shell
+     * published and the last one. Run 46465009368 measured parentActive:false against childActive:true on both
+     * platforms, and the reason was not a page lying about focus — syncVisibility, the only caller of
+     * publishFocus, ran on tab changes and never on the shell's own focus/blur, so the pane kept the last verdict
+     * it was given. That is invisible unless the pane reports what it was told, because a pane that was never
+     * pushed reads isActive()===exactly like a pane correctly told it is not the active window.
+     */
+    const witness=(await childClient.call('Runtime.evaluate',{expression:`(()=>{const d=(document.documentElement&&document.documentElement.dataset)||{},s=(window.haituoPageBridge&&window.haituoPageBridge.state)?window.haituoPageBridge.state():{};return{pushes:s.focusPushes??0,active:typeof s.focusActive==='boolean'?s.focusActive:(d.haituoFocus===undefined?null:d.haituoFocus==='true'),marker:d.haituoFocus??null,relay:s.relay||null,door:s.door||null}})()`,returnByValue:true}).catch(()=>({}))).result?.value||{};
+    if(!witness.pushes)throw Error('the shell never published a focus verdict to this pane (pushes=0, marker='+JSON.stringify(witness.marker)+', relay='+witness.relay+', door='+witness.door+') — the pane would then be answering from its own hidden window, not from 海拓');
+    if(typeof witness.active!=='boolean')throw Error('the pane recorded no focus value: '+JSON.stringify(witness));
     const parentActive=await readActive(client);
     const childPartition=await readPartition(childClient);
     if(!String(childPartition||'').includes('signal-ci-inprocess'))throw Error('The pane whose focus is being compared never identified its own partition, got '+JSON.stringify(childPartition));
     const childActive=await readActive(childClient);
-    if(typeof parentActive!=='boolean'||typeof childActive!=='boolean'||childActive!==parentActive)throw Error('Embedded focus does not match parent '+JSON.stringify({parentActive,childActive,childPartition,selectedInUI}));return{parentActive,childActive,selectedInUI,childPartition,door:'window.SignalContext.activeWindowService.isActive(), read in the world that owns it'};
+    if(childActive!==witness.active)throw Error('the pane reports isActive()='+childActive+' but was last told '+witness.active+': Signal\'s ActiveWindowService is not reading the channel the shell publishes — '+JSON.stringify(witness));
+    if(typeof parentActive!=='boolean'||typeof childActive!=='boolean'||childActive!==parentActive)throw Error('Embedded focus does not match parent '+JSON.stringify({parentActive,childActive,childPartition,selectedInUI,witness}));return{parentActive,childActive,selectedInUI,childPartition,pushes:witness.pushes,publishedActive:witness.active,door:'window.SignalContext.activeWindowService.isActive(), read in the world that owns it'};
    });
    await check('CHILD-VIEW-BOUNDS-UPDATE',async()=>{
     const sizes=[];

@@ -369,9 +369,26 @@ function inject(contents, options) {
       }
     })();
     if (shellSource) source += shellSource;
+    /* Two more 1.6.9 page layers, both of which used to live in the preload splice and neither of which is part
+     * of the translation flow: 语音转文字并翻译 on a voice note (js/haituo-signal-voice.js, the port of
+     * old-preload.js:21922-22017) and 划词复制 (js/haituo-clipboard.js:selectionCopySource, the keydown capture at
+     * old-preload.js:231071). They are concatenated after the renderer string because they read window.Haituo —
+     * the voice layer needs haituo.call and haituo.incomingTarget — and a page that got neither still gets the
+     * translation layer, which is why a failure here is a note and not a throw.
+     */
+    const pageLayerSource = (() => {
+      try {
+        return require("./haituo-signal-voice.js").source() + require("./haituo-clipboard.js").selectionCopySource();
+      } catch (error) {
+        note("signal page layers could not be built: " + String((error && error.message) || error));
+        return "";
+      }
+    })();
+    if (pageLayerSource) source += pageLayerSource;
     contents.executeJavaScript(source, true).then(() => {
       note("renderer layer injected (panel=" + (panelSource ? "yes" : "no")
         + ", workbench=" + (opts.workbench === false ? "off" : shellSource ? "yes" : "no")
+        + ", voiceLayer=" + (pageLayerSource ? "yes" : "no")
         + ", profile=" + (opts.profile || profile) + ")");
       // A window that appears between two saves still needs the switches it was configured with — but a page that
       // was asked not to take main-process switches (opts.config === false) must not receive them: an embedded

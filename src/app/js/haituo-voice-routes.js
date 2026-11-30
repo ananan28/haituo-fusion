@@ -155,7 +155,11 @@ function install(ctx) {
     if (!kepplKey && !groqKey && !openAIKey) throw Error(`请先填写Keppl、Groq或OpenAI语音识别 API Key`);
     if (preferredVoiceProvider === `openai` && !openAIKey) throw Error(`请在设置中填写 OpenAI API Key 并保存`);
     if (preferredVoiceProvider === `groq` && !groqKey) throw Error(`请在设置中填写 Groq API Key 并保存`);
-    const bytes = Buffer.from(payload?.bytes ?? []);
+    // A page that reached this over haituo-bridge:///call/<name> can only carry JSON, so js/haituo-signal-voice.js
+    // sends the audio as base64 — the same shape the WhatsApp voice path already used (a dataUrl read at
+    // caisheng-webview-preload.js:1559). `bytes` stays supported: 1.6.9's preload handed a typed array straight to
+    // ipcRenderer.invoke (old-preload.js:21965), and the screenshot and child paths still do.
+    const bytes = payload?.base64 ? Buffer.from(String(payload.base64), `base64`) : Buffer.from(payload?.bytes ?? []);
     if (!bytes.length || bytes.length > 104857600) throw Error(`语音文件为空或超过100MB`);
     const digest = crypto.createHash(`sha256`).update(bytes).digest(`hex`);
     const cache = loadCache();
