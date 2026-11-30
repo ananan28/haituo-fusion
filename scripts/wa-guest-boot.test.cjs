@@ -82,6 +82,13 @@ function makeElectron(userDataDir){
       NativeWindow.all.push(this);
       this.isDestroyed=()=>false;this.isVisible=()=>true;this.show=noop;this.focus=noop;this.close=noop;
       this.setBounds=noop;this.setSize=noop;this.setMenu=noop;this.destroy=noop;
+      /* Real Electron fires this for every window it makes, with the contents already live (electron's
+       * browser_window.cc calls it at the end of the constructor). Boot's own hook counts on it, and so does the
+       * injection layer's rule that any window — not only the one that existed when it installed — carries the
+       * will-attach-webview door. Leaving it out of the fixture is what let a packaged build pass here with the
+       * door attached to nothing.
+       */
+      app.emit('browser-window-created',{},this);
     }
     static getAllWindows(){return NativeWindow.all}
     static fromWebContents(contents){return NativeWindow.all.find(w=>w.webContents===contents)||null}
@@ -272,6 +279,44 @@ test('boot hands the fixture the production attach handler, the live bootstrap a
     delete process.env.HAITUO_BOOT_LOG;disableFixture();
     fs.rmSync(dir,{recursive:true,force:true});
     assert.ok(Array.isArray(logs),'boot output is captured, not printed: '+logs.length);
+  }
+});
+
+/* Run 46473021331/46494328177 step 13, macOS: the fixture waited 45 s for a listener that was never there. The
+ * injection layer attached will-attach-webview once, against whatever mainWindow() returned at install time, and on
+ * an injected build the publisher owns window creation — so the app window that carries the guests can arrive after
+ * that moment and be a plain, unhardened host. These two facts are what the layer now guarantees: a hook for every
+ * window, and an idempotent one, because a door attached twice would call preventDefault twice on every guest.
+ */
+test('a window created before or after the layer installed carries the production door exactly once',async()=>{
+  const dir=makeUserData();
+  const {electron,app,ipcMain,NativeWindow}=makeElectron(dir);
+  const quietBoot=quiet();
+  let booted=null;
+  try{
+    enableFixture(dir);
+    booted=loadBootWith(electron);
+    const {view,captured}=booted;
+    await settle();
+    const args=captured[0];
+    const early=new view.BrowserWindow({width:1200,height:800,webPreferences:{preload:'x'}});
+    startTheCore(dir,ipcMain);
+    app.emit('ready');                       // the layer's ready sweep now meets a window the hook already served
+    const handler=await args.waitForAppReady();
+    const count=win=>win.webContents.listeners('will-attach-webview').filter(fn=>fn===handler).length;
+    assert.equal(count(early),1,'the window on screen when the app became ready keeps one door, not two: '+count(early));
+    const late=new view.BrowserWindow({width:1200,height:800,webPreferences:{preload:'x'}});
+    await settle();
+    assert.equal(count(late),1,'a window Signal makes afterwards is a door too, and the fixture must not have to guess which one a guest lands on');
+    assert.equal(NativeWindow.all.length,2);
+    // The door is the production one, so a late window hardens guests exactly like the first.
+    const event={sender:late.webContents,prevented:false,preventDefault(){event.prevented=true}};
+    const prefs={nodeIntegration:true,contextIsolation:false,sandbox:false};
+    await handler(event,prefs,{src:'https://web.whatsapp.com/haituo-startup-fixture?slot=1',partition:'persist:caisheng-whatsapp-startup-fixture-boot-1'});
+    assert.equal(event.prevented,false,'the late window accepts a guest');
+    assert.equal(prefs.sandbox,true,'and hardens it the same way');
+  }finally{
+    booted&&booted.restore();quietBoot.restore();disableFixture();fs.rmSync(dir,{recursive:true,force:true});
   }
 });
 

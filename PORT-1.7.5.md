@@ -397,6 +397,45 @@ only read between rounds, and one round over several half-dead targets costs fiv
 call. The deadline is now read inside the target loop and the execution-context loop, and the failure sentence names
 the seconds each silent target cost, how long `refresh-signal-profile` took, and how much of the deadline was spent.
 
+### The re-assert ran and the pane stayed hidden: a hidden account gives up the rectangle
+
+Run 46494328177 (`0ba8a9b`) is the run where step 10 went green on both platforms and step 12 came back with the same
+sentence as 46477572027 — and this time the log proved the repair had already been tried. `multi-signal-startup.log`
+carries `inprocess pane (signal-ci-multi-2) visibility re-asserted after create` three times for the second account,
+and the pane still read `document.visibilityState === "hidden"` for the whole six seconds, with `declared:true`,
+`widget:"shown"`, the rail's `{0,126,784,419}`, 191 characters of painted text and `focusFlag:"true"`. Meanwhile
+`signal-ci-multi-1` was recorded at exactly the same `{0,126,784,419}`.
+
+That last fact is the mechanism, and it is Windows-only: a `WebContentsView` is a child window, and a child window
+that covers another is what makes Chromium call the covered page hidden. 1.6.9's own code (old-main.js:29740-29743,
+the lines this module ports) shows a background account with `view.setVisible(false)` and leaves its rectangle where
+it was — so when that hide does not reach the HWND, the account the user is reading sits under an invisible window.
+The port inherited the defect; it did not introduce it, which is why macOS runs the identical five accounts and never
+reports it.
+
+So a hidden pane no longer keeps the visible slot: `parkHiddenPane()` runs after `setVisible(false)`, keeps the size
+(so coming back is not a reflow) and moves the origin to `x = -width`, outside the content box. The move follows the
+hide so it is never on screen, and it is gated on `!visible` — an earlier draft parked the pane being shown too, which
+`pane-visibility.test.cjs`'s restore test caught. `registerView()` also detaches and closes a view it replaces, so a
+restarted account cannot leave a corpse sitting on the content view.
+
+Because the flag is not the picture, the main process now also asks the page. `repairPaneVisibility()` runs at most
+`PANE_REPAIR_DELAYS = [120, 400, 1200]` reads of `document.visibilityState` through `executeJavaScript`, each failed
+read costing exactly one drop-and-raise, and it stops for four named reasons: the page says visible, the account is no
+longer selected, the pane is gone, or the read cannot be answered. Giving up writes the pane's id, the fact and the
+witness (`paneCount`, selected id, per-pane overlap) into the log rather than retrying forever — flickering an account
+the user is reading is worse than a logged failure. `overlap` is the new witness field: how many *other* shown panes
+hold a rectangle intersecting this one, which names a candidate cover without claiming to read child-window stacking.
+`scripts/pane-visibility.test.cjs` pins the whole contract against the real `install()` — one loop per pane, a join
+instead of a second loop, a hidden pane never read, no toggle on a healthy page, no focus theft, and the worst-case
+repair fitting inside the 6 s the packaged gate allows.
+
+`scripts/windows-multi-signal-check.cjs` was the other half of the lesson: its throw was the last thing the step said,
+and an artifact with the field and the witness but no picture left the occlusion question to be argued from source. On
+the failure path only, it now writes `multi-<id>-<stage>-FAILED.png` from the pane's own DevTools session and adds the
+pane's identity row plus the number of `background.html` pages the endpoint lists. The gate itself — same fields, same
+six-second window, same throw — did not move.
+
 ## The startup guest fixture (workflow step 13)
 
 Step 13 of `.github/workflows/resident165.yml` runs `scripts/wa-guest-native-check.cjs`, which launches the packaged
@@ -424,6 +463,19 @@ The same three objects are now published from outside the bundle:
   `waitForAppReady()` resolves to the exact listener on the app window, then calls it for a real guest and checks
   the hardened `webPreferences` — sandbox, context isolation, no node integration, the shipped preload, the
   workspace argument — so a door that is not the production one cannot pass.
+
+The door being present is itself now a claim the code has to earn. Run 46494328177 failed step 13 on macOS with the
+harness's honest answer — `waitForAppReady()` waited the full 45 s and no live window carried the named listener —
+and the reason is the seam, not Electron: on an injected build the publisher creates the app window, and
+`js/haituo-boot.js` only assigns its `mainWindow` variable through the `BrowserWindow` subclass path
+(`haituo-boot.js:465`), so the one-shot attach against `mainWindow()` could be attaching to `null` and every guest
+then came up unhardened. `js/haituo-child-routes.js` therefore installs the pair of listeners three ways and
+idempotently: once for every window that already exists at `install()`, once for each `browser-window-created`, and
+once more at `ready`, each window marked with `__haituoAttachWebview` so a door cannot be attached twice — two
+listeners would call `preventDefault` twice per guest. `scripts/wa-guest-boot.test.cjs`'s fixture now fires
+`browser-window-created` the way Electron does (at the end of the constructor, with contents live), and its new test
+asserts a window created before and a window created after the layer installed each carry exactly one copy of the
+production handler, then hardens a guest through the late one.
 
 ## What an upgraded 1.6.9 config still has to mean
 
@@ -522,6 +574,41 @@ Log files now carry their owner: `{name, role, file, size, head, tail}`, `role` 
 the shell page stopped answering DevTools while its process lived (the new probe says which layer), steps 11–12 (five
 simultaneous accounts, the pane-visibility proof) which never ran because this step failed first, and macOS, whose
 job in this run was `cancelled` with zero steps — it queued for fifteen minutes and never got a runner.
+
+## Measured in run 46494328177 and deliberately not changed
+
+`win/audit-results/multi-signal-startup.log` (step 12, the only harness that launches with `HAITUO_BOOT_LOG=1` and a
+fresh `--user-data-dir`) carries 72 lines of
+
+> `[haituo-boot] store: haituoProtectedRead: decryption failed for translation-settings.json; keeping the existing
+> file so it stays recoverable: Error while decrypting the ciphertext provided to safeStorage.decryptString.`
+
+and 288 of
+
+> `[haituo-boot] store: haituoProtectedWrite: refusing to overwrite translation-settings.json because its current
+> contents were never read back successfully this session`
+
+`step 10's log has the same switch and neither line. The shape that explains both: `js/haituo-settings.js:32` pins the
+file at `app.getPath('appData')/Haituo/translation-settings.json` on purpose — that is the path the 1.6/1.7 builds
+already use, so upgrading keeps his API pools — while Windows safeStorage derives its key from the *current*
+`--user-data-dir`. Any session that starts with a different user-data-dir than the one that last wrote the file reads
+garbage, and the single-writer rule then refuses every save, which is the correct outcome (it keeps the file
+recoverable) but means his translation settings silently stop persisting in that session. Which earlier step wrote it
+is inferred from the run order, not measured.
+
+This is not fixed here for three reasons: it may be 1.6.9 behaviour and this line's contract is "the same product,
+upgraded protocol"; the fix is a product decision (move the file next to the key, or key it to the file's own folder),
+not a port; and touching the protected store without his say-so is exactly the kind of silent change that makes the
+next upgrade unrecognisable. It is written down so the next reader does not mistake it for a 1.7.5 regression, and the
+counts above are the baseline to compare against.
+
+The second gap is evidence, not product: `macos/audit-results/multi-signal-startup.log` is **0 bytes** although step 11
+passed. `scripts/macos-multi-signal-check.cjs:100` launches through `/usr/bin/open -n -a`, and a LaunchServices
+launch neither inherits the parent's environment (`HAITUO_BOOT_LOG` never reaches the app) nor its stdout pipe (the fd
+`open` returns is not the app's). So macOS has no startup log for its five-account run at all, and any macOS pane
+decision can only be read from the report JSON. Closing it means either launching `Contents/MacOS/海拓` directly with
+the env set, or `open --stdout/--stderr` plus an argv switch for the log — both change a step that is currently green,
+so neither was attempted in this cycle.
 
 ## Non-negotiables
 

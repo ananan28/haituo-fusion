@@ -16,18 +16,22 @@ views and the window are stubs because Electron's WebContentsView cannot exist o
 answers what the module actually asks (setVisible/setBounds/getBounds and isDestroyed/send/getURL/focus/isFocused).
 */
 const {test}=require('node:test'),assert=require('node:assert/strict'),{EventEmitter}=require('node:events');
-const {install}=require('../src/app/js/haituo-child-routes.js');
+const {install,parkHiddenPane,repairPaneVisibility,readPageVisibility,PANE_REPAIR_DELAYS}=require('../src/app/js/haituo-child-routes.js');
 const IMMEDIATE=()=>new Promise(resolve=>setImmediate(resolve));
 
 function fakeView(id){
   const contents={id,send(){},on(){},once(){},removeListener(){},focus(){contents.focusCalls+=1;contents.focused=true},isFocused:()=>contents.focused,isDestroyed:()=>contents.destroyed,
     // syncVisibility asks the url before it will touch the appearance helper; "" is "not loaded yet", which is the
     // honest state for a pane whose page is not part of this test, and it keeps applyNativeAppearance out of the way.
-    getURL(){if(contents.destroyed)throw Error('Object has been destroyed');return ''}};
+    getURL(){if(contents.destroyed)throw Error('Object has been destroyed');return ''},
+    // What the repair loop reads. `visibility` is the page's own answer, and the call count is how often the main
+    // process asked — a repair that never stops asking is the flicker this suite has to forbid.
+    visibility:'visible',readCalls:0,
+    executeJavaScript(script){contents.readCalls+=1;if(!String(script).includes('document.visibilityState'))throw Error('unexpected script');return contents.destroyed?Promise.reject(Error('gone')):Promise.resolve(contents.visibility)}};
   contents.focusCalls=0;contents.focused=false;contents.destroyed=false;
-  const view={__haituoVisible:false,setVisibleCalls:[],setBoundsCalls:[],destroyedOnHide:false,
-    getBounds:()=>({x:0,y:0,width:100,height:100}),
-    setBounds(bounds){view.setBoundsCalls.push(bounds)},
+  const view={__haituoVisible:false,setVisibleCalls:[],setBoundsCalls:[],destroyedOnHide:false,visible:false,rect:{x:0,y:0,width:100,height:100},
+    getBounds:()=>{if(view.contentGone)throw Error('no bounds');return view.rect},
+    setBounds(bounds){view.setBoundsCalls.push(bounds);view.rect={...bounds}},
     setVisible(value){view.setVisibleCalls.push(value);view.visible=value;if(!value&&view.destroyedOnHide)contents.destroyed=true},
     getVisible:()=>!!view.visible,webContents:contents};
   return view;
@@ -42,13 +46,14 @@ function harness({focused=true,rootVisible=true,minimized=false}={}){
   // so the stub has to answer that call or the harness dies before the code under test runs.
   root.webContents={on(){},once(){},send(){},isDestroyed:()=>false};
   const routes=new Map();
+  const lines=[];
   const installed=install({
     profile:'signal-main',
     electron:{app:new EventEmitter(),ipcMain:{handle(){},on(){},removeHandler(){}},session:{fromPartition:()=>({})},webContents:{getAllWebContents:()=>[]},shell:{openExternal:async()=>{}}},
     settings:{read:()=>({}),snapshot:()=>({}),apply:()=>({ok:true}),redact:value=>value,hooks:{}},
     mainWindow:()=>root,
     windows:[],
-    log:{info(){},warn(){},error(){}},
+    log:{info:m=>lines.push(['info',String(m)]),warn:m=>lines.push(['warn',String(m)]),error:m=>lines.push(['error',String(m)])},
     bridge:{addRoute:(name,fn)=>{routes.set(name,fn);return true}},
   });
   const{bridge}=installed.state;
@@ -58,7 +63,7 @@ function harness({focused=true,rootVisible=true,minimized=false}={}){
   // The rail's own seam: sync-signal-profile is what makes an account the selected one in the shipping app, so the
   // tests reach selectedAccount through it instead of assigning a private variable.
   const select=id=>routes.get('sync-signal-profile')({id,x:0,y:126,width:784,height:419});
-  return{root,routes,bridge,add,select};
+  return{root,routes,bridge,add,select,lines};
 }
 
 test('a pane Electron already believes is visible is toggled off-and-on, not told "stay visible" again',async()=>{
@@ -141,3 +146,123 @@ test('the selected account keeps the rail rectangle through a re-assert, so noth
   await IMMEDIATE();
   assert.deepEqual(a.setBoundsCalls,[{x:0,y:126,width:784,height:419}],'the visible pane keeps the geometry the rail published: '+JSON.stringify(a.setBoundsCalls));
 });
+
+/* -------------------------------------------------------------------------------- the rectangle an account is not using
+ * Run 46494328177, Windows, step 12: `signal-ci-multi-2` was declared visible, Electron's getVisible() agreed, its
+ * rectangle was the rail's, the page had painted — and document.visibilityState stayed "hidden" for the whole 6s,
+ * while `signal-ci-multi-1` was still recorded at the identical {0,126,784,419}. On Windows a WebContentsView is a
+ * child window, and a child window that covers another is what makes Chromium call the covered page hidden (the
+ * same mechanism the Electron docs describe for an overlay: "the visibility state will remain visible even if the
+ * window is hidden, occluded, or minimized" is the only reason occlusion matters at all). 1.6.9 hid the flag and
+ * left the rectangle behind; a background account now keeps its size and gives up the slot, so returning to it is
+ * not a reflow and it cannot be the window standing on the account he is reading.
+ */
+test('the account being hidden keeps its size and gives up the visible slot',()=>{
+  const x=harness();const a=x.add('signal-a');const b=x.add('signal-b');
+  x.select('signal-a');
+  a.setBoundsCalls.length=0;a.setVisibleCalls.length=0;
+  x.select('signal-b');
+  assert.deepEqual(a.setVisibleCalls,[false],'the account left behind is hidden first');
+  const parked=a.setBoundsCalls.at(-1);
+  assert.deepEqual(parked,{x:-784,y:0,width:784,height:419},'and then moved out of the content box with its size intact: '+JSON.stringify(a.setBoundsCalls));
+  assert.ok(a.setVisibleCalls.length>=1&&a.rect.x<0,'the move follows the hide, so he never sees it slide');
+  assert.deepEqual(a.setBoundsCalls.slice(0,-1),[],'nothing moves a pane that is on screen before hiding it: '+JSON.stringify(a.setBoundsCalls));
+});
+
+test('coming back to a parked account puts the rail rectangle back before showing it',()=>{
+  const x=harness();const a=x.add('signal-a');const b=x.add('signal-b');
+  x.select('signal-a');x.select('signal-b');
+  b.setBoundsCalls.length=0;b.setVisibleCalls.length=0;
+  a.setBoundsCalls.length=0;a.setVisibleCalls.length=0;   // the return trip is what this test reads, not the first show
+  x.select('signal-a');
+  assert.deepEqual(b.setVisibleCalls,[false],'the account left behind is hidden');
+  assert.deepEqual(b.setBoundsCalls.at(-1),{x:-784,y:0,width:784,height:419},'parked after the hide');
+  assert.deepEqual(a.setBoundsCalls,[{x:0,y:126,width:784,height:419}],'the shown account gets the rail rectangle back, and nothing parks it again: '+JSON.stringify(a.setBoundsCalls));
+  assert.deepEqual(a.setVisibleCalls,[true],'and it is shown, not toggled, because it was hidden');
+});
+
+test('a pane behind the one on screen is never asked whether it can see itself',async()=>{
+  const x=harness();const a=x.add('signal-a');const b=x.add('signal-b');
+  x.select('signal-a');
+  const firstRepair=a.__haituoRepair;
+  assert.ok(firstRepair,'the account on screen carries the repair loop');
+  x.select('signal-b');
+  assert.ok(b.__haituoRepair,'and the newly selected account gets its own');
+  const result=await firstRepair;
+  assert.deepEqual(result,{attempts:0,last:'unknown',outcome:'no-longer-selected'},'the loop stops at its next tick without reading: '+JSON.stringify(result));
+  assert.equal(a.webContents.readCalls,0,'the repair loop belongs to the account on screen, not to the five behind it: '+a.webContents.readCalls);
+  assert.equal(a.__haituoRepair,undefined,'a finished loop releases the pane, so the next switch can start one');
+  assert.deepEqual(await b.__haituoRepair,{attempts:1,last:'visible',outcome:'visible'},'the shown account is asked exactly once');
+  assert.equal(b.webContents.readCalls,1);
+});
+
+test('showing a pane arms exactly one repair loop, and a second sync joins it',async()=>{
+  const x=harness();const a=x.add('signal-a');
+  const first=x.select('signal-a');const repair=a.__haituoRepair;
+  assert.ok(repair&&typeof repair.then==='function','the show must be confirmed by the page, not by this process');
+  assert.deepEqual(a.setVisibleCalls,[true],'arming a repair must not hide the account first: it reads before it touches');
+  assert.deepEqual(a.setBoundsCalls,[{x:0,y:126,width:784,height:419}],'and the shown pane keeps the rail rectangle');
+  x.bridge.syncVisibility('signal-a','create');
+  assert.equal(a.__haituoRepair,repair,'a re-assert while a repair is running does not start a second loop');
+  const result=await repair;
+  assert.deepEqual(result,{attempts:1,last:'visible',outcome:'visible'},'the healthy path costs one read: '+JSON.stringify(result));
+  assert.equal(a.__haituoRepair,undefined,'and the loop releases the pane when it is done, so the next switch can start one');
+  assert.equal(a.webContents.readCalls,1);
+  assert.deepEqual(a.setVisibleCalls.slice(1),[false,true],'the only toggle is the one the re-assert asked for: '+JSON.stringify(a.setVisibleCalls));
+  assert.equal(first.ok,true);
+});
+
+test('a page stuck hidden is re-asserted a bounded number of times and then written down',async()=>{
+  const lines=[];const log={info:m=>lines.push(['info',String(m)]),warn:m=>lines.push(['warn',String(m)]),error:()=>{}};
+  const view=fakeView('signal-a');view.__haituoVisible=true;view.webContents.visibility='hidden';
+  const queue=[];const timers={setTimeout:(fn,ms)=>{queue.push({fn,ms});return{}},clearTimeout(){}};
+  const described=[];
+  const promise=repairPaneVisibility(view,'signal-a',log,{timers,read:()=>Promise.resolve('hidden'),delays:[10,20,30],describe:()=>{described.push(1);return {paneCount:2,selected:'signal-a'}}});
+  assert.equal(promise,view.__haituoRepair,'the loop is reachable while it runs');
+  for(let guard=0;queue.length&&guard<50;guard+=1){const timer=queue.shift();timer.fn();await IMMEDIATE()}
+  const result=await promise;
+  assert.deepEqual(result,{attempts:3,last:'hidden',outcome:'hidden'},'three reads, then it stops: '+JSON.stringify(result));
+  assert.deepEqual(view.setVisibleCalls,[false,true,false,true,false,true],'each failed read costs exactly one drop-and-raise: '+JSON.stringify(view.setVisibleCalls));
+  assert.equal(queue.length,0,'and no timer is left to fire after the account has moved on');
+  assert.equal(described.length,1,'the giving-up line carries the main process witness');
+  const warn=lines.find(([level])=>level==='warn');
+  assert.ok(warn,/signal-a/u.test(warn[1])&&/document\.visibilityState="hidden"/u.test(warn[1]),'it names the pane and the fact: '+JSON.stringify(lines));
+  assert.match(warn[1],/paneCount/u,'and it quotes the witness so the next reader does not have to guess who was on top: '+warn[1]);
+  assert.equal(view.__haituoRepair,undefined,'a finished loop does not block the next switch');
+});
+
+test('a pane that stops being selected mid-repair is left alone, not raised',async()=>{
+  const lines=[];const log={info:()=>{},warn:m=>lines.push(String(m)),error:()=>{}};
+  const view=fakeView('signal-a');view.__haituoVisible=true;view.webContents.visibility='hidden';
+  const queue=[];
+  const promise=repairPaneVisibility(view,'signal-a',log,{timers:{setTimeout:fn=>queue.push(fn)},read:()=>Promise.resolve('hidden'),delays:[10,20,30]});
+  queue.shift()();await IMMEDIATE();                   // the first delay elapses: read says hidden, the flag is dropped
+  assert.deepEqual(view.setVisibleCalls,[false]);
+  view.__haituoVisible=false;                          // the rail picked another account
+  const before=view.setVisibleCalls.length;
+  while(queue.length){queue.shift()();await IMMEDIATE()}
+  const result=await promise;
+  assert.equal(result.outcome,'no-longer-selected','a repair must not fight the user switching away: '+JSON.stringify(result));
+  assert.equal(result.attempts,1,'the read it had already done is counted honestly');
+  assert.equal(view.setVisibleCalls.length,before,'and nothing is toggled after the selection changed');
+  assert.deepEqual(view.setVisibleCalls,[false],'so the pane the user left stays hidden, not raised under him');
+  assert.equal(view.__haituoRepair,undefined,'a loop that gave up also releases the pane');
+  assert.deepEqual(lines,[],'switching away is normal, not a warning: '+JSON.stringify(lines));
+});
+
+test('a page that never answers is reported as unreadable instead of hanging the repair',async()=>{
+  const view=fakeView('signal-a');view.__haituoVisible=true;
+  view.webContents.executeJavaScript=()=>new Promise(()=>{});      // hangs forever, like a wedged renderer
+  const value=await readPageVisibility(view,25);
+  assert.equal(value,'unreadable','the read is bounded, so a hung pane cannot park the main process');
+  const lines=[];
+  const result=await repairPaneVisibility(view,'signal-a',{info:()=>{},warn:m=>lines.push(String(m)),error:()=>{}},{timers:{setTimeout:fn=>fn()},read:()=>Promise.resolve('unreadable'),delays:[1,1,1]});
+  assert.deepEqual(result,{attempts:1,last:'unreadable',outcome:'unreadable'},'one unanswered read ends the loop: '+JSON.stringify(result));
+  assert.deepEqual(view.setVisibleCalls,[],'toggling a page that is not answering would only hide it again');
+});
+
+test('the repair window fits inside the settle window the packaged regression allows',()=>{
+  const worst=PANE_REPAIR_DELAYS.reduce((sum,ms)=>sum+ms,0)+PANE_REPAIR_DELAYS.length*900;
+  assert.ok(worst<6000,'scripts/windows-multi-signal-check.cjs waits 6000ms for a pane to settle; a repair that ends later than that is a test that fails for a reason the product already fixed: '+worst+'ms');
+});
+

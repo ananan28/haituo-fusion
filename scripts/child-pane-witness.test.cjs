@@ -47,6 +47,26 @@ test('the witness names which pane the main process declared visible and the geo
   'declared is what this process asked for and widget is what Electron holds: declared false with widget shown is a different bug than both false');
  assert.deepEqual(out.panes[1].bounds,{x:280,y:64,width:784,height:419},'the painted rectangle is the evidence the rail geometry arrived');
  assert.equal(out.paneCount,2);
+ assert.deepEqual(out.panes.map(p=>p.overlap),[1,0],'the hidden full-window pane has the shown pane on its rectangle; the shown pane has nothing on its own');
+ assert.equal(out.attachedViews,'unsupported','a window that cannot say how many views it holds is not reported as holding none');
+});
+test('a pane standing on another rectangle is named as the cover, and a parked one is not',()=>{
+ // Run 46494328177, Windows: pane 2 was declared visible, Electron said shown, and its own page said hidden while
+ // pane 1 still held the same {0,126,784,419}. `overlap` is that fact measured from the rectangles, not theorised.
+ const views=new Map([
+  ['signal-ci-multi-1',view('signal-ci-multi-1',{declared:false,bounds:{x:0,y:126,width:784,height:419},visible:true})],
+  ['signal-ci-multi-2',view('signal-ci-multi-2',{declared:true,bounds:{x:0,y:126,width:784,height:419},visible:true})],
+ ]);
+ const out=run({views,selectedAccount:{id:'signal-ci-multi-2',...GEOMETRY},root:ROOT});
+ assert.deepEqual(out.panes.map(p=>p.overlap),[1,1],'two panes Electron both calls shown on one rectangle: the witness says each is stood on');
+ // The same pair after the hidden account keeps its size and gives up the visible slot — what syncVisibility now does.
+ views.get('signal-ci-multi-1').getBounds=()=>({x:-784,y:0,width:784,height:419});
+ views.get('signal-ci-multi-1').getVisible=()=>false;
+ const parked=run({views,selectedAccount:{id:'signal-ci-multi-2',...GEOMETRY},root:ROOT});
+ assert.deepEqual(parked.panes.map(p=>p.overlap),[0,0],'a hidden pane parked outside the content box stands on nothing, and says so');
+ const root={...ROOT,contentView:{getChildViews:()=>[{},{}]}};
+ assert.equal(run({views,selectedAccount:{id:'signal-ci-multi-2',...GEOMETRY},root}).attachedViews,2,
+  'the number of views actually attached is the difference between two accounts and two accounts plus a corpse');
 });
 test('a pane the main process never showed is separated from a window that cannot paint',()=>{
  const views=new Map([['signal-ci-multi-2',view('signal-ci-multi-2',{declared:false,visible:false})]]);
@@ -96,6 +116,6 @@ test('the witness only reads, is registered as a route, and carries no page cont
  const out=run({views,selectedAccount:{id:'a',...GEOMETRY},root:ROOT});
  const keys=new Set();(function walk(value){if(value&&typeof value==='object'){for(const key of Object.keys(value)){keys.add(key);walk(value[key])}}})(out);
  for(const leak of ['innerText','text','html','token','password','key','message','cookie'])assert.equal(keys.has(leak),false,`the witness must not carry ${leak}: it is collected into CI evidence`);
- assert.deepEqual(Object.keys(out.panes[0]),['id','declared','widget','bounds','page'],'the row is a fixed shape so a harness can read it by index');
+ assert.deepEqual(Object.keys(out.panes[0]),['id','declared','widget','bounds','page','overlap'],'the row is a fixed shape so a harness can read it by index');
  assert.deepEqual(out.panes[0].page,'background','a pane on background.html is the product case; anything else is said in full');
 });

@@ -82,7 +82,20 @@ async function inspect(id,stage,saveImage=false){
   if(bad.length){
    const witness=await api('child-panes').catch(error=>({error:String(error&&error.message||error).slice(0,120)}));
    const page=await evaluate(c,`(()=>{let s=null;try{s=typeof window.haituoPageBridge?.state==='function'?window.haituoPageBridge.state():null}catch{}return{focusFlag:document.documentElement?.dataset?.haituoFocus??null,focusPushes:s?.focusPushes??null,focusActive:s?.focusActive??null,door:typeof window.Haituo?.call}})()`).catch(error=>({error:String(error&&error.message||error).slice(0,120)}));
-   throw Error('Selected child not usable: '+JSON.stringify({id,stage,waitedMs:Date.now()-began,failedFields:bad,readFailures:readFailures.slice(-4),...state,witness,page}).slice(0,1800));
+   /* A throw used to be the last thing this step said, and run 46494328177 proved that is not enough: the sentence
+    * named the field (visibility) and the witness (declared true, widget shown, rail rectangle, painted text) but
+    * nothing in the artifact showed what the user would have seen, so the occlusion question had to be re-litigated
+    * from the code. The screenshot, the pane's own identity row and the page count are all collected on the failure
+    * path only — the gate below is unchanged and still throws with the same fields.
+    */
+   let shot=null;
+   try{const image=await c.call('Page.captureScreenshot',{format:'png'});const bytes=Buffer.from(image.data,'base64');
+    const file=`multi-${id}-${stage}-FAILED.png`;fs.writeFileSync(path.join(out,file),bytes);shot={file,bytes:bytes.length};
+   }catch(error){shot={error:String(error&&error.message||error).slice(0,90)}}
+   const listing=await cdpList(19343,4000);
+   const pages=listing.ok?{rows:listing.rows.length,background:listing.rows.filter(t=>t.type==='page'&&String(t.url).includes('background.html')).length}
+    :{unreadable:String(listing.error).slice(0,90),ms:listing.ms};
+   throw Error('Selected child not usable: '+JSON.stringify({id,stage,waitedMs:Date.now()-began,failedFields:bad,readFailures:readFailures.slice(-4),screenshot:shot,identity:panes.get(id)||null,childPages:pages,...state,witness,page}).slice(0,2600));
   }
   if(Date.now()>began+500)state.settleMs=Date.now()-began;
  await evaluate(c,`window.__haituoMultiMouse=0;document.addEventListener('mousemove',()=>window.__haituoMultiMouse++,{once:true})`);

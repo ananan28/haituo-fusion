@@ -139,6 +139,116 @@ function warnOnEmptyView(view, id, log, timers = { setTimeout }) {
   return handle;
 }
 
+/* ------------------------------------------------ the hidden account gives up the rectangle it is not using
+ * 1.6.9 parked every background account on the selected account's rectangle and relied on setVisible(false) alone to
+ * keep it out of the way (old-main.js:29740-29743, the code this module ports). On Windows a WebContentsView is a
+ * child window, and a child window whose hide did not reach the HWND still covers what is under it — Chromium's own
+ * occlusion tracker then answers `document.visibilityState === "hidden"` for the page underneath, which is the
+ * account the user is trying to read. Measured in run 46494328177: pane `signal-ci-multi-2` was declared visible,
+ * Electron's `getVisible()` said shown, its rectangle was the rail's {0,126,784,419}, the page had painted (191
+ * characters of text, hit-test fine) — and it read hidden for the whole 6s the harness waited, while pane 1 sat at
+ * exactly the same rectangle. macOS ran the same five accounts in the same run and never reported it, so the flag
+ * was right on both platforms and only Windows lost the picture.
+ *
+ * A hidden pane has no business holding the visible slot: its size is kept, so returning is not a reflow, and only
+ * its origin moves outside the content box, where nothing it might still be painting can cover the account on screen.
+ */
+function parkHiddenPane(view, id, log) {
+  let box = null;
+  try {
+    box = typeof view.getBounds === "function" ? view.getBounds() : null;
+  } catch (error) {
+    log.warn(`inprocess pane (${id}) has no readable rectangle to park: ${error?.message ?? error}`);
+    return false;
+  }
+  const width = Math.max(1, Math.round(Number(box?.width) || 1));
+  const height = Math.max(1, Math.round(Number(box?.height) || 1));
+  if (box && box.x <= -width) return false;
+  try {
+    view.setBounds({ x: -width, y: 0, width, height });
+    return true;
+  } catch (error) {
+    log.warn(`inprocess pane (${id}) could not be moved out of the visible slot: ${error?.message ?? error}`);
+    return false;
+  }
+}
+
+/* -------------------------------------------------- the shown pane's own word about being seen
+ * `view.__haituoVisible` is what this process asked for and `view.getVisible()` is what Electron holds; neither is
+ * what the user sees. The page itself is the only witness for the last step, and `executeJavaScript` reaches it from
+ * the main process without a new protocol (js/haituo-child-routes.js:157 already runs JS in this same page for the
+ * chat appearance). The read is bounded because a pane that is hung must not be able to hang the main process, and a
+ * repair that cannot make the page visible after three tries is written down with the main process's own witness
+ * instead of being retried forever — flickering an account the user is reading is worse than a logged failure.
+ */
+const PANE_REPAIR_DELAYS = [120, 400, 1200];
+
+function readPageVisibility(view, timeoutMs = 900) {
+  const contents = view?.webContents;
+  if (!contents || contents.isDestroyed?.() || typeof contents.executeJavaScript !== "function") return Promise.resolve("gone");
+  return new Promise(resolve => {
+    let settled = false;
+    const finish = value => { if (!settled) { settled = true; resolve(value) } };
+    const timer = setTimeout(() => finish("unreadable"), timeoutMs);
+    const done = value => { clearTimeout(timer); finish(typeof value === "string" && value ? value : "unreadable") };
+    try {
+      Promise.resolve(contents.executeJavaScript(`document.visibilityState`, true)).then(done, () => { clearTimeout(timer); finish("unreadable") });
+    } catch (error) {
+      clearTimeout(timer);
+      finish("unreadable");
+    }
+  });
+}
+
+function repairPaneVisibility(view, id, log, options = {}) {
+  const { timers = { setTimeout }, read = readPageVisibility, delays = PANE_REPAIR_DELAYS, describe = null } = options;
+  if (view.__haituoRepair) return view.__haituoRepair;
+  const sleep = ms => new Promise(resolve => timers.setTimeout(resolve, ms));
+  const operation = (async () => {
+    let attempts = 0;
+    let last = "unknown";
+    for (const delay of delays) {
+      await sleep(delay);
+      if (!view.__haituoVisible) return { attempts, last, outcome: "no-longer-selected" };
+      if (!view.webContents || view.webContents.isDestroyed?.()) return { attempts, last, outcome: "gone" };
+      last = await read(view);
+      attempts += 1;
+      if (last === "visible") {
+        attempts > 1 && log.info(`inprocess pane (${id}) became visible after ${attempts - 1} visibility re-assert(s)`);
+        return { attempts, last, outcome: "visible" };
+      }
+      if (last !== "hidden") return { attempts, last, outcome: "unreadable" };
+      // Drop the flag and raise it again with a tick between: this is the only repair the embedding side owns, and
+      // views::View::SetVisible does nothing when the flag already says visible.
+      try {
+        view.setVisible(false);
+        await sleep(0);
+        // Two different reasons to stop raising it, and they are not the same sentence: the rail may have picked
+        // another account (the user moved on) or the pane may be gone (the account was stopped).
+        if (!view.__haituoVisible) return { attempts, last, outcome: "no-longer-selected" };
+        if (view.webContents.isDestroyed?.()) return { attempts, last, outcome: "gone" };
+        view.setVisible(true);
+      } catch (error) {
+        return { attempts, last, outcome: `repair threw ${error?.message ?? error}` };
+      }
+    }
+    let witness = null;
+    try {
+      witness = typeof describe === "function" ? describe() : null;
+    } catch {}
+    log.warn(`inprocess pane (${id}) is declared visible but its own page still reads document.visibilityState="hidden" after ${attempts} read(s) and ${attempts} hide-and-show repair(s): ${JSON.stringify(witness || {}).slice(0, 600)}`);
+    return { attempts, last, outcome: "hidden" };
+  })().catch(error => {
+    log.warn(`inprocess pane (${id}) visibility repair stopped: ${error?.message ?? error}`);
+    return { attempts: 0, last: "error", outcome: "error" };
+  }).then(result => {
+    if (view.__haituoRepair === operation) view.__haituoRepair = undefined;
+    return result;
+  });
+  view.__haituoRepair = operation;
+  return operation;
+}
+
 /* ------------------------------------------------------- 31402 haituoApplyNativeSignalAppearance */
 const nativeCssKeys = new WeakMap();
 async function applyNativeAppearance(win, cfg, log) {
@@ -1091,12 +1201,18 @@ function installMain(ctx) {
           log.warn(`inprocess pane (${id}) visibility re-asserted after ${reason ?? "an event"}`);
         } else {
           view.setVisible(visible);
+          // Said after the hide so the move itself is never on screen, and only to a pane that is really being
+          // hidden: parking the account on screen would put the reader's own window off the rails.
+          if (!visible) parkHiddenPane(view, id, log);
         }
         viewSecurity.publishFocus(view.webContents, visible && root.isFocused());
         if (visible && !wasVisible) {
           view.webContents.send(`haituo-child-push:activate`, { args: [] });
           view.webContents.focus();
         }
+        // Ask the page whether it was believed: this is the only place the product learns that a pane it shows is
+        // not the pane Chromium paints. Bounded, one loop per pane, and it never touches a pane that is hidden.
+        visible && (reassert || !wasVisible) && repairPaneVisibility(view, id, log, { describe: paneWitness });
       }
     },
   };
@@ -1107,6 +1223,30 @@ function installMain(ctx) {
   // down must never delete the replacement profile's view or its config.
   function registerView(workspaceId, view) {
     const contentsId = view.webContents.id;
+    /* One account, one pane. Replacing the registry entry alone used to leave the old view attached and hidden in the
+     * same content slot — a child window with the rectangle of the account on screen, which is a memory leak, a blank
+     * overlay and a candidate for "who is covering this pane". The destroyed handler below is already guarded so the
+     * old view cannot evict the new registration, which is exactly the case scripts/inprocess-view-lifecycle.test.cjs
+     * pins from the other side.
+     */
+    const previous = views.get(workspaceId);
+    if (previous && previous !== view) {
+      try {
+        mainWindow()?.contentView?.removeChildView(previous);
+      } catch (error) {
+        log.warn(`inprocess view (${workspaceId}) could not be detached after replacement: ${error?.message ?? error}`);
+      }
+      const old = previous.webContents;
+      if (old && typeof old.isDestroyed === "function" && !old.isDestroyed()) {
+        sender.delete(old.id);
+        try {
+          old.close();
+        } catch (error) {
+          log.warn(`inprocess view (${workspaceId}) replacement left a page open: ${error?.message ?? error}`);
+        }
+      }
+      log.info(`inprocess pane (${workspaceId}) replaced: the previous view was detached and closed`);
+    }
     views.set(workspaceId, view);
     sender.set(contentsId, workspaceId);
     // Tell the injector (js/haituo-boot.js:inject) that this page is an embedded account rather than the shell.
@@ -1580,6 +1720,7 @@ function installMain(ctx) {
     let rootBounds = null;
     try { rootBounds = root ? root.getContentBounds() : null } catch { rootBounds = null }
     const panes = [];
+    const rects = [];
     for (const [ id, view ] of views) {
       let bounds = null;
       try { bounds = view.getBounds() } catch { bounds = null }
@@ -1589,8 +1730,28 @@ function installMain(ctx) {
       }
       let url = "";
       try { url = String(view.webContents?.getURL?.() || "") } catch { url = "(unreadable)" }
+      rects.push({ shown: widget === "shown", bounds });
       panes.push({ id, declared: !!view.__haituoVisible, widget, bounds, page: url.includes("background.html") ? "background" : url.slice(0, 60) || "(none)" });
     }
+    /* `overlap` is what a pane that every flag calls visible and its own page calls hidden still needs answered:
+     * how many OTHER panes Electron still reports shown on a rectangle that intersects this one. It measures the
+     * geometry only — this process cannot read the child-window stack — so it names a candidate occluder rather
+     * than proving one, which is more than run 46494328177 could say.
+     */
+    for (const [ i, pane ] of panes.entries()) {
+      const own = rects[i].bounds;
+      let overlap = 0;
+      if (own) for (const [ j, other ] of rects.entries()) {
+        if (i === j || !other.shown || !other.bounds) continue;
+        const box = other.bounds;
+        if (box.x < own.x + own.width && own.x < box.x + box.width && box.y < own.y + own.height && own.y < box.y + box.height) overlap += 1;
+      }
+      pane.overlap = overlap;
+    }
+    let attachedViews = "unsupported";
+    try {
+      if (typeof root?.contentView?.getChildViews === "function") attachedViews = root.contentView.getChildViews().length;
+    } catch { attachedViews = "unreadable" }
     return {
       selected: selectedAccount?.id ?? null,
       geometry: selectedAccount ? {
@@ -1598,7 +1759,7 @@ function installMain(ctx) {
         rightGap: selectedAccount.rightGap ?? null, bottomGap: selectedAccount.bottomGap ?? null,
       } : null,
       root: root ? { visible: root.isVisible(), minimized: root.isMinimized(), focused: root.isFocused(), destroyed: root.isDestroyed(), bounds: rootBounds } : null,
-      paneCount: panes.length, panes,
+      paneCount: panes.length, panes, attachedViews,
     };
   }
 
@@ -1686,15 +1847,43 @@ function installMain(ctx) {
   }
   function attachWebviewListeners(win) {
     if (!win || win.isDestroyed()) return false;
+    // Twice on one window would run the guest configuration twice per attach, so the window says whether it has one.
+    if (win.__haituoAttachWebview) return true;
+    win.__haituoAttachWebview = true;
     win.webContents.on("will-attach-webview", attachWebview);
     win.webContents.on("did-attach-webview", trackWebviewGuest);
     return true;
   }
-  if (!attachWebviewListeners(mainWindow())) {
-    app.once("ready", () => {
-      attachWebviewListeners(mainWindow()) || notes.push(`will-attach-webview: no main window after ready`);
-    });
+  /* 1.6.9 attached this handler once, to the window it had made itself. On the injected build the window belongs to
+   * the publisher's bundle, which is required after this module runs, so `mainWindow()` answers null both here and on
+   * the `ready` retry whenever the app reaches ready before the window exists — and on macOS (run 46494328177, step
+   * 13) it did exactly that for the full 45s the fixture waits. That is not only a red build step: a WhatsApp guest
+   * opened in a window that carries no `will-attach-webview` listener gets no partition, no preload and no gesture
+   * stamp, i.e. an unhardened panel. So watch for windows instead of guessing when one exists, and cover the window
+   * that was already there when this module loaded.
+   */
+  const waWindows = () => [ mainWindow(), ...(electron.BrowserWindow?.getAllWindows?.() || []) ];
+  const attachEveryWindow = source => {
+    let attached = 0;
+    for (const win of waWindows()) {
+      if (attachWebviewListeners(win)) attached += 1;
+    }
+    attached && log.info(`will-attach-webview handler installed on ${attached} window(s) from ${source}`);
+    return attached;
+  };
+  if (!attachEveryWindow(`install`)) {
+    notes.push(`will-attach-webview: no window yet at install`);
   }
+  try {
+    app.on("browser-window-created", (_event, window) => {
+      attachWebviewListeners(window) || notes.push(`will-attach-webview: a window arrived without contents`);
+    });
+  } catch (error) {
+    notes.push(`will-attach-webview: window hook unavailable: ${error.message}`);
+  }
+  app.once("ready", () => {
+    attachEveryWindow(`ready`) || notes.push(`will-attach-webview: no main window after ready`);
+  });
 
   /* The door step 13 of .github/workflows/resident165.yml knocks on.
    * 1.6.9 answered it from inside the bundle (old-main.js code unit 1283194): the splice handed
@@ -1931,6 +2120,13 @@ module.exports = {
   // Electron has already released the view's webContents. scripts/inprocess-view-lifecycle.test.cjs runs the real
   // body against a destroyed pane and against a live one.
   warnOnEmptyView,
+  // The two halves of "the shown pane is the painted pane", exported so scripts/pane-visibility.test.cjs drives the
+  // real bodies: a hidden account must give up the visible rectangle, and a pane this process shows is checked
+  // against its own document.visibilityState instead of against this process's belief.
+  parkHiddenPane,
+  repairPaneVisibility,
+  readPageVisibility,
+  PANE_REPAIR_DELAYS,
   createConfigVersion,
   // The bridge-ready handshake, both halves, driven from a suite instead of re-implemented: the child's announce
   // (installChildSide reading its own backend) and the single-emit probe it uses (askSync must never emit a
