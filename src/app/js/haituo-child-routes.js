@@ -72,9 +72,27 @@ function backgroundUrl() {
   return pathToFileURL(BACKGROUND_URL).href;
 }
 
+/* Why a frame cannot be sent, in the sender's own words. This function runs on both sides of the pipe, and the
+ * two sides hand it different objects: the main process passes its ChildProcess (whose `exitCode` is null until
+ * the child exits) and a child profile passes its own `process` (whose `exitCode` is *undefined* until someone
+ * sets it). A strict `exitCode !== null` therefore read a perfectly alive child as already exited and dropped
+ * every frame the child side tried to send — measured in run 46406871433, where the child found its own
+ * sql/db.sqlite, read get-config, and then logged "inprocess backend ready … but the frame did not reach the
+ * main process" while the parent waited out the whole 25s with an empty pane. Loose comparison (`!= null`) and a
+ * `send` function check are what make one guard correct for both shapes.
+ */
+function pipeBlocked(child) {
+  if (!child) return "this process has no pipe object";
+  if (typeof child.send !== "function") return "this process was launched without an IPC channel";
+  if (!child.connected) return "the IPC channel is not connected";
+  if (child.killed) return "the process was killed";
+  if (child.exitCode != null) return `the process already exited with code ${child.exitCode}`;
+  return "";
+}
+
 function sendToChild(child, payload, log) {
   // 28320 caishengSendChild: a dead pipe during teardown is normal, never fatal.
-  if (!child || !child.connected || child.killed || child.exitCode !== null) return false;
+  if (pipeBlocked(child)) return false;
   try {
     child.send(payload, error => {
       error && log.warn(`Haituo child IPC send failed: ${error.message ?? error}`);
@@ -451,8 +469,11 @@ function installChildSide(deps) {
   // freshness from — the very object the attached listener closes over.
   const state = ctx.childSideState ?? {
     heartbeat: Date.now(), snapshot: null, version: 0, orphanExitStarted: false, dispatches: 0,
-    readySent: false, readyTrigger: "", readyError: "",
+    readySent: false, readyTrigger: "", readyError: "", readyAttempts: 0, readyFailures: new Set(),
   };
+  // A re-install finds a state object from before these fields existed; the announce retry below needs them.
+  state.readyFailures ??= new Set();
+  state.readyAttempts ??= 0;
   if (state.relay) {
     // Same process, same pipe listener: keep the relay and its guard, adopt only the newest ctx so the frame
     // still reaches the live settings layer and renderer broadcast of this install.
@@ -578,6 +599,10 @@ function installChildSide(deps) {
   // failure gets a sentence instead of silence.
   const SQL_WATCH_STEP = 250;
   const SQL_WATCH_LIMIT = 120000;
+  // Announce attempts are spaced further apart than the file check: `get-config` builds the whole renderer
+  // config, and while the backend is still cold it can take seconds to answer. Retrying that every 250ms would
+  // stack reads on a busy process; every 2s still opens the account within one keystroke of it becoming ready.
+  const SQL_RETRY_AFTER = 2000;
   function sqlBackendIsUp() {
     const dir = ownUserData(ctx);
     if (!dir) return false;
@@ -590,10 +615,19 @@ function installChildSide(deps) {
       return false;
     }
   }
+  // One sentence per distinct reason, however many announce attempts make it. The watch below retries, and a log
+  // that repeats the same failure every two seconds buries the one line that matters.
+  const fail = message => {
+    state.readyError = message;
+    if (!state.readyFailures.has(message)) {
+      state.readyFailures.add(message);
+      log.warn(`haituo: ${message}`);
+    }
+  };
   async function announceBackendReady(trigger) {
     if (state.readySent) return false;
     const ipcMain = ctx.electron?.ipcMain;
-    if (!ipcMain) { state.readyError = "no ipcMain"; log.warn(`haituo: child cannot announce its backend: this process has no ipcMain`); return false }
+    if (!ipcMain) { fail("child cannot announce its backend: this process has no ipcMain"); return false }
     const contents = current().mainWindow()?.webContents;
     const sync = {};
     let config;
@@ -610,8 +644,7 @@ function installChildSide(deps) {
     outcomes.forEach((outcome, index) => {
       const channel = READY_CHANNELS[index];
       if (outcome.status === "rejected") {
-        state.readyError = `${channel}: ${String(outcome.reason?.message || outcome.reason)}`;
-        log.warn(`haituo: child could not read ${channel} for its embedded view: ${String(outcome.reason?.message || outcome.reason)}`);
+        fail(`child could not read ${channel} for its embedded view: ${String(outcome.reason?.message || outcome.reason)}`);
         return;
       }
       if (outcome.value?.skipped) { skipped.push(channel); return }
@@ -622,15 +655,17 @@ function installChildSide(deps) {
     if (!config || typeof config.userDataPath !== "string") {
       // Leave readySent false: the renderer can load later (a slow first start), and a second attempt is the only
       // way the account ever opens. bridge.ready() rejects a config without a userDataPath for the same reason.
-      state.readyError = "get-config answered with no userDataPath";
-      log.warn(`haituo: inprocess backend not announced for ${ctx.profile}: get-config gave no userDataPath, so no embedded view can load`);
+      fail("inprocess backend not announced: get-config gave no userDataPath, so no embedded view can load");
       return false;
     }
     state.readySent = true;
     state.readyTrigger = trigger;
     if (!sendToChild(proc, { type: "haituo-bridge-ready", config, sync }, log)) {
-      state.readyError = "the pipe to the main window is closed";
-      log.warn(`haituo: inprocess backend ready for ${ctx.profile} but the frame did not reach the main process`);
+      // Not sent means the account is still blank, so readySent goes back: the watch retries, and the parent can
+      // only act on a frame that actually arrived.
+      state.readySent = false;
+      state.readyTrigger = "";
+      fail(`inprocess backend is ready but its frame cannot reach the main process: ${pipeBlocked(proc) || "the send threw"}`);
       return false;
     }
     log.info(`inprocess backend SQL ready; renderer config prepared for ${ctx.profile} (${trigger})`);
@@ -639,9 +674,21 @@ function installChildSide(deps) {
   // The publisher registers its own `ipcMain.once('signal-app-loaded', …)` for its timing log; an extra `on`
   // listener is allowed and sees the same frame. Kept because for a busy account it is the better proof — it
   // means the whole app connected — but it is not the proof this process can rely on, so it is not the only one.
+  // One announce at a time, whichever trigger asked for it: `readySent` is only set once the frame is built, so
+  // two triggers landing in the same tick would otherwise each read the channels and hand the parent two frames
+  // for one account.
+  let announceInFlight = null;
+  function tryAnnounce(trigger) {
+    if (state.readySent || announceInFlight) return Promise.resolve(false);
+    state.readyAttempts += 1;
+    announceInFlight = announceBackendReady(trigger)
+      .catch(error => { fail(`child backend announce threw: ${String(error?.message || error)}`); return false })
+      .finally(() => { announceInFlight = null });
+    return announceInFlight;
+  }
   try {
     ctx.electron?.ipcMain?.on?.("signal-app-loaded", () => {
-      announceBackendReady("signal-app-loaded").catch(error => log.warn(`haituo: child backend announce failed: ${String(error?.message || error)}`));
+      tryAnnounce("signal-app-loaded");
     });
   } catch (error) {
     log.warn(`haituo: child cannot watch signal-app-loaded: ${String(error?.message || error)}`);
@@ -649,19 +696,32 @@ function installChildSide(deps) {
   // The authority, then: look for the database the core's own `await sql.initialize()` produces and announce when
   // it is there. Polling rather than a filesystem watch because the file is created inside a directory this
   // process made at startup, and fs.watch on Windows has been measured to miss the create.
+  //
+  // A failed attempt does not end the watch. The first version of this returned as soon as it tried, so one cold
+  // answer from `get-config` — measured in run 46397524964, where the parent then logged "Embedded pages
+  // seen: []" — left the account blank for the rest of its life with no further attempt. The file condition is
+  // cheap, so it is checked every SQL_WATCH_STEP; the announce itself is retried at SQL_RETRY_AFTER because a
+  // backend that is still warming up answers slowly, and tryAnnounce keeps the attempts from overlapping.
   let sqlWaited = 0;
+  let sinceAttempt = SQL_RETRY_AFTER;
   const watchForSql = () => {
     if (state.readySent) return;
-    if (sqlBackendIsUp()) {
-      announceBackendReady(SQL_FILE).catch(error => log.warn(`haituo: child backend announce failed: ${String(error?.message || error)}`));
-      return;
+    sinceAttempt += SQL_WATCH_STEP;
+    if (sinceAttempt >= SQL_RETRY_AFTER && sqlBackendIsUp()) {
+      sinceAttempt = 0;
+      tryAnnounce(SQL_FILE);
     }
     sqlWaited += SQL_WATCH_STEP;
     // Measured, not worked around: run 46402442363 let the parent's gate time out on a blank pane with nothing to
-    // say about the child, so a child that never opens its database has to name what it waited for.
+    // say about the child, so a child that never opened its database has to name what it waited for.
     if (sqlWaited >= SQL_WATCH_LIMIT) {
-      state.readyError = state.readyError || `no ${SQL_FILE} within ${SQL_WATCH_LIMIT / 1000}s`;
-      log.warn(`haituo: ${ctx.profile} never opened ${SQL_FILE}: its own SQLCipher database did not initialise, so no embedded view can load`);
+      if (!state.readyError) {
+        state.readyError = `no ${SQL_FILE} within ${SQL_WATCH_LIMIT / 1000}s`;
+        log.warn(`haituo: ${ctx.profile} never opened ${SQL_FILE}: its own SQLCipher database did not initialise, so no embedded view can load`);
+      } else {
+        // The database was there and the announce kept failing; say which, rather than blaming the file.
+        log.warn(`haituo: ${ctx.profile} gave up announcing its backend after ${SQL_WATCH_LIMIT / 1000}s: ${state.readyError}`);
+      }
       return;
     }
     timers.setTimeout(watchForSql, SQL_WATCH_STEP).unref?.();
@@ -689,6 +749,7 @@ function installChildSide(deps) {
       sent: state.readySent,
       trigger: state.readyTrigger,
       error: state.readyError,
+      attempts: state.readyAttempts,
       database: ownUserData(ctx) ? path.join(ownUserData(ctx), SQL_FILE) : "",
     }),
     enumerable: true,

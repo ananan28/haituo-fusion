@@ -91,9 +91,11 @@ function makeChildHarness({ config, configDelay = false, handlers = {}, register
   const sent = [];
   const emits = {};
   const proc = new EventEmitter();
+  // The exact shape a child profile's own `process` has, because installChildSide passes `process` — not a
+  // ChildProcess — to sendToChild: `connected` once the launcher asked for an ipc fd, and `exitCode`/`killed`
+  // left UNSET. Setting exitCode here (it used to be `null`, the ChildProcess value) is how fifteen local tests
+  // passed while run 46406871433's packaged child could not send a single frame.
   proc.connected = true;
-  proc.killed = false;
-  proc.exitCode = null;
   proc.pid = 4242;
   proc.send = (payload, callback) => { sent.push(payload); callback && callback(null); };
   // Publishers registered by Signal's own bundle, in the shape 8.36.0 has them. Replacing the listener rather
@@ -225,7 +227,7 @@ test('a child whose process has no ipcMain still watches its pipe and sends noth
   const log = makeLog();
   const sent = [];
   const proc = new EventEmitter();
-  proc.connected = true; proc.killed = false; proc.exitCode = null; proc.pid = 1;
+  proc.connected = true; proc.pid = 1;
   proc.send = payload => sent.push(payload);
   let exits = 0;
   const ctx = {
@@ -252,9 +254,10 @@ test('a child whose process has no ipcMain still watches its pipe and sends noth
  *   [haituo-boot] layer: haituo: signal-ci-inprocess never reported signal-app-loaded in 20s
  *   [haituo-boot] layer: inprocess view (signal-ci-inprocess) is still empty after 25s
  * 1.6.9's splice, by contrast, sat directly after `await Vv` (sql.initialize) and its error check, so its moment
- * was "the database opened". The file that await produces is what the port now watches for, and the four tests
- * below are that condition: it fires without any renderer frame, it waits for the publisher's own handler, a
- * database that never appears says so, and two triggers still send one frame.
+ * was "the database opened". The file that await produces is what the port now watches for, and the tests below
+ * are that condition: it fires without any renderer frame, it waits for the publisher's own handler, a database
+ * that never appears says so, a cold answer is retried, two triggers still send one frame, and the frame leaves
+ * through the object a child actually has.
  */
 test('the child announces when its own SQLCipher file appears, with no renderer frame at all', async () => {
   const dir = '/userdata/signal-child';
@@ -310,6 +313,65 @@ test('both triggers together still send exactly one frame', async () => {
   await new Promise(resolve => setTimeout(resolve, 30));
   assert.equal(harness.sent.length, 1, 'a busy account reaches both moments; the pane still loads exactly once');
   assert.equal(harness.emits['get-config'], 1, 'the second trigger must not read the publisher’s channels again');
+});
+
+test('a cold first answer is retried, and the account opens as soon as the backend catches up', async () => {
+  const dir = '/userdata/signal-child';
+  const timers = makeTimerQueue();
+  // A backend that has created its database but not finished warming: the shape 8.36.0's own `get-config`
+  // handler can answer with while Av()/prepareRendererConfig is still settling.
+  const harness = makeChildHarness({ config: { developer: { caishengEnabled: true } }, userDataPath: dir, existsSync: () => true, timers });
+  timers.tick(1);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(harness.sent.length, 0, 'a config with no userDataPath is not something the parent can load a view from');
+  assert.equal(harness.relay.ready.attempts, 1, 'the attempt is counted, so a packaged run can say how often it tried');
+  assert.match(harness.relay.ready.error, /get-config gave no userDataPath/u, 'and it says what came back');
+  timers.tick(4);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(harness.relay.ready.attempts, 1, 'retries are spaced by SQL_RETRY_AFTER, not fired on every 250ms poll');
+  harness.register('get-config', { userDataPath: dir, developer: {} });
+  timers.tick(8);
+  assert.equal(await until(() => harness.sent.length === 1), true, `the retry is what opens the account:\n${harness.log.text()}`);
+  assert.equal(harness.relay.ready.attempts, 2, 'the second attempt is the one that sent');
+  assert.equal((harness.log.text().match(/gave no userDataPath/gu) || []).length, 1, 'the same failure is said once, however many attempts make it');
+});
+
+/* ------------------------------------------- the object holding the pipe is a process, not a ChildProcess
+ * installChildSide() gives sendToChild() the child's own `process`. Node leaves `exitCode` and `killed` unset
+ * there, while the main process's ChildProcess carries exitCode === null until the child exits. The port used one
+ * guard for both and compared strictly, so every child-side frame was rejected as coming from an exited process:
+ * run 46406871433's child found its database, read get-config, and then logged "inprocess backend ready for
+ * signal-ci-inprocess but the frame did not reach the main process" while the parent waited out 25s on an empty
+ * pane. These two tests carry the real shape, and the second one is what makes the same failure reportable.
+ */
+test('a child announces through its own process object, whose exitCode is unset rather than null', async () => {
+  const dir = '/userdata/signal-child';
+  const timers = makeTimerQueue();
+  const harness = makeChildHarness({ userDataPath: dir, existsSync: () => true, timers });
+  assert.equal(harness.proc.exitCode, undefined, 'the fixture must look like a live process, which is the whole bug');
+  assert.equal(harness.proc.killed, undefined, '…and not like the ChildProcess the main side holds');
+  timers.tick(1);
+  assert.equal(await until(() => harness.sent.length === 1), true, `the frame has to survive the child's own shape:\n${harness.log.text()}`);
+  assert.equal(harness.relay.ready.sent, true, 'and the readiness report says it went out');
+  assert.equal(harness.relay.ready.trigger, path.join('sql', 'db.sqlite'), 'naming the trigger that produced it');
+});
+
+test('a child with no pipe says it has no pipe', async () => {
+  const dir = '/userdata/signal-child';
+  const timers = makeTimerQueue();
+  const harness = makeChildHarness({ userDataPath: dir, existsSync: () => true, timers });
+  const send = harness.proc.send;
+  delete harness.proc.send;
+  harness.proc.connected = false;
+  timers.tick(1);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(harness.sent.length, 0, 'nothing may be claimed as sent when it could not be');
+  assert.match(harness.relay.ready.error, /cannot reach the main process: this process was launched without an IPC channel/u,
+    'a launcher that forgot stdio "ipc" has to be readable in the log, not an empty pane');
+  harness.proc.send = send;
+  harness.proc.connected = true;
+  timers.tick(9);
+  assert.equal(await until(() => harness.sent.length === 1), true, `and once a pipe exists the same watch recovers:\n${harness.log.text()}`);
 });
 
 /* ---------------------------------------------------------------------- parent side: sendSync answers */
