@@ -167,6 +167,124 @@ test('a destroyed view cannot be reached by a queued action and installation sta
   assert.equal(ui.listenerCount(),1,'the second install must not stack a second context-menu handler on the same view');
 });
 
+/* ============================================================================ the inline settings panel
+ * Why the panel's real-DOM proof sits in this file: the settings panel is injected page code, so the only honest
+ * place to mount it is a realm that hands back real DOM objects. Run 46537550736 is what forced this. CI's
+ * macOS product check opened the panel on a built app and reported two failures — COLOR-INPUTS-VALID saw no
+ * colour input at all, DRAWERS-EXPAND-COLLAPSE found one drawer instead of the whole stack — and the page's own
+ * log named the cause: `TypeError: select.children.forEach is not a function`, thrown out of setSelected while
+ * renderBody() was still building the 其他快捷键 drawer. Everything below that row was never created, and the
+ * user saw a half panel with nothing on screen to say why.
+ *
+ * The logic suite (scripts/settings-panel.test.cjs) had run this same code for weeks and stayed green, because
+ * its fixture gives every element `this.children = []` — a plain array, which does have forEach. That is a
+ * fixture answering on the DOM's behalf: a <select>'s children is an HTMLCollection, and an HTMLCollection has
+ * no forEach in jsdom, in Chrome, or in Electron. The first two assertions below pin that fact about the realm
+ * itself, so the suite cannot silently return to trusting an array-shaped stand-in.
+ *
+ * The third proof is the one the same run exposed from the other side. haituo-renderer.js's door turns a
+ * main-process refusal into a *resolved* {ok:false,error} (every other caller in the injected world reads that
+ * shape), so a save refused by haituo-settings.js's stale-key guard arrives as a value, not an exception. The
+ * panel's call() is what converts it back into a thrown error; asserting it in a real realm — where the checkbox
+ * really fires change and the footer button really runs saveAll — is what proves 保存设置 cannot read as saved
+ * while the file kept the old key.
+ */
+const {panelScript}=require('../src/app/js/haituo-settings-panel.js');
+const REFUSAL='已保存的密钥占位信息已过期，本次设置未保存；请重新打开设置后再试，原配置已保留';
+const BASE_CONFIG={myLanguage:'zh',targetLanguage:'en',blockChineseOutgoing:true,autoTranslateIncoming:true,backTranslationEnabled:true,groupBackTranslationEnabled:true,hideTranslationBox:false,screenshotEnabled:false,screenshotCopyEnabled:false,telegramTranslationEnabled:false,chatTranslationProvider:'google-free',inputTranslationProvider:'google-free',translateShortcut:'triple-space',refreshShortcut:'ctrl-r',outgoingBubbleColor:'#2c6bed',incomingBubbleColor:'#e6dfcf',chatTextColor:'#111827',incomingBubbleLinked:true,brandBadgeText:'SVIP',openaiApiProfiles:[],translationPools:{primary:[],backup:[]},screenshotApiPool:[],__v:7};
+// A page realm, not a mimic: the panel string is evaluated inside jsdom's own window, so every node it builds
+// and every collection it reads back are the real thing. The door is the only stand-in, and it answers with the
+// shape haituo-renderer.js answers with — a resolved value, never a rejection.
+function panelRealm(options={}){
+  const dom=new JSDOM('<!doctype html><html><head></head><body><div id="root"></div></body></html>',{pretendToBeVisual:true,runScripts:'outside-only'});
+  const win=dom.window;
+  const store=Object.assign({},options.config||BASE_CONFIG);
+  const calls=[];
+  win.Haituo={
+    call(name,payload){
+      calls.push({name,payload});
+      if(name==='get-translation-config')return Promise.resolve(Object.assign({},store));
+      if(name==='set-translation-config'){
+        if(options.refuse)return Promise.resolve({ok:false,error:REFUSAL});
+        const patch=Object.assign({},payload);delete patch.__v;Object.assign(store,patch);
+        return Promise.resolve({ok:true,config:Object.assign({},store)});
+      }
+      return Promise.resolve({ok:true});
+    }
+  };
+  win.eval(panelScript());
+  const api=win.Haituo.settings;
+  assert.ok(api,'the panel string must publish window.Haituo.settings in a plain page realm');
+  return{win,api,store,calls,saved:()=>calls.filter(entry=>entry.name==='set-translation-config'),status:()=>win.document.querySelector('.psStatus')?.textContent||'',flush:()=>api.state.queue.catch(()=>{})};
+}
+// Document-order markers, chosen because each one sits behind a row that had to be built: if renderBody() is cut
+// off anywhere above them, they are simply absent. A count would only say "fewer", and a count can be re-tuned
+// to pass; an element that never got created cannot.
+const MARKERS=['[data-haituo-settings-group="backtranslation"]','[data-haituo-settings-group="shortcuts"]','[data-haituo-profiles-drawer]','[data-haituo-shot-drawer]','[data-haituo-settings-group="voice"]','[data-haituo-uninstall"]','[data-haituo-settings-group="appearance"]','[data-haituo-translation-status]'];
+
+test('the panel string meets a real DOM: an HTMLCollection has no forEach, which is what broke the product check',()=>{
+  const realm=panelRealm();
+  const select=realm.win.document.createElement('select');
+  select.appendChild(realm.win.document.createElement('option'));
+  assert.equal(select.children.forEach,undefined,'the realm must be the one that broke the shipped code: if children grows a forEach here, this suite stops proving anything');
+  assert.ok(select.children instanceof realm.win.HTMLCollection,'a <select>\'s children is an HTMLCollection in a real DOM');
+});
+
+test('opening the panel in a real DOM renders the whole 1.6.9 section stack, not the rows above the crash',async()=>{
+  const realm=panelRealm();
+  assert.doesNotThrow(()=>realm.win.eval('window.Haituo.settings.open()'),'mount() must survive a real <select>: on 46537550736 it threw out of setSelected and left the panel truncated');
+  await new Promise(done=>realm.win.setTimeout(done,0));
+  const panel=realm.win.document.getElementById('haituo-settings-panel');
+  assert.ok(panel,'the panel must be in the document');
+  assert.equal(realm.status(),'','a clean open has nothing to report — this line is where a swallowed render failure would surface: '+realm.status());
+  for(const marker of MARKERS)assert.ok(panel.querySelector(marker),'the section stack must reach '+marker+', so nothing above it may throw');
+  // The two product gates that went red on the built app, asserted here so they fail in a commit instead.
+  const colors=[...panel.querySelectorAll('input[type=color]')];
+  assert.ok(colors.length>=3,'the appearance drawer must offer its colour inputs, saw '+colors.length);
+  for(const input of colors){
+    assert.match(input.value,/^#[0-9a-f]{6}$/iu,'a real DOM rewrites an invalid colour to #000000, so the shipped value must be a bare hex: '+input.dataset.haituoSetting);
+    assert.match(input.getAttribute('value')||'',/^#[0-9a-f]{6}$/iu,'and the attribute the check reads must carry the same hex');
+  }
+  // setSelected had to have actually walked the options: the stored language is what the select answers with.
+  const target=panel.querySelector('select[data-haituo-setting="targetLanguage"]');
+  assert.ok(target,'发送目标语言 must be a real select');
+  assert.equal(target.value,'en','and it must show the configured language, which only happens if the options were iterated');
+  assert.equal([...target.querySelectorAll('option')].filter(node=>node.hasAttribute('selected')).length,1,'exactly one option may carry the selected attribute');
+  // Every drawer starts collapsed (fix204) and opens from its summary, which is what DRAWERS-EXPAND-COLLAPSE drives.
+  const drawers=[...panel.querySelectorAll('details')];
+  assert.ok(drawers.length>=MARKERS.length-1,'the collapsed drawer stack must be the shipped stack, saw '+drawers.length);
+  for(const drawer of drawers){
+    assert.equal(drawer.open,false,'a drawer may not arrive open on screen');
+    drawer.open=true;assert.equal(drawer.open,true,'and must expand from its summary: '+drawer.querySelector('summary')?.textContent);
+    drawer.open=false;assert.equal(drawer.open,false,'and collapse again');
+  }
+});
+
+test('a refused save reads as a refusal in a real DOM, never as 设置已保存',()=>{
+  const realm=panelRealm({refuse:true});
+  realm.win.eval('window.Haituo.settings.open()');
+  const panel=realm.win.document.getElementById('haituo-settings-panel');
+  // The row path: one click on a switch, and the panel's own status line must carry the main process's reason.
+  const box=panel.querySelector('input[type=checkbox][data-haituo-setting="telegramTranslationEnabled"]');
+  assert.ok(box,'the Telegram switch must be on screen');
+  box.click();
+  return realm.flush().then(()=>{
+    assert.ok(realm.saved().length,'the click must have asked the main process to write');
+    assert.match(realm.status(),/本次设置未保存/u,'the status line must say the write was refused, it said: '+realm.status());
+    assert.equal(realm.store.telegramTranslationEnabled,false,'and the refused value must not have landed in the config the door holds');
+    // The footer path: 保存设置 is the button the user reads as final, and the door hands its refusal back as a
+    // resolved {ok:false} — the exact shape that used to fall through to 设置已保存.
+    const save=[...panel.querySelectorAll('.psFooter button')].find(node=>node.textContent==='保存设置');
+    assert.ok(save,'the footer must keep its 保存设置 button');
+    save.click();
+    return realm.flush().then(()=>{
+      assert.match(realm.status(),/^设置保存失败/u,'pressing 保存设置 against a refusing main process must not report success, it reported: '+realm.status());
+      assert.ok(realm.status().includes(REFUSAL),'and it must give the user the reason the main process answered with');
+      assert.ok(realm.saved().length>=2,'the button must really have reached the door');
+    });
+  });
+});
+
 /* ------------------------------------------------------- static preflight (runs even without jsdom)
  * The old suite failed silently because the vendor identifiers it sliced had already been renamed. These
  * assertions make the equivalent failure loud, and they are the evidence the anchors quoted above are real.
@@ -186,4 +304,10 @@ test('the suite drives our sources and the 8.36.0 DOM contract it mimics',()=>{
   // event. Nothing in the injected world may own that click.
   assert.ok(!rendererSource.includes('contextmenu'),'haituo-renderer.js must not touch the contextmenu event');
   assert.ok(!readJs('haituo-child-routes').includes("addEventListener('contextmenu'"),'nor may the child-route injector');
+  // The panel's real-DOM proofs above need jsdom; this one only needs bytes, so a runner without the QA
+  // dependency still cannot ship the shape that truncated the panel on 46537550736.
+  const panel=readJs('haituo-settings-panel');
+  assert.ok(/function setSelected\(select, value\)/u.test(panel),'the panel module must keep its own selection writer');
+  assert.equal(panel.indexOf('.children.forEach('),-1,'no DOM collection this panel walks may be iterated as an array');
+  assert.ok(/Array\.prototype\.forEach\.call\(/u.test(panel),'collections go through Array.prototype, which is what makes a real HTMLCollection work');
 });

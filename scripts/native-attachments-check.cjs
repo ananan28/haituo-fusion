@@ -55,7 +55,15 @@ async function check(id,work){try{const result=await work();report.checks.push({
    return {attached:result.attached,calls:fixtureCalls};
   });
   await check('STALE-KEY-SAVE-REJECTED-WITHOUT-ERASING',async()=>{
-   const rejected=await apiEvaluate(`(async()=>{try{await window.__haituoApi.caishengSetTranslationConfig({translationPools:{primary:[{provider:'custom',apiKey:'__HAITUO_REDACTED__:translationPools.primary.99',endpoint:'http://127.0.0.1:1/v1',model:'fixture-model'}],backup:[]}});return false}catch{return true}})()`);if(!rejected)throw Error('Stale key placeholder was accepted instead of preserving the existing key');return{rejected:true};
+   /* Two facts, not one. The save must be visibly refused — either the door rejects (a route that threw) or it
+      answers {ok:false} — and the key that is already stored must come back byte-identical. Run 46537550736 proved
+      the old shape of this gate could pass on the wrong half: the main process refused and preserved the key, but
+      the page-side door turned that refusal into a resolved value, so a user pressing 保存 would have been told the
+      settings were saved while nothing was written. */
+   const outcome=await apiEvaluate(`(async()=>{const api=window.__haituoApi;const before=await api.caishengGetTranslationConfig();const stored=(before.translationPools&&before.translationPools.primary&&before.translationPools.primary[0]||{}).apiKey||'';let threw=false,refused='';try{const r=await api.caishengSetTranslationConfig({translationPools:{primary:[{provider:'custom',apiKey:'__HAITUO_REDACTED__:translationPools.primary.99',endpoint:'http://127.0.0.1:1/v1',model:'fixture-model'}],backup:[]}});if(r&&r.ok===false)refused=String(r.error||'refused')}catch(e){threw=true;refused=String(e&&e.message||e)}const after=await api.caishengGetTranslationConfig();const kept=(after.translationPools&&after.translationPools.primary&&after.translationPools.primary[0]||{}).apiKey||'';return{threw,refused,stored:kept===stored&&!!stored}})()`);
+   if(!outcome.threw&&!outcome.refused)throw Error('Stale key placeholder was accepted instead of preserving the existing key');
+   if(!outcome.stored)throw Error('The refused save changed the stored key: '+JSON.stringify(outcome));
+   return{rejected:true,reason:String(outcome.refused).slice(0,140),keyPreserved:true};
   });
   await check('API-KEY-KEEP-AFTER-SETTINGS-SAVE',async()=>{
    await apiEvaluate(`window.__haituoApi.caishengSetTranslationConfig({brandBadgeText:'KEY-PRESERVATION-CHECK'})`);

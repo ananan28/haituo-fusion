@@ -1135,6 +1135,68 @@ Local: `node --test scripts/*.test.cjs` → **601 tests, 601 pass, 0 fail**; `py
 describes are fixed in the layer and pinned in tests, and the numbers that will decide whether they are fixed in the
 product come from the next dual-platform run.
 
+## Run 46537550736: the crash seam came green, and it took the settings panel with it
+
+Dispatched on b21add2. `integrate` passed in 66 s — 601 logic tests, the three CI-run `.dom.cjs` suites and the
+frozen-core check, all on the pushed bytes. Then, per platform:
+
+| step | macOS | Windows |
+| --- | --- | --- |
+| 10 frozen profile / startup | pass | pass |
+| 11 five accounts, rapid switching | pass | **fail** (Selected child not usable) |
+| 13 sandboxed WhatsApp webview | **pass** | skipped |
+| 14 native settings + offline restart | **fail** | skipped |
+
+Step 13 is the one that had been a 60-minute hang: taking over Signal's own `render-process-gone` listener instead of
+adding a second modal made it answer in normal time. That closes the crash-isolation thread. What is left is two
+failures that have nothing to do with each other except that both were invisible to every test I owned.
+
+**macOS 14 was one crash, not six failed checks.** The page threw
+`TypeError: select.children.forEach is not a function` out of `setSelected` ← `selectRow` ← `renderBody` ← `mount` ←
+`toggleSettings`. `renderBody()` builds the 其他快捷键 drawer's children before appending it, so the throw cut the
+section list off at its first `<select>`: `COLOR-INPUTS-VALID` saw `[]` because 聊天外观与颜色 was never built,
+`DRAWERS-EXPAND-COLLAPSE` counted `1` instead of the stack, and `STALE-KEY-SAVE-REJECTED-WITHOUT-ERASING` failed
+because the placeholder it submits came from a half form. The user got a truncated panel with nothing on screen
+explaining it. `Array.prototype.forEach.call(select.querySelectorAll('option'), …)` is what a real `<select>` answers
+with; `children` is an HTMLCollection and an HTMLCollection has no `forEach`.
+
+The part worth sitting with: `scripts/settings-panel.test.cjs` had driven this exact module for weeks and stayed
+green, because its fixture gives every node `this.children = []` — an array. The fixture was answering for the DOM
+and lied. So the fixture was changed, not the assertions: page code now sees a collection with `length` and `item()`
+and no array methods (`kids(node)` is for the suite's own bookkeeping). Verified by hand: reverting `setSelected` to
+`select.children.forEach` turns 8 of those 32 tests red in 30 s locally, where before it took a 60-minute CI run on
+a built app to find out. `scripts/context-menu.dom.cjs` also mounts the panel in real jsdom now — whole drawer stack,
+valid colour inputs, exactly one `selected` option per select — because that file, `wa-rollback` and
+`signal-attachments` are the only three jsdom suites the workflow runs, and I am not editing the workflow to add a
+fourth. It also pins the second half in a real realm: with a door that answers `{ok:false, error}` (which is how
+`haituo-renderer.js` reports a main-process refusal, deliberately, because every other injected caller reads that
+shape), toggling a switch writes the refusal into the panel's status line and 保存设置 reads
+`设置保存失败：已保存的密钥占位信息已过期…` — never `设置已保存`. That product half was already correct in `call()`; what was
+wrong was my harness, which only watched for a throw and so could pass on the wrong half of the fact.
+`scripts/native-attachments-check.cjs` now demands both: the refusal is visible **and** the stored key comes back
+byte-identical.
+
+**Windows 12 said the parking worked and the pane stayed unpainted.** Every witness row read `born:"warm"` — so
+`parkWarmPane` did its job on b21add2 — and the selected pane still answered
+`{"painted":0,"stopped":true,"visibility":"hidden","focus":false,"journal":["hidden@5706"]}` with `widget:"shown"`,
+`repair:"flag > resize > re-attach(done)"` and `overlap:0`. Cause: `views::View::SetVisible` returns early when the
+flag already matches, and a show that is not a state change is not a visibility notification. The rail asks for a pane
+with `bridge.syncVisibility(next.id)` and **no reason**, so neither the create/focus/show/restore re-assert nor any
+repair rung ever ran: I had fixed the birth and left the switch, and the parking itself had raised the flag that made
+the switch a no-op. That is my own regression from b21add2, and the fix is in the same seam: `syncVisibility` now
+reads `view.getVisible()` and, when a pane it is bringing on screen already holds the flag up, runs a real
+hide/raise on it (`__haituoForcedShow` stamps which show was which; a pane already declared and already shown is
+still never toggled, because that would be a flicker over what he is reading). `parkWarmPane` additionally asks the
+parked pane once, mid-warm, what its own page sees, and logs it — that is the open question this run cannot answer:
+if the next run prints `painted:0` for a pane parked off screen, then Chromium will not composite an off-screen child
+window at all and parking has to move onto the rail rectangle behind the shown pane, which needs a z-order seam and a
+stronger anti-cover witness. `paneWitness` carries `forced:1` when it fires (left `undefined` otherwise so the
+five-account log line gains no characters).
+
+Local after this batch: `node --test scripts/*.test.cjs` → **604 tests, 604 pass, 0 fail**;
+`python scripts/check-signal-frozen.py` → 37 core files byte-identical to Signal 8.36.0; the other line's brand scan
+stays 11/11. Neither platform failure is fixed until a green dual-platform run says so; nothing here is delivery.
+
 ## Non-negotiables
 
 

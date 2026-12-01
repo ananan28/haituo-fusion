@@ -301,7 +301,14 @@ function panelScript() {
   // carries the flag here, exactly as React's value prop compiles to, and the property follows.
   function setSelected(select, value) {
     var matched = false;
-    select.children.forEach(function (child) {
+    // A <select>'s children property is an HTMLCollection, and an HTMLCollection has no forEach — in a real DOM,
+    // and in jsdom, and in Chrome. Run 46537550736 is the first time this panel met a DOM that told the truth: the
+    // throw cut renderBody() off at the first select row, so every drawer below it was never built, the colour
+    // inputs the product check counts came back [] and the user got a half panel with no error on screen. The
+    // options are asked for as a query (a NodeList, which does carry forEach) and iterated through Array.prototype
+    // so a collection without array methods still works.
+    var children = typeof select.querySelectorAll === 'function' ? select.querySelectorAll('option') : select.children;
+    Array.prototype.forEach.call(children || [], function (child) {
       var hit = child.getAttribute('value') === String(value);
       if (hit) matched = true;
       if (hit) child.setAttribute('selected', 'selected'); else child.removeAttribute('selected');
@@ -900,6 +907,10 @@ function panelScript() {
     var payload = {};
     Object.keys(patch).forEach(function (key) { payload[key] = patch[key]; });
     if (typeof state.version === 'number') payload.__v = state.version;
+    // Nothing here inspects the answer for ok:false on purpose: call() above already turns a bare {ok:false} —
+    // which is how the page-side door reports a main-process refusal (haituo-renderer.js) — into a thrown Error,
+    // and enqueueSave() writes that message into the panel's status line. A stale API-key placeholder therefore
+    // cannot read back as "saved".
     return call('set-translation-config', payload).then(function () { return fetchConfig(); });
   }
   function commit(setting, value) {

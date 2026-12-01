@@ -30,6 +30,8 @@ const SENTINEL = '__HAITUO_REDACTED__';
  * Only what the panel script touches: attributes, children, querySelector(All) over tag/id/class/attribute
  * selectors, dataset, checked/value/readOnly reflected as plain properties, and event dispatch.
  */
+// The array behind a node's collection view, for assertions only. Page code never sees it.
+const kids = node => node._children;
 function makeDom() {
   const camel = name => name.replace(/-([a-z])/gu, (_m, letter) => letter.toUpperCase());
   function matches(node, token) {
@@ -52,7 +54,7 @@ function makeDom() {
   class Node {
     constructor(tagName) {
       this.tagName = String(tagName || 'div');
-      this.children = [];
+      this._children = [];
       this.attributes = Object.create(null);
       this.dataset = Object.create(null);
       this.listeners = Object.create(null);
@@ -68,6 +70,18 @@ function makeDom() {
     }
     get id() { return this.attributes.id || ''; }
     set id(value) { this.setAttribute('id', value); }
+    /* What page code is allowed to see. A real DOM answers .children with an HTMLCollection: indexed, with length
+     * and item(), and not one array method. This fixture used to hand back the plain storage array, which is
+     * precisely how the shipped `select.children.forEach(...)` stayed green here for weeks and then threw on the
+     * built app (run 46537550736: half the panel never got built, and the product check reported no colour
+     * inputs and one drawer). Page code gets the collection; assertions that want an array call kids(node).
+     */
+    get children() {
+      const list = this._children;
+      const collection = { length: list.length, item: index => list[index] || null };
+      list.forEach((node, index) => { collection[index] = node; });
+      return collection;
+    }
     // textContent = '' is how the panel empties a container before a re-render, so it has to remove the child
     // nodes (and detach them), not only blank the string.
     get textContent() { return this._textContent || ''; }
@@ -97,17 +111,17 @@ function makeDom() {
     removeAttribute(name) { delete this.attributes[name]; }
     appendChild(node) {
       if (typeof node === 'string') this.textContent += node;
-      else { node.parentNode = this; this.children.push(node); node.reconnect(); }
+      else { node.parentNode = this; this._children.push(node); node.reconnect(); }
       return node;
     }
     append(...nodes) { nodes.forEach(node => this.appendChild(node)); }
-    removeChild(node) { const i = this.children.indexOf(node); if (i >= 0) this.children.splice(i, 1); return node; }
+    removeChild(node) { const i = this._children.indexOf(node); if (i >= 0) this._children.splice(i, 1); return node; }
     remove() { this.parentNode && this.parentNode.removeChild(this); }
     // A real DOM reports connectivity for the whole subtree, and the recorder guards on it before trusting a
     // focus event, so the stub has to walk down as well as set the one node. Clearing textContent must also
     // detach the children — otherwise an orphaned copy of the old tree still answers every lookup.
-    reconnect() { this.isConnected = true; this.children.forEach(child => child.reconnect()); }
-    clearChildren() { this.children.forEach(child => { child.isConnected = false; child.parentNode = null; }); this.children = []; }
+    reconnect() { this.isConnected = true; this._children.forEach(child => child.reconnect()); }
+    clearChildren() { this._children.forEach(child => { child.isConnected = false; child.parentNode = null; }); this._children = []; }
     focus() { dom.activeElement = this; }
     blur() { if (dom.activeElement === this) dom.activeElement = dom.body; }
     select() { this.selected = true; }
@@ -120,7 +134,7 @@ function makeDom() {
       (this.listeners[type] || []).forEach(fn => fn.call(this, full));
       return full;
     }
-    descendants() { const out = []; const walk = node => { for (const child of node.children) { out.push(child); walk(child); } }; walk(this); return out; }
+    descendants() { const out = []; const walk = node => { for (const child of node._children) { out.push(child); walk(child); } }; walk(this); return out; }
     querySelectorAll(selector) {
       const groups = String(selector).split(',').map(part => part.trim().split(/\s+/u));
       const found = this.descendants().filter(node => groups.some(chain => chain.every(token => matches(node, token))));
@@ -457,7 +471,7 @@ function drawerBy(sandbox, selector) {
 }
 const drawerState = node => ({
   open: node.hasAttribute('open'),
-  summary: (node.children.find(child => child.tagName === 'summary') || {}).textContent || '',
+  summary: (kids(node).find(child => child.tagName === 'summary') || {}).textContent || '',
 });
 
 /* =============================================================================== assertions */
@@ -531,7 +545,7 @@ test('primary and backup provider option lists are identical', async () => {
   const primary = firstField(sandbox, 'primary-0-provider');
   const backup = firstField(sandbox, 'backup-0-provider');
   assert.ok(primary && backup, 'both pool selects must exist before comparing them');
-  const values = select => select.children.map(node => node.getAttribute('value'));
+  const values = select => kids(select).map(node => node.getAttribute('value'));
   assert.deepEqual(values(backup), values(primary), 'Primary and backup services differ');
   assert.ok(values(primary).length >= 10, 'the pools must offer the whole 1.6.9 preset list, saw ' + values(primary).length);
   assert.deepEqual(values(primary), panel.providerOptions('text'), 'the page list and the module table must agree');
@@ -553,7 +567,7 @@ test('shared settings have identical multi-entry primary/backup services and aut
       backup: [{ provider: 'deepseek', apiKey: 'stored-backup-key', endpoint: 'https://api.deepseek.com/v1', model: 'deepseek-flash' }],
     },
   });
-  const values = select => select.children.map(node => node.getAttribute('value'));
+  const values = select => kids(select).map(node => node.getAttribute('value'));
   const primary = firstField(sandbox, 'primary-0-provider');
   const backup = firstField(sandbox, 'backup-0-provider');
   assert.deepEqual(values(backup), values(primary), 'the two rows must offer the same service list');
@@ -586,7 +600,7 @@ test('four input/back-translation options collapse together and Save is last', a
   assert.equal(group.tagName, 'details', '1.6.9 rendered this group as a collapsible details, not a permanent block');
   assert.ok(group.className.includes('HaituoSettingsGroup'), 'and it carried the HaituoSettingsGroup class');
   assert.equal(group.hasAttribute('open'), false, 'the group starts collapsed');
-  assert.equal((group.children.find(node => node.tagName === 'summary') || {}).textContent, '输入框与回译', 'with the 1.6.9 title');
+  assert.equal((kids(group).find(node => node.tagName === 'summary') || {}).textContent, '输入框与回译', 'with the 1.6.9 title');
   const inside = group.querySelectorAll('[data-haituo-setting]').map(node => node.getAttribute('data-haituo-setting'));
   assert.deepEqual(inside, ['hideTranslationBox', 'autoTranslateIncoming', 'backTranslationEnabled', 'groupBackTranslationEnabled'],
     'exactly the four switches 1.6.9 classified into this group, in its order');
@@ -600,8 +614,8 @@ test('the screenshot pool offers the free Google route with no API key at all', 
   const { sandbox, settings } = await openPanel({ screenshotApiPool: [] });
   const drawer = panelRoot(sandbox).querySelector('[data-haituo-shot-api-drawer]');
   assert.ok(drawer, 'the screenshot pool drawer is missing');
-  const addButton = drawer.children.find(node => node.tagName === 'button' && node.textContent === '＋ 添加免费 Google 截图翻译（无需 API）');
-  assert.ok(addButton, 'the free Google screenshot button is missing: ' + drawer.children.map(c => c.textContent).join('|'));
+  const addButton = kids(drawer).find(node => node.tagName === 'button' && node.textContent === '＋ 添加免费 Google 截图翻译（无需 API）');
+  assert.ok(addButton, 'the free Google screenshot button is missing: ' + kids(drawer).map(c => c.textContent).join('|'));
   addButton.dispatch('click', {});
   await settle(10);
   const pool = settings.stored().screenshotApiPool;
@@ -643,7 +657,7 @@ test('an untouched secret bounces back as a sentinel and is only unredacted on s
   const collected = panelRoot(sandbox).querySelectorAll('[data-haituo-setting]').map(node => node.getAttribute('data-haituo-setting'));
   assert.ok(collected.includes('apiKey'));
   assert.equal(apiKey.value, SENTINEL + ':apiKey', 'the sentinel must survive an unrelated edit');
-  const save = panelRoot(sandbox).querySelector('.psFooter').children.slice(-1)[0];
+  const save = kids(panelRoot(sandbox).querySelector('.psFooter')).slice(-1)[0];
   save.dispatch('click', {});
   await settle(10);
   const setCalls = calls.filter(call => call.name === 'set-translation-config');
@@ -793,7 +807,7 @@ test('everything collapsed starts collapsed and every drawer opens from its summ
   // uninstall] — the text pools first, even though haituoAdvancedSettingsControls creates the shot drawer first.
   // That order is what makes a pool row's pause button the first one on the page, so it is pinned here rather
   // than left to chance.
-  const order = advanced.children.map(node => {
+  const order = kids(advanced).map(node => {
     if (node.hasAttribute('data-haituo-chat-pools')) return 'pools';
     if (node.hasAttribute('data-haituo-shot-drawer')) return 'shot';
     if (node.hasAttribute('data-haituo-uninstall')) return 'uninstall';
@@ -811,7 +825,7 @@ test('the panel is anchored top-left and nothing clickable hangs off a screen ed
   assert.match(source, /max-height:calc\(100vh - 76px\)/u, 'and the height too');
   const { sandbox } = await openPanel();
   const footer = panelRoot(sandbox).querySelector('.psFooter');
-  assert.ok(panelRoot(sandbox).children.includes(footer), 'the footer with Save must live inside the panel, not below the fold');
+  assert.ok(kids(panelRoot(sandbox)).includes(footer), 'the footer with Save must live inside the panel, not below the fold');
   for (const button of panelRoot(sandbox).querySelectorAll('button')) {
     assert.ok(button.closest('#haituo-settings-panel'), 'a panel button escaped the panel box');
   }
@@ -820,9 +834,10 @@ test('the panel is anchored top-left and nothing clickable hangs off a screen ed
 test('Save is the last element of the panel', async () => {
   const { sandbox } = await openPanel();
   const panelNode = panelRoot(sandbox);
-  const lastTop = panelNode.children[panelNode.children.length - 1];
+  const topNodes = kids(panelNode);
+  const lastTop = topNodes[topNodes.length - 1];
   assert.equal(lastTop.className, 'psFooter', 'the footer must be the panel’s last block');
-  const footerChildren = lastTop.children;
+  const footerChildren = kids(lastTop);
   const last = footerChildren[footerChildren.length - 1];
   assert.equal(last.textContent, '保存设置', 'Save must be the final control, saw: ' + footerChildren.map(c => c.textContent).join('|'));
   assert.equal(last.className, 'primary save');
@@ -834,7 +849,7 @@ test('Save is the last element of the panel', async () => {
 
 test('Save pushes the whole visible form through one patched set call and refreshes every page', async () => {
   const { sandbox, settings, ctx, calls } = await openPanel();
-  const save = panelRoot(sandbox).querySelector('.psFooter').children.slice(-1)[0];
+  const save = kids(panelRoot(sandbox).querySelector('.psFooter')).slice(-1)[0];
   save.dispatch('click', {});
   await settle(12);
   const setCall = calls.filter(call => call.name === 'set-translation-config').pop();
@@ -960,7 +975,7 @@ test('the panel reads through the injected routes and never touches the network 
 test('closing is reachable: Escape, the × button and the screenshot domain’s own teardown', async () => {
   const { sandbox } = await openPanel();
   assert.equal(sandbox.Haituo.settings.isOpen(), true);
-  panelRoot(sandbox).querySelector('.psTitle').children[1].dispatch('click', {});
+  kids(panelRoot(sandbox).querySelector('.psTitle'))[1].dispatch('click', {});
   await settle(4);
   assert.equal(sandbox.Haituo.settings.isOpen(), false, 'the × button must close the panel');
   sandbox.Haituo.settings.open();

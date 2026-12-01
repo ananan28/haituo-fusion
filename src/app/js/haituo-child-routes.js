@@ -194,8 +194,13 @@ function parkHiddenPane(view, id, log) {
  *
  * The stamps are this experiment's own readout, and the did-finish-load line prints them: `__haituoBornVisible` says
  * the pane was parked visible instead of hidden at birth, `__haituoWarmHide` is the callback
- * scripts/pane-visibility.test.cjs fires instead of waiting four seconds, and `__haituoHiddenAt` says the steady state
- * really was reached.
+ * scripts/pane-visibility.test.cjs fires instead of waiting four seconds, `__haituoWarmTruth` is what the parked pane
+ * said about being drawn while it waited, and `__haituoHiddenAt` says the steady state really was reached.
+ *
+ * Parking is only half of it, and run 46537550736 is the proof: every pane came up `born:"warm"` and the selected one
+ * still answered `painted:0 / visibilityState:"hidden"`, because a parked pane's flag is already up and the rail's
+ * show was therefore a no-op. The other half is syncVisibility forcing a real hide/raise for a pane it is bringing on
+ * screen when Electron already holds the flag up — see `forced` there.
  */
 const PANE_WARM_MS = 4000;
 function parkWarmPane(view, id, log, { warmMs = PANE_WARM_MS, timers = { setTimeout } } = {}) {
@@ -230,6 +235,30 @@ function parkWarmPane(view, id, log, { warmMs = PANE_WARM_MS, timers = { setTime
   const handle = timers.setTimeout(view.__haituoWarmHide, warmMs);
   handle?.unref?.();
   view.__haituoWarmTimer = handle;
+  /* Whether parking a pane visible but off screen actually buys it a surface is the one thing this design has to
+   * learn from a real Windows run, and nothing else in the log can say it: by the time the rail picks the pane the
+   * parking is over. So the parked pane is asked once, mid-warm, what its own page sees, and the answer is written
+   * down. `painted:0` here means Chromium will not composite an off-screen child window at all — then parking has
+   * to happen on the rail rectangle behind the shown pane, which is the next experiment. `painted>0` means the
+   * transition on switch was the whole bug.
+   *
+   * One bounded read per pane, never a loop, and it says nothing when the page has already been picked up.
+   */
+  const probe = () => {
+    view.__haituoWarmProbe = undefined;
+    try {
+      if (view.__haituoVisible || !view.webContents || view.webContents.isDestroyed()) return;
+    } catch {
+      return;
+    }
+    readPageFrameTruth(view).then(truth => {
+      view.__haituoWarmTruth = truth;
+      log.info(`inprocess pane (${id}) parked visible off screen says of itself: ${JSON.stringify(truth)}`);
+    }, () => {});
+  };
+  const probeHandle = timers.setTimeout(probe, Math.max(200, Math.min(900, warmMs - 500)));
+  probeHandle?.unref?.();
+  view.__haituoWarmProbe = probeHandle;
   return true;
 }
 
@@ -1465,17 +1494,29 @@ function installMain(ctx) {
         const wasVisible = view.__haituoVisible;
         view.__haituoVisible = visible;
         if (visible) { view.__haituoShownAt = Date.now(); view.__haituoShownOnce = true; }
-        /* views::View::SetVisible does nothing when the flag already says visible, and that is how a pane ends up
-         * on screen while its page still reports document.visibilityState === "hidden". Measured on Windows in run
-         * 46477572027: pane two had the right bounds, the shell's own focus verdict (data-haituo-focus=true) and
-         * Electron's getVisible() true, and stayed hidden for the full 6 s the harness waited — right after the
-         * third, fourth and fifth accounts were attached to the same content view. So on the two events that can
-         * desync a pane that is already shown — another account being attached, and the shell window coming back to
-         * the user — the flag is dropped and re-asserted on the next tick, which makes the notification run for
-         * real. It is not done on resize or drag: those fire every frame and the pane is already painted.
+        /* What Electron really holds, not what this process asked for. `views::View::SetVisible` does nothing when the
+         * flag already says visible, and a show that is not a change of state is not a visibility notification: the
+         * pane sits on the rail with the right rectangle and its page answers document.visibilityState === "hidden"
+         * for as long as anything waits. Measured twice on Windows, and the second time it was this layer's own
+         * doing — run 46477572027 with a pane born hidden, run 46537550736 with a pane parked visible by
+         * parkWarmPane: the rail switched to it (syncVisibility with no reason) and `setVisible(true)` was a no-op
+         * against a flag the parking had already raised, so the pane never got a first frame
+         * (`painted:0, stopped:true`, one journal entry, `hidden@5706`, and `widget:"shown"` throughout).
+         *
+         * So a show is only skipped when Electron itself says the pane is already hidden — and the two events that
+         * can desync a pane that is *already declared* shown (another account attached to the same content view, the
+         * shell window coming back to the user) still get the drop-and-re-assert on the next tick. It is not done on
+         * resize or drag: those fire every frame and the pane is already painted.
          */
+        let flagUp = false;
+        try { flagUp = typeof view.getVisible === "function" && view.getVisible() === true } catch { flagUp = false }
         const reassert = visible && wasVisible && (reason === "create" || reason === "focus" || reason === "show" || reason === "restore" || reason === "unminimize");
-        if (reassert) {
+        // A pane the flag already holds up cannot be shown by asking for it to be up. This is the parked-warm pane
+        // the rail just picked, and it needs the same real transition, not a no-op.
+        const forced = visible && !wasVisible && flagUp;
+        if (visible) view.__haituoForcedShow = forced; // the stamp describes the last show, never a past one
+        if (reassert || forced) {
+          forced && log.info(`inprocess pane (${id}) was already held visible, so showing it runs a real hide/raise instead of a flag that matched`);
           let hadFocus = false;
           try { hadFocus = view.webContents.isFocused() } catch {}
           view.setVisible(false);
@@ -1492,7 +1533,9 @@ function installMain(ctx) {
               if (hadFocus) view.webContents.focus();
             } catch {}
           });
-          log.warn(`inprocess pane (${id}) visibility re-asserted after ${reason ?? "an event"}`);
+          log.warn(forced
+            ? `inprocess pane (${id}) visibility transition forced by the rail switch (the flag was already up)`
+            : `inprocess pane (${id}) visibility re-asserted after ${reason ?? "an event"}`);
         } else if (visible) {
           view.setVisible(true);
         } else if (!view.__haituoShownOnce) {
@@ -2065,6 +2108,14 @@ function installMain(ctx) {
    * JSON blob, because the boot logger cuts a message at 912 characters and a five-account step has more panes than
    * fit in a sentence — but a reader who wants the whole witness as data still gets the fields in this order, with the
    * one field nobody else can read (the frame) placed where a truncation would cost the least.
+   *
+   * Two more things ride on a pane for the run that follows this one. `forced:1` on the row says picking this pane
+   * needed a real hide/raise because Electron already held the flag up (the parked-warm case run 46537550736 died
+   * on), and it stays `undefined` otherwise so JSON.stringify leaves a healthy row exactly as long as it was. What
+   * a parked pane says about itself while it waits off screen is carried by parkWarmPane's own log line instead of
+   * by this row, because a five-account witness has no characters to spare — `painted:0` there means Chromium will
+   * not composite an off-screen child window at all, which sends the next experiment to parking on the rail
+   * rectangle behind the shown pane.
    */
   function paneWitness() {
     const root = mainWindow();
@@ -2082,7 +2133,8 @@ function installMain(ctx) {
       let url = "";
       try { url = String(view.webContents?.getURL?.() || "") } catch { url = "(unreadable)" }
       rects.push({ shown: widget === "shown", bounds });
-      panes.push({ id, declared: !!view.__haituoVisible, widget, bounds, page: url.includes("background.html") ? "background" : url.slice(0, 60) || "(none)", repair: (view.__haituoRepairTrail || []).join(" > ") || null, born: view.__haituoBornVisible === true ? "warm" : "hidden" });
+      panes.push({ id, declared: !!view.__haituoVisible, widget, bounds, page: url.includes("background.html") ? "background" : url.slice(0, 60) || "(none)", repair: (view.__haituoRepairTrail || []).join(" > ") || null, born: view.__haituoBornVisible === true ? "warm" : "hidden",
+        forced: view.__haituoForcedShow ? 1 : undefined, overlap: 0 });
     }
     /* `overlap` is what a pane that every flag calls visible and its own page calls hidden still needs answered:
      * how many OTHER panes Electron still reports shown on a rectangle that intersects this one. It measures the

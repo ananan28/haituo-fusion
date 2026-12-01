@@ -116,13 +116,34 @@ test('the witness only reads, is registered as a route, and carries no page cont
  const out=run({views,selectedAccount:{id:'a',...GEOMETRY},root:ROOT});
  const keys=new Set();(function walk(value){if(value&&typeof value==='object'){for(const key of Object.keys(value)){keys.add(key);walk(value[key])}}})(out);
  for(const leak of ['innerText','text','html','token','password','key','message','cookie'])assert.equal(keys.has(leak),false,`the witness must not carry ${leak}: it is collected into CI evidence`);
- assert.deepEqual(Object.keys(out.panes[0]),['id','declared','widget','bounds','page','repair','born','overlap'],'the row is a fixed shape so a harness can read it by index');
+ assert.deepEqual(Object.keys(out.panes[0]),['id','declared','widget','bounds','page','repair','born','forced','overlap'],'the row is a fixed shape so a harness can read it by index');
   /* `born` is the Windows question of run 46529710946: a pane hidden at birth cannot be shown into, so every row has
    * to say whether it was parked visible (warm) or hidden from the start. */
   assert.equal(out.panes[0].born,'hidden','a pane that parkWarmPane never touched is reported as born hidden');
  assert.equal(out.panes[0].repair,null,'a pane no repair loop has touched says so instead of inventing a history');
  assert.deepEqual(out.panes[0].page,'background','a pane on background.html is the product case; anything else is said in full');
 });
+/* Run 46537550736, Windows step 12: every pane read born:"warm" — parkWarmPane had done its job — and the selected
+ * one still answered painted:0 / visibilityState:"hidden", because showing a pane whose Electron flag is already up
+ * is not a state change and so is not a notification. syncVisibility now forces a real hide/raise in exactly that
+ * case and stamps the view; the witness has to carry the stamp, or the next run still cannot tell a pane that was
+ * toggled from one that was only asked politely. It is undefined for every other pane, which JSON.stringify drops,
+ * so the five-account line this field rides on stays the length it was.
+ */
+test('a pane whose show had to be forced is named, and a healthy row carries no extra characters',()=>{
+ const views=new Map([
+  ['a',view('a',{declared:true,visible:true,bounds:{x:0,y:0,width:10,height:10}})],
+  ['b',view('b',{declared:true,visible:true,bounds:{x:0,y:0,width:10,height:10}})],
+ ]);
+ const out=run({views,selectedAccount:{id:'a',...GEOMETRY},root:ROOT});
+ assert.equal(out.panes[0].forced,undefined,'a pane shown the ordinary way is not reported as forced');
+ assert.ok(!JSON.stringify(out.panes).includes('forced'),'and the log line a five-account step prints gains nothing: '+JSON.stringify(out.panes[0]));
+ views.get('b').__haituoForcedShow=true;
+ const forced=run({views,selectedAccount:{id:'b',...GEOMETRY},root:ROOT});
+ assert.equal(forced.panes[1].forced,1,'the pane the rail had to toggle says so on its own row');
+ assert.equal(forced.panes[0].forced,undefined,'and the stamp belongs to the pane that was toggled, not to its neighbour');
+});
+
 test('the witness repeats the repair ladder it ran, so a CI failure names the last action tried',()=>{
  // The whole point of the ladder in repairPaneVisibility is a readout: which action was applied last before the page
  // still answered hidden. It lives on the view, so the witness has to carry it out or the run is back to theorising.

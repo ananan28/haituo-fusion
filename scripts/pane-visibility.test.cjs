@@ -129,6 +129,52 @@ test('attaching another account re-asserts the shown pane and parks the new one 
   assert.ok(Number.isFinite(b.__haituoHiddenAt),'and the pane records that it reached the steady state');
 });
 
+/* The half run 46537550736 lost. Panes were parked warm — every witness row in that run reads born:"warm" — and
+ * the selected pane still answered painted:0 / visibilityState:"hidden". The reason is in Electron's own contract:
+ * WebContentsView::SetVisible returns early when the flag already matches, so a show that is not a state change is
+ * not a visibility notification, and the parked pane's flag had been up since birth. The rail asks for the pane
+ * with bridge.syncVisibility(next.id) and no reason at all, so neither the create/focus/show/restore re-assert nor
+ * any repair rung ever ran. What it needs is a real transition. */
+test('the rail picking a parked-warm pane runs a real hide/raise instead of a flag that already matched',async()=>{
+  const x=harness();const a=x.add('signal-a');x.select('signal-a');
+  const b=x.add('signal-b');
+  x.bridge.syncVisibility('signal-a','create');
+  await IMMEDIATE();
+  assert.deepEqual(b.setVisibleCalls,[true],'the new pane is born parked with its flag up: '+JSON.stringify(b.setVisibleCalls));
+  assert.equal(b.getVisible(),true,'so Electron believes it is shown');
+  assert.equal(b.__haituoVisible,false,'while this process still calls it hidden');
+  a.setVisibleCalls.length=0;b.setVisibleCalls.length=0;x.lines.length=0;
+  x.select('signal-b');                                     // the rail, with no reason argument, exactly as shipped
+  assert.deepEqual(b.setVisibleCalls,[false],'choosing a pane whose flag is already up must start by dropping it: '+JSON.stringify(b.setVisibleCalls));
+  await IMMEDIATE();
+  assert.deepEqual(b.setVisibleCalls,[false,true],'…and raise it on the next tick, which is what makes it a state change');
+  assert.equal(b.__haituoVisible,true,'the chosen pane ends declared visible');
+  assert.equal(b.__haituoForcedShow,true,'and is written down as a forced transition, so a later run can tell it from a plain show');
+  const said=x.lines.map(line=>line[1]).join(' | ');
+  assert.ok(said.includes('was already held visible'),'the info line must say why a toggle was needed: '+said);
+  assert.ok(said.includes('visibility transition forced by the rail switch'),'and the warn line must say the toggle ran: '+said);
+  assert.deepEqual(a.setVisibleCalls,[false],'the pane that lost the selection still only hides: '+JSON.stringify(a.setVisibleCalls));
+  /* The stamp describes the last time this pane was asked onto screen, not the current instant: giving up the slot
+   * hides it without a show, so forced:1 still honestly answers "how did this pane last get onto the rail". */
+  x.select('signal-a');
+  assert.equal(b.__haituoForcedShow,true,'hiding a pane does not rewrite how it was last shown: '+b.__haituoForcedShow);
+  x.bridge.syncVisibility('signal-b','focus');              // declared already, so this is the re-assert path
+  await IMMEDIATE();
+  assert.equal(b.__haituoForcedShow,false,'and the next show — a re-assert, not a forced pick — clears it: '+b.__haituoForcedShow);
+});
+
+test('a pane already on screen is never toggled just because its flag matched',async()=>{
+  /* The other side of the same rule, and the one that would cost the user a flicker: forced is about a pane this
+   * process calls hidden whose Electron flag is up. The account being read has both, so asking again has to stay a
+   * no-op write. Without this gate the fix above would become a toggle loop over whatever is on screen. */
+  const x=harness();const a=x.add('signal-a');x.select('signal-a');
+  a.setVisibleCalls.length=0;x.lines.length=0;
+  x.select('signal-a');
+  assert.deepEqual(a.setVisibleCalls,[true],'re-selecting the reading account must not hide it: '+JSON.stringify(a.setVisibleCalls));
+  assert.equal(a.__haituoForcedShow,false,'and its last show is written down as not forced: '+a.__haituoForcedShow);
+  assert.equal(x.lines.filter(line=>String(line[1]).includes('forced by the rail switch')).length,0,'no log line about forcing a pane that was never parked: '+x.lines.map(l=>l[1]).join(' | '));
+});
+
 test('the caret returns only to the pane that already had it',async()=>{
   const x=harness();const a=x.add('signal-a');
   x.select('signal-a');                                   // hidden -> visible: one show, and the activate branch focuses
@@ -158,23 +204,43 @@ test('a pane that has already been on screen gives up the slot at once',()=>{
   assert.equal(b.__haituoShownOnce,true);
 });
 
-test('parkWarmPane parks visible, queues exactly one hide, and honours a pane that came back',()=>{
-  const view=fakeView('signal-w');const warnings=[];const queued=[];
-  const timers={setTimeout:fn=>{queued.push(fn);return {unref(){}}}};
-  const log={warn:m=>warnings.push(String(m))};
+test('parkWarmPane parks visible, queues exactly one hide, and honours a pane that came back',async()=>{
+  const view=fakeView('signal-w');const warnings=[];const infos=[];const queued=[];
+  const timers={setTimeout:(fn,ms)=>{queued.push({fn,ms});return {unref(){}}}};
+  const log={warn:m=>warnings.push(String(m)),info:m=>infos.push(String(m))};
   assert.equal(parkWarmPane(view,'signal-w',log,{timers}),true);
   assert.deepEqual(view.setVisibleCalls,[true],'parked, not hidden');
   assert.ok(view.rect.x<0&&view.__haituoParkCount===1,'one park, and it is off screen: '+JSON.stringify(view.rect));
-  assert.equal(view.__haituoBornVisible,true);assert.equal(queued.length,1,'exactly one deferred hide: '+queued.length);
+  assert.equal(view.__haituoBornVisible,true);
+  /* Parking buys a compositor surface, and the only proof that it did is the pane's own page being asked while it
+   * is still parked. So the park schedules two things: the deferred hide, and exactly one bounded read of the
+   * frame truth. Both are pinned here by their delay, because a probe that fires after the hide would be reading
+   * a hidden pane and would answer 'hidden' for the wrong reason. */
+  const hide=queued.filter(entry=>entry.fn===view.__haituoWarmHide);
+  const probe=queued.filter(entry=>entry.fn!==view.__haituoWarmHide);
+  assert.equal(hide.length,1,'exactly one deferred hide: '+queued.length);
+  assert.equal(probe.length,1,'and exactly one mid-warm frame read: '+queued.length);
+  assert.equal(hide[0].ms,PANE_WARM_MS);
+  assert.ok(probe[0].ms>0&&probe[0].ms<PANE_WARM_MS,'the frame read happens while the pane is still parked, saw '+probe[0].ms);
   assert.ok(PANE_WARM_MS>0&&PANE_WARM_MS<15000,'and the wait is bounded, not forever: '+PANE_WARM_MS);
   assert.equal(parkWarmPane(view,'signal-w',log,{timers}),true);
   assert.deepEqual(view.setVisibleCalls,[true,true],'a repeat park asks for the same state and nothing else');
   assert.equal(view.__haituoParkCount,1,'and the rectangle is not moved twice: '+view.__haituoParkCount);
-  assert.equal(queued.length,1,'a second sync must not queue a second hide: '+queued.length);
+  assert.equal(queued.filter(entry=>entry.fn===view.__haituoWarmHide).length,1,'a second sync must not queue a second hide: '+queued.length);
+  assert.equal(queued.filter(entry=>entry.fn!==view.__haituoWarmHide).length,1,'nor a second frame read: '+queued.length);
   assert.equal(warnings.length,0,'parking a healthy pane says nothing: '+warnings.join(' | '));
-  view.__haituoVisible=true;queued[0]();
-  assert.deepEqual(view.setVisibleCalls,[true,true],'a pane selected again while it warms is left shown');
-  view.__haituoVisible=false;queued[0]();
+  /* The read itself, taken while the pane is still off-screen-shown. A Windows run that answers painted:0 here is
+   * the run that proves off-screen parking cannot warm a surface, so the log line is part of the contract. */
+  probe[0].fn();
+  await IMMEDIATE();await IMMEDIATE();
+  assert.ok(view.__haituoWarmTruth&&typeof view.__haituoWarmTruth==='object','the parked pane is asked and the answer is written down: '+JSON.stringify(view.__haituoWarmTruth));
+  assert.equal(infos.length,1,'one parked-pane answer, once: '+infos.join(' | '));
+  assert.ok(infos[0].includes('parked visible off screen says of itself'),'and it says so in plain words: '+infos.join(' | '));
+  assert.equal(view.__haituoWarmProbe,undefined,'a fired probe leaves nothing queued behind it');
+  infos.length=0;view.__haituoVisible=true;queued.filter(entry=>entry.fn!==view.__haituoWarmHide)[0].fn();
+  await IMMEDIATE();
+  assert.equal(infos.length,0,'a pane the rail already picked is not asked again: '+infos.join(' | '));
+  view.__haituoVisible=false;hide[0].fn();
   assert.deepEqual(view.setVisibleCalls,[true,true,false],'and once it is genuinely hidden again the deferred hide lands');
   assert.ok(Number.isFinite(view.__haituoHiddenAt));
 });
