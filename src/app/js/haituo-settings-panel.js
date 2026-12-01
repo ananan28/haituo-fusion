@@ -14,7 +14,7 @@ rather than a cosmetic one. The panel mounts into Signal's rendered DOM from the
   haituoAdvanced…      21602-21611    advancedSection()/screenshotDrawer()
   haituoShortcutRecorder 21595-21600  shortcutRecorder()
   haituoCheckedConfigSet 21562        savePatch() -> set-translation-config
-  haituoPoolSaveQueue  21561/21587    enqueueSave(): one save at a time, reapply on a version conflict
+  haituoPoolSaveQueue  21561/21587    queueRun()/enqueueSave(): one save at a time, reapply on a version conflict
   window.SignalContext.caishengX      window.Haituo.call('caishengX') via haituo-bridge
 
 Why a generated string instead of the React components: 1.7.5 ships Signal's bundles byte-identical, so there is
@@ -895,15 +895,20 @@ function panelScript() {
   /* ----------------------------------------------------------------------- save plumbing */
   // One save at a time. A save refused because another window wrote first is replayed on top of the newer
   // config, which is what haituoPoolSaveQueue bought (last-write-wins silently dropped the other edit).
-  function enqueueSave(patchFactory) {
-    var run = function () { return fetchConfig().then(function () { return savePatch(patchFactory(cfg())); }); };
+  // queueRun is that promise chain on its own, so anything the panel writes goes through it: state.queue is the
+  // only handle the page has to 'every write I asked for is finished', and a save kept off it is invisible to
+  // anyone waiting (see saveAll).
+  function queueRun(run) {
     state.queue = state.queue.catch(function () {}).then(run).catch(function (error) {
       var message = String(error && error.message || error);
-      if (/已被其他窗口更新/u.test(message)) return fetchConfig().then(function () { return savePatch(patchFactory(cfg())); });
+      if (/已被其他窗口更新/u.test(message)) return run();
       setStatus(message);
       throw error;
     });
     return state.queue;
+  }
+  function enqueueSave(patchFactory) {
+    return queueRun(function () { return fetchConfig().then(function () { return savePatch(patchFactory(cfg())); }); });
   }
   function savePatch(patch) {
     if (!patch || typeof patch !== 'object') return Promise.resolve({ ok: true });
@@ -1167,9 +1172,22 @@ function panelScript() {
   }
   function saveAll() {
     setStatus('正在保存…');
-    return savePatch(collectVisible()).then(refresh)
-      .then(function () { setStatus('设置已保存'); })
-      .catch(function (error) { setStatus('设置保存失败：' + String(error && error.message || error)); });
+    // The footer button used to call savePatch straight, off the queue every row switch uses, and that cost two
+    // real things. First, savePatch stamps __v from the config the panel last read, so a Save that followed any
+    // row write carried the version from before it and the main process refused the whole form as stale — every
+    // field on screen lost. Second, nothing waiting on state.queue could see the Save at all, so its final
+    // status line arrived after anyone who reasonably waited for the panel to be done, including the real-DOM
+    // gate in scripts/context-menu.dom.cjs (run 46545362437 read 正在保存… as the answer). Running the whole
+    // chain inside queueRun gives the Save the same fetch-before-write and the same serialization, and makes
+    // state.queue settle only once 设置已保存 or 设置保存失败 has landed.
+    // The trailing catch is not decoration: the footer's onClick drops this promise, so a Save whose read or
+    // write rejected (the queue's conflict path rethrows after reporting) would otherwise surface as an
+    // unhandled rejection in the injected world. state.queue keeps the rejection for anyone who awaits it.
+    return queueRun(function () {
+      return fetchConfig().then(function () { return savePatch(collectVisible()); }).then(refresh)
+        .then(function () { setStatus('设置已保存'); })
+        .catch(function (error) { setStatus('设置保存失败：' + String(error && error.message || error)); });
+    }).catch(function () { return false; });
   }
   function testConnection() {
     setStatus('测试中…');

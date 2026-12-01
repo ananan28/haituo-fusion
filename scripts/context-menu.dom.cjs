@@ -276,7 +276,12 @@ test('a refused save reads as a refusal in a real DOM, never as 设置已保存'
     // resolved {ok:false} — the exact shape that used to fall through to 设置已保存.
     const save=[...panel.querySelectorAll('.psFooter button')].find(node=>node.textContent==='保存设置');
     assert.ok(save,'the footer must keep its 保存设置 button');
+    // Run 46545362437: this line was red because the button's write never reached state.queue, so the wait below
+    // resolved while the Save was still in flight and the status read 正在保存…. Naming the queue here means a
+    // future red says the shipped ordering broke, not that the harness waited for the wrong thing.
+    const queued=realm.api.state.queue;
     save.click();
+    assert.notEqual(realm.api.state.queue,queued,'pressing 保存设置 must chain onto the panel queue, the way a row switch does');
     return realm.flush().then(()=>{
       assert.match(realm.status(),/^设置保存失败/u,'pressing 保存设置 against a refusing main process must not report success, it reported: '+realm.status());
       assert.ok(realm.status().includes(REFUSAL),'and it must give the user the reason the main process answered with');

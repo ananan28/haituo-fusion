@@ -1248,6 +1248,63 @@ byte-identical to Signal 8.36.0; brand scan 11/11. The jsdom suites cannot run o
 gets installed here), so items 1 and 2 above are verified only by the static grammar check, the repaired local
 tests and the next CI run. No installer comes off a red run.
 
+## Run 46545362437: the last red line named the queue, and the queue was the bug
+
+Commit `689ba15` cleared three of the four things that were broken (the `MARKERS` typo, `poolButtons`, the
+swallowed escapes) — tests 6, 8 and 9 went green remotely — and integrate step 7 came back with exactly one
+failure, the same test as before but a different sentence:
+
+```
+not ok 7 - a refused save reads as a refusal in a real DOM, never as 设置已保存
+  error: 'pressing 保存设置 against a refusing main process must not report success, it reported: 正在保存…'
+  actual: '正在保存…'
+```
+
+`正在保存…` is the *transitional* status the button writes before it starts. The harness waits with
+`flush: () => api.state.queue.catch(() => {})`, and `saveAll()` never touched `state.queue`: it called
+`savePatch(collectVisible())` directly. So the wait resolved while the Save was still in flight and read the
+button's own "working" text as its verdict.
+
+That is not only a harness detail, and two things follow from the footer button living outside the queue that
+every row switch uses:
+
+| Fact | Consequence that ships |
+| --- | --- |
+| `savePatch()` stamps `__v = state.version`, the config the panel last read | a 保存设置 pressed after any row switch carried the version that write had already moved past, so the cross-window guard refused the whole form — one click, every field on screen lost |
+| `state.queue` is the page's only "my writes are finished" handle | the button the user reads as final could not be waited on, logged, or gated by anything, in the product or in the tests |
+
+Fix: the chain-building half of `enqueueSave()` became `queueRun()` (same conflict replay, which re-runs the
+whole read-then-write), and `saveAll()` now runs its read → write → refresh → status sequence inside it, with a
+trailing catch because the footer's `onClick` drops the promise and a rejected `state.queue` must not surface as
+an unhandled rejection in the injected world. `state.queue` now settles only once 设置已保存 or 设置保存失败 has
+landed on screen.
+
+The second finding came from writing the local half of that gate. It asserted the stored value after a
+whole-form Save and got `'' !== true`, because this suite's DOM mimic never reflected the `type` attribute — and
+the panel collects with `node.type === 'checkbox' ? node.checked : node.value`, twice (`collectVisible()` and
+`rowLists()`), never writing `.type` itself. In a real DOM the attribute reflects, so the shipped code is right and
+the fixture was wrong; but it means the checkbox half of 保存设置 had never once been exercised locally. The
+fixture reflects `type` now, and the new test asserts that reflection by name, so if it is ever dropped the
+failure says "the fixture stopped behaving like a DOM" instead of pointing at a product bug that is not there.
+
+Pinned, both halves, in `scripts/settings-panel.test.cjs` ('the footer Save queues, re-reads the config, and
+cannot overtake a row switch'): the click replaces `state.queue`; the first call the Save makes is
+`get-translation-config`; the write stamps the version it just read rather than the one it opened with; the
+status after the awaited queue is never `正在保存…`; and a row switch already in flight keeps its own write ahead
+of the whole-form write. `scripts/context-menu.dom.cjs` got the queue-identity assertion too, so a future red on
+that line means the shipped ordering broke rather than the harness waiting for the wrong thing.
+
+Self-proved, then restored: putting `saveAll` back off the queue reads
+`pressing 保存设置 must hand the write to state.queue the way every row switch does, or nothing can tell when it
+finished`; commenting out the `type` reflection reads
+`the fixture must reflect the type attribute the way a DOM does, or the panel never reads .checked here and this
+test stops proving anything`. No assertion was loosened, and only these two lines went red while each fault was
+in place.
+
+Local after this batch: **608 tests, 608 pass, 0 fail**; `python scripts/check-signal-frozen.py` → 37 core files
+byte-identical to Signal 8.36.0; brand scan 11/11. The jsdom trio still cannot run on this machine, so the
+real-DOM half is verified only by the next CI run. No installer comes off a red run.
+
 ## Non-negotiables
 
 

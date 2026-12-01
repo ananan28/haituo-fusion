@@ -104,6 +104,13 @@ function makeDom() {
       if (name === 'readonly' || name === 'readOnly') this.readOnly = string !== 'false';
       if (name === 'disabled') this.disabled = string !== 'false';
       if (name === 'checked') this.checked = true;
+      /* An input reflects its type attribute into node.type, and the panel's collect branches on exactly that
+       * (`node.type === 'checkbox' ? node.checked : node.value`, twice) without ever writing the property. This
+       * fixture left .type undefined, so locally every checkbox collected as its value — an empty string — and the
+       * checkbox half of the whole-form Save was never once exercised until run 46545362437 pushed a real-DOM
+       * assertion into it. Reflecting the attribute is what makes the mimic answer the way a DOM does.
+       */
+      if (name === 'type') this.type = string;
       if (name.startsWith('data-')) this.dataset[camel(name.slice(5))] = string;
     }
     getAttribute(name) { return name in this.attributes ? this.attributes[name] : null; }
@@ -951,6 +958,55 @@ test('pool saves carry the config version and reapply the edit after another win
   assert.equal(settings.stored().chatTranslationProvider, 'openai', 'the retry still publishes the active service');
   assert.equal(settings.stored().inputTranslationProvider, 'openai');
   assert.equal(refusals, 2, 'one refused write, one replay, never a third attempt');
+});
+
+/* Run 46545362437, integrate step 7 a second time, and this round the queue was the bug rather than the collector:
+ * the footer's 保存设置 called savePatch() straight, off the chain every row switch uses. Two consequences shipped:
+ * it stamped __v from whatever config the panel had last read — so a Save pressed after any row write carried the
+ * version that write had already moved past, and the cross-window guard refused the whole form — and state.queue
+ * never saw the Save at all, so the only handle the page has for 'my writes are finished' resolved while the
+ * button was still in flight (the real-DOM gate read the transitional 正在保存… as the final status). Both halves
+ * are pinned below, where a red line can only mean the shipped ordering changed.
+ */
+test('the footer Save queues, re-reads the config, and cannot overtake a row switch', async () => {
+  const { sandbox, settings, calls } = await openPanel();
+  const api = sandbox.Haituo.settings;
+  const status = () => panelRoot(sandbox).querySelector('.psStatus').textContent;
+  const save = kids(panelRoot(sandbox).querySelector('.psFooter')).slice(-1)[0];
+  assert.equal(save.textContent, '保存设置', 'the last footer control must stay the button the user reads as final');
+  settings.apply({ brandBadgeText: 'OTHER-WINDOW' });
+  const stale = api.state.version;
+  const fresh = settings.version();
+  assert.equal(stale, fresh - 1, 'the Save must start from a version the file has already moved past, saw ' + stale);
+  const queuedBefore = api.state.queue;
+  const seen = calls.length;
+  save.dispatch('click', {});
+  assert.notEqual(api.state.queue, queuedBefore, 'pressing 保存设置 must hand the write to state.queue the way every row switch does, or nothing can tell when it finished');
+  await api.state.queue.catch(() => {});
+  const names = calls.slice(seen).map(call => call.name);
+  assert.equal(names[0], 'get-translation-config', 'the Save must read the config before stamping a version: ' + names.join(','));
+  const first = calls.slice(seen).filter(call => call.name === 'set-translation-config').map(call => call.payload);
+  assert.equal(first.length, 1, 'one press writes once, saw ' + first.length);
+  assert.equal(first[0].__v, fresh, 'and it stamps the version it just read, never the stale copy it opened with');
+  assert.doesNotMatch(status(), /正在保存/u, 'waiting for the queue may not leave the transitional status on screen: ' + status());
+  assert.match(status(), /设置已保存/u, 'a whole-form Save that worked says so: ' + status());
+  // The race the queue exists for: a row switch still writing when the button is pressed.
+  const rowSeen = calls.length;
+  const queuedRow = api.state.queue;
+  const box = firstField(sandbox, 'telegramTranslationEnabled');
+  assert.equal(box.type, 'checkbox', 'the fixture must reflect the type attribute the way a DOM does, or the panel never reads .checked here and this test stops proving anything');
+  box.checked = true;
+  box.dispatch('change', {});
+  save.dispatch('click', {});
+  assert.notEqual(api.state.queue, queuedRow, 'the second Save must chain behind the row write already in flight');
+  await api.state.queue.catch(() => {});
+  const writes = calls.slice(rowSeen).filter(call => call.name === 'set-translation-config').map(call => call.payload);
+  assert.equal(writes.length, 2, 'the switch and the button each write once, saw ' + writes.length);
+  assert.deepEqual(Object.keys(writes[0]).filter(key => key !== '__v'), ['telegramTranslationEnabled'],
+    'the single-field write goes first and carries only its own field, saw ' + Object.keys(writes[0]).join(','));
+  assert.equal(writes[0].telegramTranslationEnabled, true, 'and it carries the value the user clicked');
+  assert.ok(writes[1].translationPools, 'the whole-form write follows it, never precedes it');
+  assert.equal(settings.stored().telegramTranslationEnabled, true, 'the switch must still read as set after both writes land');
 });
 
 test('a whole-form collect reads every pool field from its own input, and the pause flag from its button', async () => {
