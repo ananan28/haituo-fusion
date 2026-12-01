@@ -19,7 +19,10 @@ function slice(name){
   else if(source[i]==='}'){depth-=1;if(!depth){end=i+1;break}}
  }
  assert.notEqual(end,-1,`${name} has to close`);
- assert.ok(end-at<3000,'a slice of '+String(end-at)+' bytes is not this function any more');
+ /* The bound catches a runaway brace count (a string with an unmatched brace would swallow the rest of the file),
+  * not a particular function length: the witness grew past 3000 bytes when run 46552205155 added `visiblePanes`, so
+  * the number is headroom over the real size rather than a claim about how short a witness may be. */
+ assert.ok(end-at<3100,'a slice of '+String(end-at)+' bytes is not this function any more');
  return source.slice(at,end);
 }
 const body=slice('paneWitness');
@@ -59,11 +62,16 @@ test('a pane standing on another rectangle is named as the cover, and a parked o
  ]);
  const out=run({views,selectedAccount:{id:'signal-ci-multi-2',...GEOMETRY},root:ROOT});
  assert.deepEqual(out.panes.map(p=>p.overlap),[1,1],'two panes Electron both calls shown on one rectangle: the witness says each is stood on');
+ /* Run 46552205155 lost step 12 with three parked panes left `widget:"shown"` on the rail rectangle, which is the
+  * one state in which the account the user switched to cannot paint. `visiblePanes` is that count in one field, so
+  * the check script and the boot line both carry the invariant instead of leaving it to be read off five rows. */
+ assert.equal(out.visiblePanes,2,'two visible panes on one rectangle is the failure, and the witness counts it');
  // The same pair after the hidden account keeps its size and gives up the visible slot — what syncVisibility now does.
  views.get('signal-ci-multi-1').getBounds=()=>({x:-784,y:0,width:784,height:419});
  views.get('signal-ci-multi-1').getVisible=()=>false;
  const parked=run({views,selectedAccount:{id:'signal-ci-multi-2',...GEOMETRY},root:ROOT});
  assert.deepEqual(parked.panes.map(p=>p.overlap),[0,0],'a hidden pane parked outside the content box stands on nothing, and says so');
+ assert.equal(parked.visiblePanes,1,'and the steady state the rail must reach is exactly one visible pane on the rail');
  const root={...ROOT,contentView:{getChildViews:()=>[{},{}]}};
  assert.equal(run({views,selectedAccount:{id:'signal-ci-multi-2',...GEOMETRY},root}).attachedViews,2,
   'the number of views actually attached is the difference between two accounts and two accounts plus a corpse');

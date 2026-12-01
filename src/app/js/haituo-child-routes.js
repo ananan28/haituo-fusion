@@ -213,14 +213,23 @@ function parkHiddenPane(view, id, log) {
  * screen when Electron already holds the flag up — and raising it in the stack while it is down, so it comes back on
  * top of everything. See `forced` there.
  *
- * `PANE_WARM_MS` is the checkpoint at which a never-shown pane is asked whether it ever got a surface, and its own
- * answer decides what happens next: a pane whose page reported frames is hidden for real, so the rail's later show is
- * a state change; a pane that reported none keeps its flag up and waits behind the account on screen, because hiding
- * it would drop it back into the born-hidden trap no rung can climb out of. The stamps carry that experiment into the
- * log: `__haituoBornVisible` (left shown instead of hidden at birth), `__haituoParkedBehind` (parked inside the
- * content box, under the shown pane), `__haituoAside` ("stack" or "offscreen" — which lever moved it out of the way),
- * `__haituoWarmTruth` (what it said about being drawn while it waited), `__haituoWarmHide` (the callback
- * scripts/pane-visibility.test.cjs fires instead of waiting four seconds) and `__haituoHiddenAt`.
+ * `PANE_WARM_MS` is the checkpoint at which a never-shown pane is asked what its own page saw and is then hidden for
+ * real. The answer is written to the log and is *not* a condition on the hide. Run 46552205155 is why: the readout
+ * came back `{"painted":0,"stopped":true,"visibility":"hidden"}` for every parked pane, which is exactly what a child
+ * window sitting *under* the account on screen must say — being covered is the goal, not a fault — and an earlier
+ * revision of this file treated that answer as proof that hiding was unsafe and left the flag up. Three parked panes
+ * therefore stayed visible on the rail rectangle with `declared=false widget=shown`, the picked account was buried
+ * under its own neighbours, and the step failed on `visibility` for the same reason run 46494328177 failed: the pane
+ * the user is reading cannot paint while something opaque stands on it. That same run is the positive control for
+ * hiding, too — `signal-ci-multi-1` was parked behind, hidden at its checkpoint, raised by the rail, and answered
+ * `visibility:"visible"` with a real screenshot, so hide-then-raise is a working transition and the parked panes have
+ * no excuse to stay up.
+ *
+ * The stamps carry this into the log: `__haituoBornVisible` (left shown instead of hidden at birth),
+ * `__haituoParkedBehind` (parked inside the content box, under the shown pane), `__haituoAside` ("stack" or
+ * "offscreen" — which lever moved it out of the way), `__haituoWarmTruth` (what it said about being drawn while it
+ * waited), `__haituoWarmHide` (the callback scripts/pane-visibility.test.cjs fires instead of waiting four seconds)
+ * and `__haituoHiddenAt`.
  */
 const PANE_WARM_MS = 4000;
 
@@ -288,20 +297,18 @@ function parkWarmPane(view, id, log, { warmMs = PANE_WARM_MS, timers = { setTime
     try {
       // Selected again while it warmed, or torn down with its profile: either way nothing is hidden here.
       if (view.__haituoVisible || !view.webContents || view.webContents.isDestroyed()) return;
-      /* The hide only lands on a pane that proved it was composited. `__haituoWarmTruth` is that proof, read from
-       * the page rather than from the flag: a pane whose own requestAnimationFrame never ran is the widget run
-       * 46547422907 could not show into afterwards, so its flag stays up and it waits behind the account on screen
-       * until the rail forces a real transition instead of asking a hidden widget to become visible.
+      /* The hide always lands. A pane parked under the account on screen is *expected* to report
+       * `painted:0 / visibilityState:"hidden"` — run 46552205155 measured that, then treated it as a compositing
+       * failure and left three parked panes visible on the rail, which buried the account the user had switched to
+       * and failed the step on `visibility`. Whether it painted while covered is a fact for the log, not a condition
+       * for the hide: the only pane that has to paint is the one on top, and the one on top is raised from this
+       * hidden-and-under state by the rail, which the same run shows working.
        */
       const painted = Number(view.__haituoWarmTruth?.painted);
-      if (!(painted > 0)) {
-        view.__haituoKeptWarm = true;
-        log.info(`inprocess pane (${id}) stays parked behind the shown pane instead of hiding: its own page never reported a frame (painted=${Number.isFinite(painted) ? painted : "unknown"})`);
-        return;
-      }
       view.setVisible(false);
       stepAsidePane(view, id, log, stack);
       view.__haituoHiddenAt = Date.now();
+      log.info(`inprocess pane (${id}) parked behind the shown pane hid at its checkpoint (page said painted=${Number.isFinite(painted) ? painted : "unreadable"}, visibility=${view.__haituoWarmTruth?.visibility ?? "?"})`);
     } catch (error) {
       log.warn(`inprocess pane (${id}) could not be hidden after warming: ${error?.message ?? error}`);
     }
@@ -309,12 +316,12 @@ function parkWarmPane(view, id, log, { warmMs = PANE_WARM_MS, timers = { setTime
   const handle = timers.setTimeout(view.__haituoWarmHide, warmMs);
   handle?.unref?.();
   view.__haituoWarmTimer = handle;
-  /* Whether a pane that sits behind the account on screen is composited at all is the one thing this design has to
-   * learn from a real Windows run, and nothing else in the log can say it: by the time the rail picks the pane the
-   * parking is over. So the parked pane is asked once, before the checkpoint, what its own page sees, and the answer
-   * is written down. `painted>0` means a covered child window inside the content box does get a surface, and the
-   * deferred hide can land on it. `painted:0` means being covered is enough to stop compositing, which leaves the
-   * flag up and makes the raise to the top of the stack on switch the thing that has to produce the frame.
+  /* Whether a pane that sits behind the account on screen is composited at all is the one thing only a real Windows
+   * run can say, and nothing else in the log records it: by the time the rail picks the pane the parking is over. So
+   * the parked pane is asked once, before the checkpoint, what its own page sees. `painted>0` means a covered child
+   * window still gets a surface; `painted:0` means Chromium stopped drawing it because it is covered, which is the
+   * intended state of a parked pane. Either way the hide lands — this read exists to explain a switch that fails, not
+   * to decide whether to hide.
    *
    * One bounded read per pane, never a loop, and it says nothing when the page has already been picked up.
    */
@@ -498,7 +505,7 @@ function repairPaneVisibility(view, id, log, options = {}) {
     /* And the witness itself, one line per pane: the boot logger cuts a message at 912 characters, which is how run
      * 46529710946 lost panes three to five of a five-account step — the whole point of the row is to say which pane
      * was covering which. Short form, nothing omitted, no JSON pasted across a boundary that eats it. */
-    log.warn(`inprocess pane (${id}) witness: selected=${witness?.selected ?? "(none)"}, geometry=${JSON.stringify(witness?.geometry ?? null)}, root=${JSON.stringify(witness?.root?.bounds ?? null)}, rootVisible=${witness?.root?.visible ?? "?"}, minimized=${witness?.root?.minimized ?? "?"}, focused=${witness?.root?.focused ?? "?"}, count=${witness?.paneCount ?? 0}`);
+    log.warn(`inprocess pane (${id}) witness: selected=${witness?.selected ?? "(none)"}, geometry=${JSON.stringify(witness?.geometry ?? null)}, root=${JSON.stringify(witness?.root?.bounds ?? null)}, rootVisible=${witness?.root?.visible ?? "?"}, minimized=${witness?.root?.minimized ?? "?"}, focused=${witness?.root?.focused ?? "?"}, count=${witness?.paneCount ?? 0}, visiblePanes=${witness?.visiblePanes ?? "?"}`);
     for (const row of (Array.isArray(witness?.panes) ? witness.panes : []).slice(0, 8)) {
       log.warn(`inprocess pane (${id}) witness row: ${row.id} declared=${row.declared} widget=${row.widget} born=${row.born ?? "?"} page=${row.page ?? "?"} rect=${row.bounds ? `${row.bounds.x},${row.bounds.y},${row.bounds.width},${row.bounds.height}` : "(none)"} overlap=${row.overlap} repair=${row.repair ?? "none"}`);
     }
@@ -2015,9 +2022,10 @@ function installMain(ctx) {
           /* `bornVisible` is the experiment: true means this pane was left shown instead of hidden at birth, which
            * is what runs 46502219856 through 46529710946 could not do. `aside` says how it got out of the way —
            * "stack" is the child order with its rectangle intact, "offscreen" is the geometry move that run
-           * 46547422907 measured as fatal to a pane that had never painted — and `keptWarm` that the deferred hide
-           * found no frame to hide. `warmMs` says how long it had been parked when the page finished loading and
-           * `hiddenMs` that the deferred hide landed.
+           * 46547422907 measured as fatal to a pane that had never painted — and `warmTruth` is what the page said
+           * about itself while it waited behind the account on screen (`painted/visibilityState`, or "unreadable"
+           * when the read ran before the document existed). `warmMs` says how long it had been parked when the page
+           * finished loading and `hiddenMs` that the deferred hide landed.
            */
           const bornVisible = view.__haituoBornVisible === true;
           const warmMs = Number.isFinite(view.__haituoParkedVisibleAt) ? Math.max(0, now - view.__haituoParkedVisibleAt) : null;
@@ -2034,7 +2042,7 @@ function installMain(ctx) {
           } catch {
             paneStorage = "(unreadable)";
           }
-          log.info(`inprocess pane (${id}) finished loading: url=${view.webContents.getURL?.() || "(none)"}, storage=${paneStorage}, partition=${measuredPartition || "(none)"}, bootMs=${span(boot.loadUrlAt)}, sinceDomReadyMs=${span(view.__haituoDomReadyAt)}, sinceShownMs=${span(view.__haituoShownAt)}, parkCount=${view.__haituoParkCount || 0}, parkMs=${parkMs}, declaredVisible=${declaredVisible}, bornVisible=${bornVisible}, aside=${view.__haituoAside || "(none)"}, keptWarm=${view.__haituoKeptWarm === true}, warmMs=${warmMs}, hiddenMs=${hiddenMs}, shownOnce=${view.__haituoShownOnce === true}`);
+          log.info(`inprocess pane (${id}) finished loading: url=${view.webContents.getURL?.() || "(none)"}, storage=${paneStorage}, partition=${measuredPartition || "(none)"}, bootMs=${span(boot.loadUrlAt)}, sinceDomReadyMs=${span(view.__haituoDomReadyAt)}, sinceShownMs=${span(view.__haituoShownAt)}, parkCount=${view.__haituoParkCount || 0}, parkMs=${parkMs}, declaredVisible=${declaredVisible}, bornVisible=${bornVisible}, aside=${view.__haituoAside || "(none)"}, warmTruth=${view.__haituoWarmTruth ? `${view.__haituoWarmTruth.painted}/${view.__haituoWarmTruth.visibility}` : "unreadable"}, warmMs=${warmMs}, hiddenMs=${hiddenMs}, shownOnce=${view.__haituoShownOnce === true}`);
           viewSecurity.resetFocus(view.webContents);
           bridge.syncVisibility(selectedAccount?.id, "create");
         });
@@ -2229,7 +2237,9 @@ function installMain(ctx) {
    * a parked pane says about itself while it waits is carried by parkWarmPane's own log line instead of by this row,
    * because a five-account witness has no characters to spare — `painted:0` there is the number that falsified
    * off-screen parking in run 46547422907, and `born:"behind"` on a row is what this build sends back instead: parked
-   * on the rail rectangle, under the shown pane, inside the box Chromium composites.
+   * on the rail rectangle, under the shown pane, inside the box Chromium composites. Run 46552205155 read that row
+   * correctly and still failed, because three parked panes kept `widget:"shown"` and stood on the picked account;
+   * `visiblePanes` is the witness's own check on that, and the number has to be 1.
    */
   function paneWitness() {
     const root = mainWindow();
@@ -2277,7 +2287,7 @@ function installMain(ctx) {
         rightGap: selectedAccount.rightGap ?? null, bottomGap: selectedAccount.bottomGap ?? null,
       } : null,
       root: root ? { visible: root.isVisible(), minimized: root.isMinimized(), focused: root.isFocused(), destroyed: root.isDestroyed(), bounds: rootBounds } : null,
-      paneCount: panes.length, frame: selectedView?.__haituoFrameTruth ?? null, panes, attachedViews,
+      paneCount: panes.length, visiblePanes: panes.filter(pane => pane.widget === "shown").length, frame: selectedView?.__haituoFrameTruth ?? null, panes, attachedViews,
     };
   }
 

@@ -1379,6 +1379,81 @@ still runs only in CI. This is an experiment with a measured reason behind it, n
 mock: the next Windows run either reports `painted>0` for the parked panes and passes step 11, or it names the
 next seam. No installer comes off a red run.
 
+## Run 46552205155: the stack worked, the pane the rail picked painted, and my own frame gate buried it
+
+`a83ab40` came back integrate green, macOS green, Windows red at the same step (`Five simultaneous Windows Signal
+accounts and rapid switching`) with the same single field: `failedFields:["visibility"]`. The verification artifact
+this time says something completely different from run 46547422907, and the first thing it says is that the design
+was right:
+
+```
+witness row: signal-ci-multi-1 declared=false widget=hidden born=behind page=background rect=0,126,784,419 overlap=4
+witness row: signal-ci-multi-2 declared=true  widget=shown  born=behind page=background rect=0,126,784,419 overlap=3 repair=flag > resize > re-attach(done)
+witness row: signal-ci-multi-3 declared=false widget=shown  born=behind page=background rect=0,126,784,419 overlap=3
+witness row: signal-ci-multi-4 declared=false widget=shown  born=behind page=background rect=0,126,784,419 overlap=3
+witness row: signal-ci-multi-5 declared=false widget=shown  born=behind page=background rect=0,126,784,419 overlap=3
+events: [{"id":"signal-ci-multi-1","stage":"initial","visibility":"visible","screenshotBytes":72013,…}]
+fatal:  Error: Selected child not usable: {"id":"signal-ci-multi-2","waitedMs":6083,"failedFields":["visibility"],
+        "frame":{"painted":0,"stopped":true,"visibility":"hidden","journal":["hidden@1713"]}}
+```
+
+Every pane is now `born=behind` on the rail rectangle — no off-screen geometry anywhere — and the pane that was
+actually read, `signal-ci-multi-1`, was parked behind, hidden at its checkpoint, raised by the rail, and answered
+`visibility:"visible"` with a real 72,013-byte screenshot. That retires the belief the whole parking design was
+built on: **a pane that was hidden before it ever painted can be shown, provided it is raised above everything
+else.** Runs 46502219856 through 46529710946 failed for a different reason than "born invisible is fatal".
+
+The same run then explains why `multi-2` failed, and it is my gate, not the stack:
+
+```
+inprocess pane (signal-ci-multi-3) parked behind the shown pane says of itself: "unreadable"
+inprocess pane (signal-ci-multi-3) stays parked behind the shown pane instead of hiding: its own page never reported a frame (painted=unknown)
+inprocess pane (signal-ci-multi-3) parked behind the shown pane says of itself: {"painted":0,"stopped":true,"visibility":"hidden","journal":["hidden@968"]}
+inprocess pane (signal-ci-multi-3) stays parked behind the shown pane instead of hiding: its own page never reported a frame (painted=0)
+```
+
+I had written `if (!(painted > 0)) return;` into the deferred hide, on the theory that a pane which never got a
+surface must not be hidden. But `painted:0 / visibilityState:"hidden"` is exactly what a child window parked
+*underneath* the account on screen has to report — being covered is the entire purpose of parking it there — so the
+gate read success as failure, refused to hide panes three, four and five, and left three opaque full-rail windows
+standing on the account the user had just switched to. `overlap=3` on `multi-2` is that fact, measured; `declared:false widget:shown`
+on three panes is the state my code chose. The failure field is the same word the step has always reported, for the
+same reason run 46494328177 reported it: the reader cannot paint under something opaque.
+
+The fix is to stop letting a diagnostic decide behaviour. The checkpoint read stays — it is the only line that can
+explain a future switch — and the hide lands unconditionally:
+
+| Before (run 46552205155) | Now |
+| --- | --- |
+| `if (!(painted > 0)) { __haituoKeptWarm = true; return; }` | the page's answer is logged (`painted=0`, `painted=unreadable`) and never gates the hide |
+| parked panes: `declared:false widget:shown`, standing on the reader | parked panes: `widget:hidden`, under the shown pane, rectangle intact |
+| nothing in the witness said how many panes were visible at once | `visiblePanes` counts them, in the witness JSON and in the boot line, and the number has to be 1 |
+| `keptWarm=` on the boot line, reporting a state that no longer exists | `warmTruth=painted/visibilityState` on the boot line, reporting what was measured |
+
+Pinned in `scripts/pane-visibility.test.cjs` (34 → 35 tests): `parkWarmPane parks behind the shown pane, asks it
+once, and hides it whatever it answered` now drives three checkpoint reads — `painted:4`, `painted:0`, and the
+literal `"unreadable"` string that a pane whose document did not exist yet returns — and requires the hide to land
+in all three, with the log line naming the number instead of an invented one. The new
+`a five-account switch leaves exactly one pane holding the rail rectangle` builds the real run's shape (five
+panes, every page reporting `noFrames` + `hidden`, two switches) and asserts the invariant the shipped build
+violated: one visible pane, and it is the top of the child stack, and no pane's rectangle moved while doing it.
+`scripts/child-pane-witness.test.cjs` pins `visiblePanes` at 2 for the covered pair and 1 for the parked one, so
+the field cannot silently stop being computed; its slice guard moved from 3000 to 3100 bytes because the witness
+really did grow by a field, and the comment now says the bound is headroom over the function, not a length limit.
+
+Self-proved, three faults, restored byte-identical after each: putting the `painted>0` gate back → 2 red (the
+checkpoint test and the five-account invariant); making the checkpoint never hide → 3 red; deleting
+`visiblePanes` from the witness → 1 red. Nothing was relaxed to get these passes — the gate that caused the
+failure is gone because the run measured it as the cause, and the invariant it broke is now asserted directly.
+
+Local after this batch: **613 tests, 613 pass, 0 fail**; `python scripts/check-signal-frozen.py` → 37 core files
+byte-identical to Signal 8.36.0; brand scan 11/11. The jsdom trio runs only in CI. What the next run has to show,
+in its own words: `visiblePanes=1` in the witness, the parked panes' rows reading `widget=hidden`, and the picked
+pane's `frame` carrying `painted>0` instead of `failedFields:["visibility"]`. If the picked pane is alone on the
+rail and still reports zero frames, then the child stack is not the lever either and the next step is a real
+`detach` (one attached view at a time), which is the only state this product has never measured. No installer comes
+off a red run.
+
 ## Non-negotiables
 
 
