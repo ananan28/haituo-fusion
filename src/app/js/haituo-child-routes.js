@@ -139,7 +139,7 @@ function warnOnEmptyView(view, id, log, timers = { setTimeout }) {
   return handle;
 }
 
-/* ------------------------------------------------ the hidden account gives up the rectangle it is not using
+/* ------------------------------------------------ the hidden account gives up the visible slot it is not using
  * 1.6.9 parked every background account on the selected account's rectangle and relied on setVisible(false) alone to
  * keep it out of the way (old-main.js:29740-29743, the code this module ports). On Windows a WebContentsView is a
  * child window, and a child window whose hide did not reach the HWND still covers what is under it — Chromium's own
@@ -150,8 +150,13 @@ function warnOnEmptyView(view, id, log, timers = { setTimeout }) {
  * exactly the same rectangle. macOS ran the same five accounts in the same run and never reported it, so the flag
  * was right on both platforms and only Windows lost the picture.
  *
- * A hidden pane has no business holding the visible slot: its size is kept, so returning is not a reflow, and only
- * its origin moves outside the content box, where nothing it might still be painting can cover the account on screen.
+ * The answer this module first reached was geometry: move a hidden pane outside the content box so nothing it might
+ * still be painting can cover the account on screen. That is what run 46547422907 measured as fatal — an
+ * off-screen child window is not composited, so a pane that had never painted could never be shown into — and the
+ * real protection was never the rectangle but the child stack: the account on screen belongs on top of it, which is
+ * what stepAsidePane and the raise in syncVisibility do. What is left here is the fallback for a build that gives
+ * this process no content view to reorder, where the geometry is the only lever that can keep a pane from covering
+ * the reader. The size is kept in every case, so returning to an account is not a reflow.
  */
 function parkHiddenPane(view, id, log) {
   let box = null;
@@ -166,8 +171,8 @@ function parkHiddenPane(view, id, log) {
   if (box && box.x <= -width) return false;
   try {
     view.setBounds({ x: -width, y: 0, width, height });
-    // Counted and timed, because parking is one of the two things this layer writes to a hidden pane's geometry
-    // that the 1.6.9 splice never did, and a pane that boots slowly is the symptom it could plausibly cause.
+    // Counted and timed, because moving a pane out of the content box is the lever that can cost it a surface, and
+    // a pane that boots slowly is the symptom it could plausibly cause. `__haituoAside` says which lever it was.
     view.__haituoParkCount = (view.__haituoParkCount || 0) + 1;
     view.__haituoParkedAt = Date.now();
     return true;
@@ -176,7 +181,7 @@ function parkHiddenPane(view, id, log) {
     return false;
   }
 }
-/* ------------------------------------------------ the first hide of a pane is a park, not a hide
+/* ------------------------------------------------ the first hide of a pane is a step aside, not a move off screen
  * `views::View::SetVisible` is a no-op when the flag already matches the request, and on Windows a child window that
  * is created *while invisible* is never handed a surface: runs 46502219856, 46512013351 and 46529710946 each ended
  * with the selected pane reported as `widget:"shown"` on the rail's own rectangle while its page answered
@@ -185,25 +190,74 @@ function parkHiddenPane(view, id, log) {
  * the re-attach rungs all ran and none of them could undo it: a widget born hidden stays hidden, and attaching it to
  * the content view again does not buy it a first frame.
  *
- * So the first time a pane leaves the visible slot it is parked rather than hidden: the rectangle moves off screen in
- * the same synchronous task as the attach — which is the reason parking exists, so nothing can ever cover the account
- * he is reading — and the widget stays shown, which is the condition Chromium needs to give it a surface at all.
- * `PANE_WARM_MS` later, if the pane is still not the selected one, the hide lands for real and the account joins every
- * other background pane: hidden, parked, cheap. A pane that has already been on screen (`__haituoShownOnce`) never
- * comes through here, because for it a hide is a change of state and the notification does run.
+ * The first answer was to park the pane off screen and leave it shown, and run 46547422907 falsified it with the
+ * readout that had been added for exactly that question. Every one of the four never-shown panes said the same thing
+ * about itself while it waited — `inprocess pane (signal-ci-multi-3) parked visible off screen says of itself:
+ * {"painted":0,"stopped":true,"visibility":"hidden",…}` — and the pane the rail then picked stayed `page=background`
+ * through `repair=flag > resize > re-attach(done)`. A child window drawn outside the content box is not composited
+ * either, so the geometry move destroyed the very surface the park existed to buy, and the account the user switched
+ * to inherited a widget that had never been drawn.
  *
- * The stamps are this experiment's own readout, and the did-finish-load line prints them: `__haituoBornVisible` says
- * the pane was parked visible instead of hidden at birth, `__haituoWarmHide` is the callback
- * scripts/pane-visibility.test.cjs fires instead of waiting four seconds, `__haituoWarmTruth` is what the parked pane
- * said about being drawn while it waited, and `__haituoHiddenAt` says the steady state really was reached.
+ * So a pane gives up the visible slot with the *stack*, not the rectangle: it keeps the rail's rectangle and moves
+ * under the account the user is reading. Electron exposes no getter for the child order, but adding a view again is
+ * the documented way to place it — `addChildView(view)` puts it on top, `addChildView(view, 0)` at the bottom, and a
+ * view already contained is moved rather than duplicated. Being at the top is what protects the reading account from
+ * a hide that never reached its HWND, which is the complaint run 46494328177 actually measured (pane 1 and pane 2 on
+ * one rectangle, the hidden one standing on the shown one); being inside the content box is what lets Chromium
+ * composite the pane at all. Off-screen parking survives only as the fallback for a build that gives this process no
+ * stack to reorder, because there the rectangle is the only lever left.
  *
  * Parking is only half of it, and run 46537550736 is the proof: every pane came up `born:"warm"` and the selected one
  * still answered `painted:0 / visibilityState:"hidden"`, because a parked pane's flag is already up and the rail's
  * show was therefore a no-op. The other half is syncVisibility forcing a real hide/raise for a pane it is bringing on
- * screen when Electron already holds the flag up — see `forced` there.
+ * screen when Electron already holds the flag up — and raising it in the stack while it is down, so it comes back on
+ * top of everything. See `forced` there.
+ *
+ * `PANE_WARM_MS` is the checkpoint at which a never-shown pane is asked whether it ever got a surface, and its own
+ * answer decides what happens next: a pane whose page reported frames is hidden for real, so the rail's later show is
+ * a state change; a pane that reported none keeps its flag up and waits behind the account on screen, because hiding
+ * it would drop it back into the born-hidden trap no rung can climb out of. The stamps carry that experiment into the
+ * log: `__haituoBornVisible` (left shown instead of hidden at birth), `__haituoParkedBehind` (parked inside the
+ * content box, under the shown pane), `__haituoAside` ("stack" or "offscreen" — which lever moved it out of the way),
+ * `__haituoWarmTruth` (what it said about being drawn while it waited), `__haituoWarmHide` (the callback
+ * scripts/pane-visibility.test.cjs fires instead of waiting four seconds) and `__haituoHiddenAt`.
  */
 const PANE_WARM_MS = 4000;
-function parkWarmPane(view, id, log, { warmMs = PANE_WARM_MS, timers = { setTimeout } } = {}) {
+
+/* ---------------------------------------------------------------------- who is standing on top of whom
+ * `setBounds` moves a child window and nothing else: two panes on the same rectangle are ordered by the content
+ * view's child list, which this process cannot read back because Electron gives no getter (see paneWitness). Adding
+ * a view again is the documented way to place it — index omitted puts it on top, index 0 puts it at the bottom — so
+ * every decision about who may cover whom goes through here, and a build with no content view to reorder answers
+ * `false` instead of pretending the pane moved.
+ */
+function stackPane(contentView, view, index, log, id) {
+  if (!contentView || typeof contentView.addChildView !== "function") return false;
+  try {
+    index === undefined ? contentView.addChildView(view) : contentView.addChildView(view, index);
+    return true;
+  } catch (error) {
+    log?.warn?.(`inprocess pane (${id}) could not be moved in the child stack: ${error?.message ?? error}`);
+    return false;
+  }
+}
+
+/* ------------------------------------------------------- the account that is not on screen steps aside
+ * Two levers, in the order they are worth trying: the child stack (the rectangle stays, so returning to the account
+ * is not a reflow and the pane stays inside the box Chromium composites) and, only when there is no stack to
+ * reorder, the geometry (out of the content box, which is fatal to a pane that has never painted but is still the
+ * only thing left that cannot stand on the account he is reading). Returns the lever it used, or null.
+ */
+function stepAsidePane(view, id, log, stack) {
+  if (typeof stack === "function" && stack(0)) {
+    view.__haituoAside = "stack";
+    view.__haituoSteppedAt = Date.now();
+    return "stack";
+  }
+  return parkHiddenPane(view, id, log) ? (view.__haituoAside = "offscreen", "offscreen") : null;
+}
+
+function parkWarmPane(view, id, log, { warmMs = PANE_WARM_MS, timers = { setTimeout }, stack = () => false } = {}) {
   let alive = false;
   try {
     alive = !!view.webContents && !view.webContents.isDestroyed();
@@ -211,14 +265,22 @@ function parkWarmPane(view, id, log, { warmMs = PANE_WARM_MS, timers = { setTime
     alive = false;
   }
   if (!alive) return false;
-  parkHiddenPane(view, id, log);
+  /* Already parked is already parked: syncVisibility runs on every resize frame, and asking the content view to
+   * move a child window that is already at the bottom would be a per-frame reorder for no new fact. The flag is
+   * still re-asserted, because that write is a no-op inside Electron when nothing changed.
+   */
+  const alreadyParked = view.__haituoParkedBehind === true && view.__haituoAside === "stack";
   try {
+    // Under first, so nothing this pane paints while it waits can stand on the account he is reading; then the flag
+    // goes up, which is the condition Chromium needs for a surface at all.
+    alreadyParked || stepAsidePane(view, id, log, stack);
     view.setVisible(true);
   } catch (error) {
-    log.warn(`inprocess pane (${id}) could not be parked visible: ${error?.message ?? error}`);
+    log.warn(`inprocess pane (${id}) could not be parked behind the shown pane: ${error?.message ?? error}`);
     return false;
   }
   view.__haituoBornVisible = true;
+  view.__haituoParkedBehind = true;
   view.__haituoParkedVisibleAt = Date.now();
   if (view.__haituoWarmTimer !== undefined) return true; // one pending hide per pane, however many syncs ask for it
   view.__haituoWarmHide = () => {
@@ -226,7 +288,19 @@ function parkWarmPane(view, id, log, { warmMs = PANE_WARM_MS, timers = { setTime
     try {
       // Selected again while it warmed, or torn down with its profile: either way nothing is hidden here.
       if (view.__haituoVisible || !view.webContents || view.webContents.isDestroyed()) return;
+      /* The hide only lands on a pane that proved it was composited. `__haituoWarmTruth` is that proof, read from
+       * the page rather than from the flag: a pane whose own requestAnimationFrame never ran is the widget run
+       * 46547422907 could not show into afterwards, so its flag stays up and it waits behind the account on screen
+       * until the rail forces a real transition instead of asking a hidden widget to become visible.
+       */
+      const painted = Number(view.__haituoWarmTruth?.painted);
+      if (!(painted > 0)) {
+        view.__haituoKeptWarm = true;
+        log.info(`inprocess pane (${id}) stays parked behind the shown pane instead of hiding: its own page never reported a frame (painted=${Number.isFinite(painted) ? painted : "unknown"})`);
+        return;
+      }
       view.setVisible(false);
+      stepAsidePane(view, id, log, stack);
       view.__haituoHiddenAt = Date.now();
     } catch (error) {
       log.warn(`inprocess pane (${id}) could not be hidden after warming: ${error?.message ?? error}`);
@@ -235,12 +309,12 @@ function parkWarmPane(view, id, log, { warmMs = PANE_WARM_MS, timers = { setTime
   const handle = timers.setTimeout(view.__haituoWarmHide, warmMs);
   handle?.unref?.();
   view.__haituoWarmTimer = handle;
-  /* Whether parking a pane visible but off screen actually buys it a surface is the one thing this design has to
+  /* Whether a pane that sits behind the account on screen is composited at all is the one thing this design has to
    * learn from a real Windows run, and nothing else in the log can say it: by the time the rail picks the pane the
-   * parking is over. So the parked pane is asked once, mid-warm, what its own page sees, and the answer is written
-   * down. `painted:0` here means Chromium will not composite an off-screen child window at all — then parking has
-   * to happen on the rail rectangle behind the shown pane, which is the next experiment. `painted>0` means the
-   * transition on switch was the whole bug.
+   * parking is over. So the parked pane is asked once, before the checkpoint, what its own page sees, and the answer
+   * is written down. `painted>0` means a covered child window inside the content box does get a surface, and the
+   * deferred hide can land on it. `painted:0` means being covered is enough to stop compositing, which leaves the
+   * flag up and makes the raise to the top of the stack on switch the thing that has to produce the frame.
    *
    * One bounded read per pane, never a loop, and it says nothing when the page has already been picked up.
    */
@@ -253,7 +327,7 @@ function parkWarmPane(view, id, log, { warmMs = PANE_WARM_MS, timers = { setTime
     }
     readPageFrameTruth(view).then(truth => {
       view.__haituoWarmTruth = truth;
-      log.info(`inprocess pane (${id}) parked visible off screen says of itself: ${JSON.stringify(truth)}`);
+      log.info(`inprocess pane (${id}) parked behind the shown pane says of itself: ${JSON.stringify(truth)}`);
     }, () => {});
   };
   const probeHandle = timers.setTimeout(probe, Math.max(200, Math.min(900, warmMs - 500)));
@@ -1493,7 +1567,9 @@ function installMain(ctx) {
         }
         const wasVisible = view.__haituoVisible;
         view.__haituoVisible = visible;
-        if (visible) { view.__haituoShownAt = Date.now(); view.__haituoShownOnce = true; }
+        /* Coming onto the rail means this pane has been raised, so the next time it leaves the rail it has to be put
+         * under again — the lever is worth one reorder per transition, not one per sync. */
+        if (visible) { view.__haituoShownAt = Date.now(); view.__haituoShownOnce = true; view.__haituoAside = undefined; }
         /* What Electron really holds, not what this process asked for. `views::View::SetVisible` does nothing when the
          * flag already says visible, and a show that is not a change of state is not a visibility notification: the
          * pane sits on the rail with the right rectangle and its page answers document.visibilityState === "hidden"
@@ -1514,6 +1590,14 @@ function installMain(ctx) {
         // A pane the flag already holds up cannot be shown by asking for it to be up. This is the parked-warm pane
         // the rail just picked, and it needs the same real transition, not a no-op.
         const forced = visible && !wasVisible && flagUp;
+        /* The two levers for who covers whom, read off the live window at the moment they are used rather than
+         * cached: the shell can be rebuilt under us, and the raise above happens on a later tick than this sync.
+         * The content view has no getter for the child order, so this is the only place that knows what it asked for.
+         */
+        const stack = index => {
+          const host = mainWindow();
+          return stackPane(host && !host.isDestroyed() ? host.contentView : null, view, index, log, id);
+        };
         if (visible) view.__haituoForcedShow = forced; // the stamp describes the last show, never a past one
         if (reassert || forced) {
           forced && log.info(`inprocess pane (${id}) was already held visible, so showing it runs a real hide/raise instead of a flag that matched`);
@@ -1527,6 +1611,12 @@ function installMain(ctx) {
              */
             try {
               if (!view.__haituoVisible || view.webContents.isDestroyed()) return;
+              /* On top before the flag goes up. A parked pane is by definition lying under the account that was on
+               * screen until this tick, and Chromium calls an occluded page hidden (run 46494328177) — raising it
+               * while it is invisible means the show lands on an unobstructed window instead of on a pane that is
+               * drawn but not composited.
+               */
+              stack(undefined);
               view.setVisible(true);
               // Hiding a view can drop the text cursor with the paint. Put it back where it already was — and only
               // there: stealing focus out of the account rail on every window-focus event would be a new bug.
@@ -1537,17 +1627,27 @@ function installMain(ctx) {
             ? `inprocess pane (${id}) visibility transition forced by the rail switch (the flag was already up)`
             : `inprocess pane (${id}) visibility re-asserted after ${reason ?? "an event"}`);
         } else if (visible) {
+          /* Same rule as the forced path, once: the account being put on screen goes to the top of the child stack
+           * before its flag goes up, so a pane behind it that kept painting through a lost hide cannot be the one
+           * covering it (run 46494328177). A pane this process already calls shown is not moved again — syncVisibility
+           * runs on every resize frame, and a per-frame reorder is a per-frame child-window rebuild, which is the
+           * flicker the setVisible guard above exists to prevent.
+           */
+          wasVisible || stack(undefined);
           view.setVisible(true);
         } else if (!view.__haituoShownOnce) {
-          /* A pane that has never been on screen is parked visible instead of hidden, because being hidden at birth
-           * is what leaves a Windows child window impossible to show — see parkWarmPane. Off screen it cannot cover
-           * the account he is reading, which is the only thing the hide was ever for. */
-          parkWarmPane(view, id, log);
+          /* A pane that has never been on screen is parked behind the account on screen instead of hidden, because
+           * being hidden — or being drawn outside the content box, which is what run 46547422907 measured — leaves a
+           * Windows child window with no surface at all and impossible to show into. Under the shown pane it is
+           * inside the box, and under it is also where it cannot cover the account he is reading. See parkWarmPane. */
+          parkWarmPane(view, id, log, { stack });
         } else {
-          // Said after the hide so the move itself is never on screen, and only to a pane that is really being
-          // hidden: parking the account on screen would put the reader's own window off the rails.
+          // Under first, then hidden: a pane that has painted owns a surface, so the hide reaches it, and the one
+          // case where it does not (the flag is right and the HWND is not) is answered by the raise above. The
+          // reorder is asked for once, not on every resize frame, and the flag write after it is a no-op when
+          // nothing changed. Parking the account that is on screen would put the reader's own window off the rails.
+          view.__haituoAside || stepAsidePane(view, id, log, stack);
           view.setVisible(false);
-          parkHiddenPane(view, id, log);
         }
         viewSecurity.publishFocus(view.webContents, visible && root.isFocused());
         if (visible && !wasVisible) {
@@ -1835,9 +1935,10 @@ function installMain(ctx) {
         viewSecurity.install(view.webContents, backgroundUrl(), url => electron.shell.openExternal(url).catch(() => {}));
         require("./haituo-context-menu.js").install({ electron, contents: view.webContents, getWindow: () => Z, log: message => log.warn(message) });
         bridge.register(id, view);
-        /* 1.6.9's order, restored: attach the view, give it its rectangle, then hide it. That is the sequence in
-         * tmpsyn/old-main.js:29769-29771, and it is the byte order that passed this very Windows gate green — run
-         * 46312185731, step 12, five accounts, `document.visibilityState === "visible"` for every one of them.
+        /* 1.6.9's order, restored: attach the view, give it its rectangle, then let the sync below decide whether it
+         * is shown or hidden. That is the sequence in tmpsyn/old-main.js:29769-29771, and it is the byte order that
+         * passed this very Windows gate green — run 46312185731, step 12, five accounts,
+         * `document.visibilityState === "visible"` for every one of them.
          *
          * Hiding *before* the attach (added here while chasing run 46473021331) is what the two runs after this
          * branch's parking fix measured as the failure: the child widget is then created already invisible, and
@@ -1847,11 +1948,21 @@ function installMain(ctx) {
          * `repair: "flag > resize > re-attach(done)"` with `widget: "shown"`, geometry correct and the account
          * visibly painted. Attaching it to the content view again does not undo a widget born hidden.
          *
-         * The blank-pane flash that order was meant to prevent cannot happen: addChildView, setBounds and
-         * setVisible(false) all run inside one synchronous main-process task, so no frame is produced with the new
-         * account stacked on top of the one he is reading. The rectangle is set before the hide for the same reason.
+         * One thing 1.6.9 did not do, and the one thing this adds: the new pane joins the child stack *underneath*
+         * whatever is on screen unless it is the account the rail is already showing. Run 46494328177 died on the
+         * opposite order — the pane appended last was the hidden one, and a hidden pane whose hide never reached its
+         * HWND stood on the account the user was reading, which answered "hidden" while every flag in the product
+         * said shown. Appending is how a child window gets to the top, so a background account is inserted at index 0
+         * and the shown account is raised in the sync below, and no pane is ever on top of the reader's by accident.
+         *
+         * The blank-pane flash that the old hide-early order was meant to prevent cannot happen: addChildView,
+         * setBounds and the sync all run inside one synchronous main-process task, so no frame is produced with the
+         * new account stacked on top of the one he is reading. The rectangle is set before the sync for the same
+         * reason.
          */
-        Z?.contentView?.addChildView(view);
+        Z?.contentView && (selectedAccount && id === selectedAccount.id
+          ? Z.contentView.addChildView(view)
+          : Z.contentView.addChildView(view, 0));
         const bounds = Z?.getContentBounds();
         /* A pane that is not the selected one has no business owning the whole window. It is hidden, but its
          * rectangle is the rectangle the compositor is handed, and "full content box" is what let a newly attached
@@ -1882,9 +1993,9 @@ function installMain(ctx) {
         /* No `view.setVisible(false)` here any more, and that is the Windows fix rather than a tidy-up: this second
          * hide after the attach produced a child window that was never shown, and every one of those panes answered
          * `painted:0 / document.visibilityState:"hidden"` for its whole life however the ladder pulled on it. The
-         * sync two lines below is the one place that decides what this pane looks like — on screen if the rail is
-         * already on it, parked off screen and visible if it is not — and it runs in this same synchronous task, so
-         * the new pane never gets a frame painted on top of the account he is reading.
+         * sync two lines below is the one place that decides what this pane looks like — on top and shown if the rail
+         * is already on it, parked behind the shown pane with its flag up if it is not — and it runs in this same
+         * synchronous task, so the new pane never gets a frame painted on top of the account he is reading.
          */
         view.webContents.on("dom-ready", () => { view.__haituoDomReadyAt = Date.now(); });
         // Attaching a child window to the same content view is one of the two moments a pane that is already
@@ -1901,9 +2012,12 @@ function installMain(ctx) {
           const span = stamp => (Number.isFinite(stamp) ? now - stamp : null);
           const declaredVisible = view.__haituoVisible === true;
           const parkMs = Number.isFinite(view.__haituoParkedAt) ? Math.max(0, (view.__haituoShownAt || now) - view.__haituoParkedAt) : null;
-          /* `bornVisible` is the experiment: true means this pane was parked off screen and left shown instead of
-           * hidden at birth, which is what runs 46502219856 through 46529710946 could not do. `warmMs` says how long
-           * it had been parked-visible when the page finished loading, and `hiddenMs` that the deferred hide landed.
+          /* `bornVisible` is the experiment: true means this pane was left shown instead of hidden at birth, which
+           * is what runs 46502219856 through 46529710946 could not do. `aside` says how it got out of the way —
+           * "stack" is the child order with its rectangle intact, "offscreen" is the geometry move that run
+           * 46547422907 measured as fatal to a pane that had never painted — and `keptWarm` that the deferred hide
+           * found no frame to hide. `warmMs` says how long it had been parked when the page finished loading and
+           * `hiddenMs` that the deferred hide landed.
            */
           const bornVisible = view.__haituoBornVisible === true;
           const warmMs = Number.isFinite(view.__haituoParkedVisibleAt) ? Math.max(0, now - view.__haituoParkedVisibleAt) : null;
@@ -1920,7 +2034,7 @@ function installMain(ctx) {
           } catch {
             paneStorage = "(unreadable)";
           }
-          log.info(`inprocess pane (${id}) finished loading: url=${view.webContents.getURL?.() || "(none)"}, storage=${paneStorage}, partition=${measuredPartition || "(none)"}, bootMs=${span(boot.loadUrlAt)}, sinceDomReadyMs=${span(view.__haituoDomReadyAt)}, sinceShownMs=${span(view.__haituoShownAt)}, parkCount=${view.__haituoParkCount || 0}, parkMs=${parkMs}, declaredVisible=${declaredVisible}, bornVisible=${bornVisible}, warmMs=${warmMs}, hiddenMs=${hiddenMs}, shownOnce=${view.__haituoShownOnce === true}`);
+          log.info(`inprocess pane (${id}) finished loading: url=${view.webContents.getURL?.() || "(none)"}, storage=${paneStorage}, partition=${measuredPartition || "(none)"}, bootMs=${span(boot.loadUrlAt)}, sinceDomReadyMs=${span(view.__haituoDomReadyAt)}, sinceShownMs=${span(view.__haituoShownAt)}, parkCount=${view.__haituoParkCount || 0}, parkMs=${parkMs}, declaredVisible=${declaredVisible}, bornVisible=${bornVisible}, aside=${view.__haituoAside || "(none)"}, keptWarm=${view.__haituoKeptWarm === true}, warmMs=${warmMs}, hiddenMs=${hiddenMs}, shownOnce=${view.__haituoShownOnce === true}`);
           viewSecurity.resetFocus(view.webContents);
           bridge.syncVisibility(selectedAccount?.id, "create");
         });
@@ -2112,10 +2226,10 @@ function installMain(ctx) {
    * Two more things ride on a pane for the run that follows this one. `forced:1` on the row says picking this pane
    * needed a real hide/raise because Electron already held the flag up (the parked-warm case run 46537550736 died
    * on), and it stays `undefined` otherwise so JSON.stringify leaves a healthy row exactly as long as it was. What
-   * a parked pane says about itself while it waits off screen is carried by parkWarmPane's own log line instead of
-   * by this row, because a five-account witness has no characters to spare — `painted:0` there means Chromium will
-   * not composite an off-screen child window at all, which sends the next experiment to parking on the rail
-   * rectangle behind the shown pane.
+   * a parked pane says about itself while it waits is carried by parkWarmPane's own log line instead of by this row,
+   * because a five-account witness has no characters to spare — `painted:0` there is the number that falsified
+   * off-screen parking in run 46547422907, and `born:"behind"` on a row is what this build sends back instead: parked
+   * on the rail rectangle, under the shown pane, inside the box Chromium composites.
    */
   function paneWitness() {
     const root = mainWindow();
@@ -2133,7 +2247,7 @@ function installMain(ctx) {
       let url = "";
       try { url = String(view.webContents?.getURL?.() || "") } catch { url = "(unreadable)" }
       rects.push({ shown: widget === "shown", bounds });
-      panes.push({ id, declared: !!view.__haituoVisible, widget, bounds, page: url.includes("background.html") ? "background" : url.slice(0, 60) || "(none)", repair: (view.__haituoRepairTrail || []).join(" > ") || null, born: view.__haituoBornVisible === true ? "warm" : "hidden",
+      panes.push({ id, declared: !!view.__haituoVisible, widget, bounds, page: url.includes("background.html") ? "background" : url.slice(0, 60) || "(none)", repair: (view.__haituoRepairTrail || []).join(" > ") || null, born: view.__haituoParkedBehind === true ? "behind" : view.__haituoBornVisible === true ? "warm" : "hidden",
         forced: view.__haituoForcedShow ? 1 : undefined, overlap: 0 });
     }
     /* `overlap` is what a pane that every flag calls visible and its own page calls hidden still needs answered:
@@ -2552,6 +2666,8 @@ module.exports = {
   // against its own document.visibilityState instead of against this process's belief.
   parkHiddenPane,
   parkWarmPane,
+  stepAsidePane,
+  stackPane,
   PANE_WARM_MS,
   repairPaneVisibility,
   applyPaneRepair,

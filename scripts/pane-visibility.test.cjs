@@ -22,16 +22,28 @@ Run 46529710946 said the ladder was not the answer either. Panes two to five wer
 the rail later selected came back `widget:"shown"` on the right rectangle with `{"painted":0,"stopped":true,
 "visibility":"hidden"}` — not one requestAnimationFrame callback in six seconds. A child window born invisible never
 gets a surface, so no flag toggle, no resize and no re-attach can produce the notification they are all waiting for.
-The first hide of a pane is therefore a park: off screen, still shown, so it paints; hidden for real PANE_WARM_MS
-later. That is what the last four tests below pin, including the two ways it could have been worse than the bug (a
-background account left on screen, and a pane left rendering forever).
+The first fix was to park a background pane off screen and leave it shown.
+
+Run 46547422907 measured that the parking was the second half of the bug. The probe added to answer exactly this
+question answered `{"painted":0,"stopped":true,"visibility":"hidden"}` for every one of the four never-shown panes
+(`parked visible off screen says of itself`), and the pane the rail picked then stayed `page=background` through
+`repair=flag > resize > re-attach(done)` with `widget=shown` on the rail rectangle: a child window drawn outside the
+content box is not composited either, so the geometry move took away the surface it had been bought to protect. What
+the code does now is the other lever Electron gives: the parked pane keeps the rail rectangle and goes to the bottom
+of the child stack with its flag up, and the pane the rail picks is raised to the top of that stack before its flag
+goes up. That also answers run 46494328177 honestly — the pane covering the reader was the one attached last — and
+off-screen parking survives only as the fallback for a build with no content view to reorder, which these tests pin
+from both sides, together with the rule that a pane which never reported a frame keeps its flag up rather than being
+hidden into the born-hidden trap again.
 
 Everything here drives the real install(): no re-implementation of syncVisibility, no slicing its body out. The
 views and the window are stubs because Electron's WebContentsView cannot exist outside Electron, and each stub only
 answers what the module actually asks (setVisible/setBounds/getBounds and isDestroyed/send/getURL/focus/isFocused).
+The content view keeps a real ordered child list, because the child stack is now the lever under test: a fake that
+ignored the order could not fail these tests for the wrong answer.
 */
 const {test}=require('node:test'),assert=require('node:assert/strict'),{EventEmitter}=require('node:events'),fs=require('node:fs'),path=require('node:path');
-const {install,parkHiddenPane,parkWarmPane,PANE_WARM_MS,repairPaneVisibility,applyPaneRepair,readPageVisibility,readPageFrameTruth,PANE_REPAIR_DELAYS,PANE_REPAIR_RUNGS}=require('../src/app/js/haituo-child-routes.js');
+const {install,parkHiddenPane,parkWarmPane,stepAsidePane,stackPane,PANE_WARM_MS,repairPaneVisibility,applyPaneRepair,readPageVisibility,readPageFrameTruth,PANE_REPAIR_DELAYS,PANE_REPAIR_RUNGS}=require('../src/app/js/haituo-child-routes.js');
 const IMMEDIATE=()=>new Promise(resolve=>setImmediate(resolve));
 
 function fakeView(id){
@@ -54,16 +66,27 @@ function fakeView(id){
   const view={__haituoVisible:false,setVisibleCalls:[],setBoundsCalls:[],destroyedOnHide:false,visible:false,rect:{x:0,y:0,width:100,height:100},
     getBounds:()=>{if(view.contentGone)throw Error('no bounds');return view.rect},
     setBounds(bounds){view.setBoundsCalls.push(bounds);view.rect={...bounds}},
-    setVisible(value){view.setVisibleCalls.push(value);view.visible=value;if(!value&&view.destroyedOnHide)contents.destroyed=true},
+    setVisible(value){view.setVisibleCalls.push(value);if(value||!view.ignoreHide)view.visible=value;if(!value&&view.destroyedOnHide)contents.destroyed=true},
     getVisible:()=>!!view.visible,webContents:contents};
   return view;
 }
 
-function harness({focused=true,rootVisible=true,minimized=false}={}){
+function harness({focused=true,rootVisible=true,minimized=false,stackable=true}={}){
   const root=new EventEmitter();
   root.isVisible=()=>rootVisible;root.isMinimized=()=>minimized;root.isDestroyed=()=>false;root.isFocused=()=>focused;
   root.getContentBounds=()=>({x:0,y:0,width:900,height:600});
-  root.contentView={addChildView(){},removeChildView(){}};
+  /* The child stack, kept in the order Views keeps it: addChildView appends (which is topmost), an index inserts at
+   * that position, and adding a view that is already contained moves it instead of copying it — the contract
+   * docs/api/view.md gives for Electron 44.1.0, and the only lever this product has over who covers whom. The test
+   * below named 'the fake stack really moves a pane…' proves this stub does that, because an order-blind fake would
+   * let every stack assertion pass on nothing. `stackable:false` builds the other world — no content view to reorder,
+   * which is what the off-screen fallback is for.
+   */
+  const children=[];const stackCalls=[];
+  root.contentView=stackable?{children,stackCalls,
+    addChildView(view,index){stackCalls.push({view,index});const at=children.indexOf(view);at>=0&&children.splice(at,1);
+      index===undefined?children.push(view):children.splice(Math.max(0,Math.min(index,children.length)),0,view);return view},
+    removeChildView(view){const at=children.indexOf(view);at>=0&&children.splice(at,1);return view}}:{};
   // install() wires the webview listeners straight onto the main window's contents (haituo-child-routes.js:1655),
   // so the stub has to answer that call or the harness dies before the code under test runs.
   root.webContents={on(){},once(){},send(){},isDestroyed:()=>false};
@@ -85,8 +108,22 @@ function harness({focused=true,rootVisible=true,minimized=false}={}){
   // The rail's own seam: sync-signal-profile is what makes an account the selected one in the shipping app, so the
   // tests reach selectedAccount through it instead of assigning a private variable.
   const select=id=>routes.get('sync-signal-profile')({id,x:0,y:126,width:784,height:419});
-  return{root,routes,bridge,add,select,lines};
+  return{root,routes,bridge,add,select,lines,children,stackCalls};
 }
+
+test('the fake stack really moves a pane instead of copying it, so the order assertions mean something',()=>{
+  const x=harness();const a=x.add('signal-a');const b=x.add('signal-b');
+  x.root.contentView.addChildView(a);x.root.contentView.addChildView(b);
+  assert.deepEqual(x.children,[a,b],'a plain add puts the pane on top of the stack: '+x.children.length);
+  assert.equal(x.children.length,2,'and a second pane does not replace the first');
+  x.root.contentView.addChildView(a);
+  assert.deepEqual(x.children,[b,a],'adding a contained pane again moves it, exactly as Views does: '+x.children.map(v=>'?').join());
+  x.root.contentView.addChildView(a,0);
+  assert.deepEqual(x.children,[a,b],'and an index puts it there, which is the only way a background pane goes underneath');
+  assert.deepEqual(x.stackCalls.map(call=>call.index),[undefined,undefined,undefined,0],'every move is counted, so a per-frame reorder cannot hide: '+JSON.stringify(x.stackCalls.map(c=>c.index)));
+  assert.equal(parkHiddenPane(b,'signal-b',{warn(){}} ),true,'the off-screen lever moves a pane out of the content box…');
+  assert.ok(b.rect.x<0&&b.rect.width===100,'…with its size intact, which is what makes it the last resort and not the plan: '+JSON.stringify(b.rect));
+});
 
 test('a pane Electron already believes is visible is toggled off-and-on, not told "stay visible" again',async()=>{
   const x=harness();const a=x.add('signal-a');
@@ -112,7 +149,7 @@ test('coming back to the window re-asserts, because that is when the lost notifi
     assert.deepEqual(a.setVisibleCalls,[false,true],`${reason} must re-assert the shown pane`)}
 });
 
-test('attaching another account re-asserts the shown pane and parks the new one visible',async()=>{
+test('attaching another account re-asserts the shown pane and parks the new one behind it',async()=>{
   const x=harness();const a=x.add('signal-a');x.select('signal-a');
   // This is the sequence run 46477572027 died on: b is created and attached to the same content view while a is on
   // screen, then the post-attach re-sync runs so a's page notification re-runs.
@@ -120,13 +157,18 @@ test('attaching another account re-asserts the shown pane and parks the new one 
   x.bridge.syncVisibility('signal-a','create');
   await IMMEDIATE();
   assert.deepEqual(a.setVisibleCalls,[false,true],'the reading account must survive the new attach');
-  assert.deepEqual(b.setVisibleCalls,[true],'a pane that has never been shown is parked visible, not hidden at birth: '+JSON.stringify(b.setVisibleCalls));
-  assert.ok(b.rect.x<0&&b.rect.width>0,'shown, but out of the slot he is reading, which is the only thing the hide was for: '+JSON.stringify(b.rect));
+  assert.deepEqual(b.setVisibleCalls,[true],'a pane that has never been shown is parked shown, not hidden at birth: '+JSON.stringify(b.setVisibleCalls));
+  assert.deepEqual([b.rect.x,b.rect.width],[0,100],'parking no longer moves the rectangle: run 46547422907 measured an off-screen child window as uncomposited, which is the trap this replaced: '+JSON.stringify(b.rect));
+  assert.deepEqual(x.children,[b,a],'what parks it is the child stack — under the account he is reading, so it cannot cover him: '+x.children.map(view=>view===a?'a':view===b?'b':'?').join(','));
+  assert.equal(b.__haituoAside,'stack','and the pane records which lever moved it aside, because the two levers have different consequences: '+b.__haituoAside);
+  assert.equal(b.__haituoParkCount||0,0,'no off-screen park happened, so the boot log cannot claim one: '+b.__haituoParkCount);
   assert.equal(b.__haituoVisible,false,'and this process still calls it hidden, so nothing focuses, activates or repairs it');
   assert.equal(b.__haituoBornVisible,true,'the shipped line says which panes took the warm path');
+  b.__haituoWarmTruth={painted:3,visibility:'hidden'};   // the probe's own answer: a surface exists behind the shown pane
   b.__haituoWarmHide();
   assert.deepEqual(b.setVisibleCalls,[true,false],'the hide lands once it has had its surface: '+JSON.stringify(b.setVisibleCalls));
   assert.ok(Number.isFinite(b.__haituoHiddenAt),'and the pane records that it reached the steady state');
+  assert.deepEqual([b.rect.x,b.rect.width],[0,100],'and it keeps the rectangle when it goes, so returning is not a reflow: '+JSON.stringify(b.rect));
 });
 
 /* The half run 46537550736 lost. Panes were parked warm — every witness row in that run reads born:"warm" — and
@@ -148,6 +190,7 @@ test('the rail picking a parked-warm pane runs a real hide/raise instead of a fl
   assert.deepEqual(b.setVisibleCalls,[false],'choosing a pane whose flag is already up must start by dropping it: '+JSON.stringify(b.setVisibleCalls));
   await IMMEDIATE();
   assert.deepEqual(b.setVisibleCalls,[false,true],'…and raise it on the next tick, which is what makes it a state change');
+  assert.deepEqual(x.children,[a,b],'…and it is raised above the pane it was parked under while it is down: '+x.children.map(view=>view===a?'a':view===b?'b':'?').join(','));
   assert.equal(b.__haituoVisible,true,'the chosen pane ends declared visible');
   assert.equal(b.__haituoForcedShow,true,'and is written down as a forced transition, so a later run can tell it from a plain show');
   const said=x.lines.map(line=>line[1]).join(' | ');
@@ -186,7 +229,8 @@ test('the caret returns only to the pane that already had it',async()=>{
   assert.deepEqual(a.setVisibleCalls,[false,true]);
   assert.equal(a.webContents.focusCalls,1,'hiding a focused view can drop the text cursor, so the re-assert must take it back');
   assert.deepEqual(shell.setVisibleCalls,[true],'a second pane is parked visible, and being parked is not being toggled');
-  assert.ok(shell.rect.x<0,'off the visible slot, which is what keeps the account on screen readable: '+JSON.stringify(shell.rect));
+  assert.deepEqual([shell.rect.x,shell.rect.width],[0,100],'parked inside the content box, where a child window can be composited: '+JSON.stringify(shell.rect));
+  assert.deepEqual(x.children,[shell,a],'and behind the account on screen, which is what keeps it from covering the reader: '+x.children.map(view=>view===a?'a':view===shell?'b':'?').join(','));
   assert.equal(shell.webContents.focusCalls,0,'re-asserting must not steal focus into a pane that never had it');
 });
 
@@ -196,53 +240,78 @@ test('a pane that has already been on screen gives up the slot at once',()=>{
   const x=harness();const a=x.add('signal-a');x.select('signal-a');
   assert.equal(a.__haituoShownOnce,true,'being selected once is the whole condition');
   assert.equal(a.__haituoWarmTimer,undefined,'a pane that came up on screen is never queued for a deferred hide');
-  const b=x.add('signal-b');a.setVisibleCalls.length=0;
+  const b=x.add('signal-b');a.setVisibleCalls.length=0;x.stackCalls.length=0;
   x.select('signal-b');
   assert.deepEqual(a.setVisibleCalls,[false],'the pane that lost the selection is hidden in this sync: '+JSON.stringify(a.setVisibleCalls));
-  assert.ok(a.rect.x<0,'and parked out of the slot the new account now holds');
+  assert.deepEqual(a.rect,{x:0,y:126,width:784,height:419},'and it keeps the rail rectangle, so coming back is not a reflow: '+JSON.stringify(a.rect));
+  assert.deepEqual(x.children,[a,b],'it goes under the account the rail picked instead: '+x.children.map(view=>view===a?'a':view===b?'b':'?').join(','));
   assert.deepEqual(b.setVisibleCalls,[true],'while the new selection shows normally');
   assert.equal(b.__haituoShownOnce,true);
+  /* A hidden pane is not reordered on every frame either: syncVisibility runs on each resize tick, and asking the
+   * content view to move a child window that is already at the bottom is a per-frame rebuild of the widget. */
+  x.stackCalls.length=0;
+  for(const reason of ['resize','maximize','drag'])x.bridge.syncVisibility('signal-b',reason);
+  assert.deepEqual(x.stackCalls,[],'neither the pane on screen nor the one already underneath is reordered on a resize frame: '+JSON.stringify(x.stackCalls.map(call=>[call.view===a?'a':'b',call.index])));
+  assert.deepEqual(x.children,[a,b],'the background pane stays where it was put: '+x.children.map(view=>view===a?'a':view===b?'b':'?').join(','));
 });
 
-test('parkWarmPane parks visible, queues exactly one hide, and honours a pane that came back',async()=>{
+test('parkWarmPane parks behind the shown pane, queues exactly one hide, and honours a pane that came back',async()=>{
   const view=fakeView('signal-w');const warnings=[];const infos=[];const queued=[];
   const timers={setTimeout:(fn,ms)=>{queued.push({fn,ms});return {unref(){}}}};
   const log={warn:m=>warnings.push(String(m)),info:m=>infos.push(String(m))};
-  assert.equal(parkWarmPane(view,'signal-w',log,{timers}),true);
-  assert.deepEqual(view.setVisibleCalls,[true],'parked, not hidden');
-  assert.ok(view.rect.x<0&&view.__haituoParkCount===1,'one park, and it is off screen: '+JSON.stringify(view.rect));
-  assert.equal(view.__haituoBornVisible,true);
-  /* Parking buys a compositor surface, and the only proof that it did is the pane's own page being asked while it
-   * is still parked. So the park schedules two things: the deferred hide, and exactly one bounded read of the
-   * frame truth. Both are pinned here by their delay, because a probe that fires after the hide would be reading
-   * a hidden pane and would answer 'hidden' for the wrong reason. */
+  /* The stack this park gets is a real ordered list of two views, so "underneath" is a measured position in here and
+   * not a claim about an argument nobody checks. */
+  const shown=fakeView('signal-shown');const stackChildren=[shown];const moves=[];
+  const stack=index=>{moves.push(index);const at=stackChildren.indexOf(view);at>=0&&stackChildren.splice(at,1);
+    index===undefined?stackChildren.push(view):stackChildren.splice(Math.max(0,Math.min(index,stackChildren.length)),0,view);return true};
+  assert.equal(parkWarmPane(view,'signal-w',log,{timers,stack}),true);
+  assert.deepEqual(view.setVisibleCalls,[true],'parked shown, not hidden');
+  assert.deepEqual(view.rect,{x:0,y:0,width:100,height:100},'and inside the content box, which is where a child window can be composited at all: '+JSON.stringify(view.rect));
+  assert.equal(view.__haituoParkCount||0,0,'no off-screen park: '+view.__haituoParkCount);
+  assert.deepEqual(stackChildren,[view,shown],'under the account on screen: '+stackChildren.map(v=>v===view?'parked':'shown').join(','));
+  assert.deepEqual(moves,[0],'the park asked for exactly one stack move, to the bottom: '+JSON.stringify(moves));
+  assert.equal(view.__haituoBornVisible,true,'the shipped line still says which panes were left shown at birth');
+  assert.equal(view.__haituoParkedBehind,true,'and the new line says it was parked behind, not off the window');
+  assert.equal(view.__haituoAside,'stack','with the lever it used named, because the two levers cost different things');
+  /* Whether the park bought a surface is a fact only the pane's own page can give, so the park schedules two things:
+   * the deferred hide, and exactly one bounded read of the frame truth. Both are pinned here by their delay, because
+   * a probe that fires after the hide would be reading a hidden pane and would answer 'hidden' for the wrong reason. */
   const hide=queued.filter(entry=>entry.fn===view.__haituoWarmHide);
   const probe=queued.filter(entry=>entry.fn!==view.__haituoWarmHide);
   assert.equal(hide.length,1,'exactly one deferred hide: '+queued.length);
-  assert.equal(probe.length,1,'and exactly one mid-warm frame read: '+queued.length);
+  assert.equal(probe.length,1,'and exactly one pre-checkpoint frame read: '+queued.length);
   assert.equal(hide[0].ms,PANE_WARM_MS);
   assert.ok(probe[0].ms>0&&probe[0].ms<PANE_WARM_MS,'the frame read happens while the pane is still parked, saw '+probe[0].ms);
   assert.ok(PANE_WARM_MS>0&&PANE_WARM_MS<15000,'and the wait is bounded, not forever: '+PANE_WARM_MS);
-  assert.equal(parkWarmPane(view,'signal-w',log,{timers}),true);
+  assert.equal(parkWarmPane(view,'signal-w',log,{timers,stack}),true);
   assert.deepEqual(view.setVisibleCalls,[true,true],'a repeat park asks for the same state and nothing else');
-  assert.equal(view.__haituoParkCount,1,'and the rectangle is not moved twice: '+view.__haituoParkCount);
+  assert.deepEqual(moves,[0],'a repeat park does not reorder the child stack again: '+JSON.stringify(moves));
   assert.equal(queued.filter(entry=>entry.fn===view.__haituoWarmHide).length,1,'a second sync must not queue a second hide: '+queued.length);
   assert.equal(queued.filter(entry=>entry.fn!==view.__haituoWarmHide).length,1,'nor a second frame read: '+queued.length);
   assert.equal(warnings.length,0,'parking a healthy pane says nothing: '+warnings.join(' | '));
-  /* The read itself, taken while the pane is still off-screen-shown. A Windows run that answers painted:0 here is
-   * the run that proves off-screen parking cannot warm a surface, so the log line is part of the contract. */
+  /* The read itself, taken while the pane is still parked behind the account on screen. `painted:0` here is the
+   * number run 46547422907 read for an off-screen pane, and it is the number that decides whether the hide lands. */
   probe[0].fn();
   await IMMEDIATE();await IMMEDIATE();
   assert.ok(view.__haituoWarmTruth&&typeof view.__haituoWarmTruth==='object','the parked pane is asked and the answer is written down: '+JSON.stringify(view.__haituoWarmTruth));
   assert.equal(infos.length,1,'one parked-pane answer, once: '+infos.join(' | '));
-  assert.ok(infos[0].includes('parked visible off screen says of itself'),'and it says so in plain words: '+infos.join(' | '));
+  assert.ok(infos[0].includes('parked behind the shown pane says of itself'),'and it says where the pane was parked, in plain words: '+infos.join(' | '));
   assert.equal(view.__haituoWarmProbe,undefined,'a fired probe leaves nothing queued behind it');
+  /* A pane that never reported a frame keeps its flag up: hiding it is what put run 46547422907 into the state where
+   * no rung of the ladder could show it again, so the absence of frames is a reason not to hide, not a free pass. */
+  infos.length=0;view.__haituoWarmTruth={painted:0,stopped:true,visibility:'hidden'};view.__haituoVisible=false;hide[0].fn();
+  assert.deepEqual(view.setVisibleCalls,[true,true],'a pane with no frames is not hidden: '+JSON.stringify(view.setVisibleCalls));
+  assert.equal(view.__haituoKeptWarm,true,'and the decision is written onto the pane for the boot log to carry');
+  assert.equal(infos.length,1,'one sentence saying why: '+infos.join(' | '));
+  assert.ok(infos[0].includes('stays parked behind the shown pane instead of hiding'),'in plain words: '+infos.join(' | '));
+  assert.ok(infos[0].includes('painted=0'),'naming the number that decided it: '+infos.join(' | '));
   infos.length=0;view.__haituoVisible=true;queued.filter(entry=>entry.fn!==view.__haituoWarmHide)[0].fn();
   await IMMEDIATE();
   assert.equal(infos.length,0,'a pane the rail already picked is not asked again: '+infos.join(' | '));
-  view.__haituoVisible=false;hide[0].fn();
-  assert.deepEqual(view.setVisibleCalls,[true,true,false],'and once it is genuinely hidden again the deferred hide lands');
-  assert.ok(Number.isFinite(view.__haituoHiddenAt));
+  view.__haituoVisible=false;view.__haituoWarmTruth={painted:4,visibility:'hidden'};hide[0].fn();
+  assert.deepEqual(view.setVisibleCalls,[true,true,false],'and once it really was drawn, the deferred hide lands: '+JSON.stringify(view.setVisibleCalls));
+  assert.ok(Number.isFinite(view.__haituoHiddenAt),'and the pane records that it reached the steady state');
+  assert.deepEqual([view.rect.x,view.rect.width],[0,100],'hiding keeps the rectangle, because the stack is what moved it aside: '+JSON.stringify(view.rect));
 });
 
 test('parkWarmPane says no to a pane that cannot be shown, instead of throwing on a dead view',()=>{
@@ -292,19 +361,69 @@ test('the selected account keeps the rail rectangle through a re-assert, so noth
  * child window, and a child window that covers another is what makes Chromium call the covered page hidden (the
  * same mechanism the Electron docs describe for an overlay: "the visibility state will remain visible even if the
  * window is hidden, occluded, or minimized" is the only reason occlusion matters at all). 1.6.9 hid the flag and
- * left the rectangle behind; a background account now keeps its size and gives up the slot, so returning to it is
- * not a reflow and it cannot be the window standing on the account he is reading.
+ * left the rectangle behind; the answer this module reached first was geometry — move the hidden pane out of the
+ * content box — and run 46547422907 measured that as fatal, because an off-screen child window is not composited at
+ * all and a pane that never painted could never be shown into (`painted:0` for every one of the four parked panes).
+ * So the slot is given up with the child stack instead: a background account keeps its size and its rectangle and
+ * goes underneath, and the account the rail picks is raised above it. These tests pin both levers, including the
+ * world where the stack is unavailable and the geometry move is all that is left.
  */
-test('the account being hidden keeps its size and gives up the visible slot',()=>{
+test('the account being hidden keeps its rectangle and goes under the account on screen',()=>{
   const x=harness();const a=x.add('signal-a');const b=x.add('signal-b');
   x.select('signal-a');
-  a.setBoundsCalls.length=0;a.setVisibleCalls.length=0;
+  a.setBoundsCalls.length=0;a.setVisibleCalls.length=0;x.stackCalls.length=0;
   x.select('signal-b');
-  assert.deepEqual(a.setVisibleCalls,[false],'the account left behind is hidden first');
-  const parked=a.setBoundsCalls.at(-1);
-  assert.deepEqual(parked,{x:-784,y:0,width:784,height:419},'and then moved out of the content box with its size intact: '+JSON.stringify(a.setBoundsCalls));
-  assert.ok(a.setVisibleCalls.length>=1&&a.rect.x<0,'the move follows the hide, so he never sees it slide');
-  assert.deepEqual(a.setBoundsCalls.slice(0,-1),[],'nothing moves a pane that is on screen before hiding it: '+JSON.stringify(a.setBoundsCalls));
+  assert.deepEqual(a.setVisibleCalls,[false],'the account left behind is hidden');
+  assert.deepEqual(a.setBoundsCalls,[],'and nothing moves its rectangle any more: an off-screen child window is never composited, which is the trap run 46547422907 fell into: '+JSON.stringify(a.setBoundsCalls));
+  assert.deepEqual(a.rect,{x:0,y:126,width:784,height:419},'so it keeps the rail rectangle it was read with, and returning is not a reflow: '+JSON.stringify(a.rect));
+  assert.deepEqual(x.children,[a,b],'what changed is the order — the account now on screen sits above it: '+x.children.map(view=>view===a?'a':view===b?'b':'?').join(','));
+  assert.equal(a.__haituoAside,'stack','and the pane records the lever it used: '+a.__haituoAside);
+});
+
+test('the account on screen is raised above a pane whose hide never reached its window',async()=>{
+  /* The actual shape of run 46494328177 in one test: a background pane whose setVisible(false) did not take, sitting
+   * on the same rectangle as the account being read. Hiding is what should have moved it out of the way; when hiding
+   * fails, only the stack can, and it can only if the shown pane is put on top. Without the raise in syncVisibility
+   * this is the one row of the witness that reads overlap>0 for the account the user is looking at. */
+  const x=harness();const a=x.add('signal-a',{ignoreHide:true});const b=x.add('signal-b');
+  x.select('signal-a');
+  x.select('signal-b');
+  await IMMEDIATE();                                         // the raise rides the same tick as the re-assert
+  assert.deepEqual(a.setVisibleCalls.at(-1),false,'this test asks for the hide, the way the rail does: '+JSON.stringify(a.setVisibleCalls));
+  assert.equal(a.visible,true,'the fixture must really have ignored it, or the ordering claim below proves nothing');
+  assert.deepEqual(x.children,[a,b],'so the reading account is above it rather than under it: '+x.children.map(view=>view===a?'a':view===b?'b':'?').join(','));
+  assert.ok(x.stackCalls.some(call=>call.view===b&&call.index===undefined),'and it got there by being raised, not only by the other pane being pushed down: '+JSON.stringify(x.stackCalls.map(call=>[call.view===a?'a':call.view===b?'b':'?',call.index])));
+  assert.equal(b.__haituoAside,undefined,'the pane on screen is never the one parked aside: '+b.__haituoAside);
+});
+
+test('the re-assert raises the account on screen above a pane that drifted on top of it',async()=>{
+  /* The other moment the order can be wrong: a pane already declared shown, with something standing on it. Views
+   * moves a child window to the top when it is added again, which is what the repair ladder's last rung does, so
+   * the stack can drift even though nothing asked for it. Coming back to the window is the re-assert path, and the
+   * raise belongs there for the same reason it belongs on a switch — otherwise the drop-and-raise re-asserts the
+   * flag of a pane that is still covered, which is exactly what run 46494328177 read as "hidden". */
+  const x=harness();
+  const a=x.add('signal-a',{ignoreHide:true});const b=x.add('signal-b');
+  x.select('signal-a');x.select('signal-b');
+  x.root.contentView.addChildView(a);                          // the drift, from this process' point of view
+  assert.deepEqual(x.children.map(view=>view===a?'a':view===b?'b':'?'),['b','a'],'the fixture really put the stubborn pane on top: '+JSON.stringify(x.children.map(view=>view===a?'a':view===b?'b':'?')));
+  x.stackCalls.length=0;
+  x.bridge.syncVisibility('signal-b','focus');
+  await IMMEDIATE();
+  assert.deepEqual(x.children.map(view=>view===a?'a':view===b?'b':'?'),['a','b'],'and the re-assert raised the reader\'s account back over it: '+JSON.stringify(x.children.map(view=>view===a?'a':view===b?'b':'?')));
+  assert.ok(x.stackCalls.some(call=>call.view===b&&call.index===undefined),'naming the raise, not just the outcome: '+JSON.stringify(x.stackCalls.map(call=>[call.view===a?'a':call.view===b?'b':'?',call.index])));
+});
+
+test('a build with no child stack to reorder still gives up the slot by geometry',()=>{
+  /* The other lever, kept on purpose: parkHiddenPane is what protects the reader when Electron gives this process no
+   * content view to work with. Pinned here as the fallback and not the plan, because the same move is what cost
+   * run 46547422907 its surfaces — a pane only goes off screen when there is nothing else to push it under. */
+  const x=harness({stackable:false});const a=x.add('signal-a');const b=x.add('signal-b');
+  x.select('signal-a');x.select('signal-b');
+  assert.deepEqual(a.setVisibleCalls,[true,false],'the pane is shown, then hidden when the rail leaves it, exactly as the stack build does: '+JSON.stringify(a.setVisibleCalls));
+  assert.deepEqual(a.rect,{x:-784,y:0,width:784,height:419},'with no addChildView the rectangle is the only lever left: '+JSON.stringify(a.rect));
+  assert.equal(a.__haituoAside,'offscreen','and the witness says so instead of claiming a stack move: '+a.__haituoAside);
+  assert.equal(a.__haituoParkCount,1,'the off-screen park is still counted, because it is still a thing that can go wrong: '+a.__haituoParkCount);
 });
 
 test('coming back to a parked account puts the rail rectangle back before showing it',()=>{
@@ -314,9 +433,10 @@ test('coming back to a parked account puts the rail rectangle back before showin
   a.setBoundsCalls.length=0;a.setVisibleCalls.length=0;   // the return trip is what this test reads, not the first show
   x.select('signal-a');
   assert.deepEqual(b.setVisibleCalls,[false],'the account left behind is hidden');
-  assert.deepEqual(b.setBoundsCalls.at(-1),{x:-784,y:0,width:784,height:419},'parked after the hide');
-  assert.deepEqual(a.setBoundsCalls,[{x:0,y:126,width:784,height:419}],'the shown account gets the rail rectangle back, and nothing parks it again: '+JSON.stringify(a.setBoundsCalls));
+  assert.deepEqual(b.setBoundsCalls,[],'and stays at the rectangle it was hidden with: '+JSON.stringify(b.setBoundsCalls));
+  assert.deepEqual(a.setBoundsCalls,[{x:0,y:126,width:784,height:419}],'the shown account gets the rail rectangle back, and nothing parks it off screen: '+JSON.stringify(a.setBoundsCalls));
   assert.deepEqual(a.setVisibleCalls,[true],'and it is shown, not toggled, because it was hidden');
+  assert.deepEqual(x.children,[b,a],'and raised to the top of the stack while it was down: '+x.children.map(view=>view===a?'a':view===b?'b':'?').join(','));
 });
 
 test('a pane behind the one on screen is never asked whether it can see itself',async()=>{
@@ -488,29 +608,36 @@ test('the repair window fits inside the settle window the packaged regression al
 });
 
 
-test('a new pane is attached before it is hidden, which is the order the green run used',()=>{
+test('a new pane joins the stack under the account on screen, and nothing hides it at birth',()=>{
   /* The ladder was not the answer, and run 46512013351 said why: `repair:"flag > resize > re-attach(done)"` with
    * `widget:"shown"`, the right rectangle, a painted screenshot and `document.visibilityState` still "hidden". A
    * widget that is created while already invisible is never told it became visible, so what had to come back is the
    * create order from the bytes that passed this gate green — run 46312185731, step 12, five accounts, every pane
-   * visible — which is add to the content view, set the rectangle, then hide. This reads the shipped file because
-   * 1.6.9 had already written this down: the parked legacy suite says 要先 addChildView 再 setVisible（隐藏时加 view
-   * 会保持 hidden） — add the view first, because a view added while hidden stays hidden.
-   * the only thing that can regress it is a later edit to the same nine lines.
+   * visible — which is add to the content view, set the rectangle, then let the sync decide. 1.6.9 had already
+   * written this down: the parked legacy suite says 要先 addChildView 再 setVisible（隐藏时加 view 会保持 hidden） —
+   * add the view first, because a view added while hidden stays hidden.
+   *
+   * One addition, and it is the half 1.6.9 did not have: the attach position. Appending is how a child window
+   * reaches the top of the stack, which is how the hidden pane in run 46494328177 came to stand on the account being
+   * read. A pane the rail is not showing joins at index 0. This reads the shipped file because the only thing that
+   * can regress it is a later edit to the same nine lines.
    */
   const shipped=fs.readFileSync(path.join(__dirname,'..','src','app','js','haituo-child-routes.js'),'utf8');
   const began=shipped.indexOf('const view = new electron.WebContentsView(');
   const ended=shipped.indexOf('bridge.syncVisibility(selectedAccount?.id, "create")',began);   // this path's own sync, not an earlier one
   assert.ok(began>0&&ended>began,'the create path has to stay readable: '+{began,ended});
   const block=shipped.slice(began,ended);
-  const attached=block.indexOf('contentView?.addChildView(view)');
-  const hidden=block.indexOf('view.setVisible(false)');
+  const attached=block.indexOf('Z.contentView.addChildView(view)');
+  const stacked=block.indexOf('Z.contentView.addChildView(view, 0)');
   const placed=block.indexOf('view.setBounds(');
-  assert.ok(attached>0&&hidden>attached&&placed>attached,
-    'attach, then rectangle, then hide — hiding before the attach is what left panes born invisible: '+{attached,placed,hidden});
-  assert.equal(block.slice(0,attached).includes('view.setVisible(false)'),false,
-    'nothing may hide the view before it joins the window: a widget created hidden never gets its show notification');
-  assert.equal((block.match(/view\.setVisible\(false\)/gu)||[]).length,1,'one hide, taken after the rectangle is set');
+  assert.ok(attached>0&&stacked>0,'both attach positions must stay written out, because passing undefined as an index is not the same as omitting it: '+{attached,stacked});
+  assert.ok(placed>attached&&placed>stacked,'attach first, then the rectangle — attaching while hidden is what left panes born invisible: '+{attached,placed,stacked});
+  assert.ok(block.includes('id === selectedAccount.id'),'the position is decided by whether the rail is already on this account: '+block.slice(attached-120,attached).replace(/\s+/gu,' '));
+  assert.ok(block.includes('Z?.contentView &&'),'and a build with no content view is skipped, not thrown through: '+block.slice(attached-140,attached).replace(/\s+/gu,' '));
+  const writes=block.match(/view\.setVisible\((?:true|false)\)\s*;/gu)||[];
+  assert.equal(writes.length,0,
+    'the create path writes no visibility flag at all: the sync below owns it, and a hide here produced the pane nobody could show into: '+JSON.stringify(writes));
+  assert.ok(shipped.includes('function parkWarmPane'),'the never-shown park stays a named function so its own tests can drive it');
 });
 
 /* Run 46516052978, Windows step 12, the sentence that ended the create-order theory: pane 2 was `widget:"shown"`,

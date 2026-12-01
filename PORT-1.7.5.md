@@ -1305,6 +1305,80 @@ Local after this batch: **608 tests, 608 pass, 0 fail**; `python scripts/check-s
 byte-identical to Signal 8.36.0; brand scan 11/11. The jsdom trio still cannot run on this machine, so the
 real-DOM half is verified only by the next CI run. No installer comes off a red run.
 
+## Run 46547422907: the parked pane never painted, because parking it off screen was the thing that stopped it painting
+
+`689ba15 → 14cf126` cleared the settings panel. Integrate came back green end to end (608 logic tests plus the
+three jsdom gates, `a pane standing on another rectangle is named as the cover, and a parked one is not` among
+them) and macOS built clean. Windows failed one step, `Five simultaneous Windows Signal accounts and rapid
+switching`, on one field:
+
+```
+MULTI_SIGNAL_SUMMARY … "fatal":"Error: Selected child not usable: {\"id\":\"signal-ci-multi-2\",
+  \"failedFields\":[\"visibility\"], \"frame\":{\"painted\":0,\"stopped\":true,\"visibility\":\"hidden\",\"journal\":[\"hidden@9280\"]},
+  \"childPages\":{\"rows\":6,\"background\":6},
+  \"witness\":{\"paneCount\":5,\"panes\":[
+    {\"id\":\"signal-ci-multi-1\",\"widget\":\"hidden\",\"bounds\":{\"x\":-784,\"y\":0,\"width\":784,\"height\":419},\"page\":\"background\",\"born\":\"warm\",\"overlap\":0},
+    {\"id\":\"signal-ci-multi-2\",\"declared\":true,\"widget\":\"shown\",\"bounds\":{\"x\":0,\"y\":126,\"width\":784,\"height\":419},\"page\":\"background\",\"repair\":\"flag > resize > re-attach(done)\",\"born\":\"warm\",\"forced\":1},
+    … multi-3/4/5 identical to multi-1 …], \"attachedViews\":\"unsupported\"}}"
+```
+
+Four accounts sat at `x=-784` and the account the rail had picked — on screen, full-size, `setVisible(true)`
+acked, forced once, re-attached — reported `page:"background"` with `painted:0`. Read against the three runs
+before it that had `born:"hidden"` (46502219856, 46512013351, 46529710946), the rule is now measured on both
+sides: **Chromium does not composite a `WebContentsView` that is created while invisible, and it also does not
+composite one that is drawn outside the content box.** `parkWarmPane` fixed the first half of that and the born
+flag proved it — every pane in this run was born shown — and the second half, which was my replacement for the
+first, turned out to be the same mistake in a different axis. `repair:"flag > resize > re-attach(done)"` is the
+honest record of the code trying every in-process lever on a child window whose geometry is the reason it has no
+frames: none of those levers can move the rectangle back on screen, because moving it back on screen is the whole
+point of parking it.
+
+The lever that was there the entire time is the child stack. `contentView.addChildView(view[, index])` puts a
+pane under or over the others; a pane hidden *behind* the shown one keeps the rail rectangle, stays inside the
+content box, and therefore keeps compositing frames — which is the condition `readPageFrameTruth` had already
+been written to ask about. The 1.6.9 line attached newest-on-top, and run 46494328177 showed the cost of that
+order (a hidden pane appended last stands on the reader); the fix is not append-always or index-0-always, it is
+that the pane on screen is the pane on top, and the pane off screen is under it rather than beside it.
+
+| Rule that ships | Seam |
+| --- | --- |
+| A new account joins at the bottom of the stack unless it is the one being shown | `Z?.contentView && (selectedAccount && id === selectedAccount.id ? addChildView(view) : addChildView(view, 0))` |
+| Giving up the visible slot means going under the shown pane, keeping its rectangle; geometry is the fallback only when this build exposes no child stack to reorder | `stepAsidePane(view, id, log, stack)` → `__haituoAside = "stack"`, else `"offscreen"` |
+| The account being put on screen is raised to the top before its flag goes up, once per transition and not per frame | `wasVisible \|\| stack(undefined)` in both the forced/re-assert path and the plain-show path |
+| A parked pane's deferred hide only lands if its own page reported frames; a pane that never painted stays warm behind the rail rather than being hidden into the state we cannot recover from | `if (!(painted > 0)) { view.__haituoKeptWarm = true; … }` |
+| A pane coming back onto the rail clears its aside mark, so it is not demoted again on the frame that showed it | `view.__haituoAside = undefined` when `visible` |
+
+The boot line now says which lever moved a pane and whether it stayed warm:
+`inprocess pane (X) parked behind the shown pane says of itself: {"painted":…}` and
+`inprocess pane (X) stays parked behind the shown pane instead of hiding: its own page never reported a frame
+(painted=0)`, and `paneWitness` reports `born:"behind"` for a pane parked inside the box. `attachedViews` is
+still `"unsupported"` on Electron 44 — there is no public getter for child order, so the order is proven by the
+calls the harness records rather than read back from the window.
+
+Pinned in `scripts/pane-visibility.test.cjs` (30 → 34 tests), with the fixture itself under test: the fake
+`contentView` is a real ordered array, and `the fake stack really moves a pane instead of copying it…` asserts
+the recorded indices are `[undefined, undefined, undefined, 0]`, so a fixture that lost its move semantics fails
+before any product assertion can pass for the wrong reason. The rest of the batch asserts the shipped rules:
+attaching a second account leaves `children === [b, a]` with `__haituoAside === "stack"` and `parkCount` still
+zero and the parked rectangle untouched at `{x:0,width:100}`; a pane that has been on screen gives up the slot
+once, with `stackCalls` empty across `resize`/`maximize`/`drag`; both raise paths raise the shown pane above one
+that drifted on top of it; `parkWarmPane` queues exactly one hide, does not reorder on a repeat park, and keeps
+the flag up when the fed truth is `painted:0`; a build with no child stack (`stackable:false`) still gives up the
+slot by geometry, `x:-784` with `__haituoAside === "offscreen"`; and the create site is read out of the shipped
+text for the index-0 form, the `id === selectedAccount.id` split, and the absence of any `setVisible` at birth.
+
+Self-proved, five faults, each restored after: preferring off-screen parking → 7 red; deleting the raise from the
+plain-show path → 1 red; letting the deferred hide land without the frame proof → 1 red; appending every new pane
+on top → 1 red; dropping the `view.__haituoAside \|\|` guard so the stack reorders every frame → 1 red. No
+assertion was loosened or removed; seven tests that had pinned the off-screen truth were rewritten to pin the
+stack truth, and one test (`x.stackCalls` per frame) got strictly stricter.
+
+Local after this batch: **612 tests, 612 pass, 0 fail**; `python scripts/check-signal-frozen.py` → 37 core files
+byte-identical to Signal 8.36.0; brand scan 11/11, no other product line anywhere we author. The jsdom trio
+still runs only in CI. This is an experiment with a measured reason behind it, not a fix confirmed by a passing
+mock: the next Windows run either reports `painted>0` for the parked panes and passes step 11, or it names the
+next seam. No installer comes off a red run.
+
 ## Non-negotiables
 
 
