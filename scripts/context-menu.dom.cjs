@@ -220,7 +220,7 @@ function panelRealm(options={}){
 // Document-order markers, chosen because each one sits behind a row that had to be built: if renderBody() is cut
 // off anywhere above them, they are simply absent. A count would only say "fewer", and a count can be re-tuned
 // to pass; an element that never got created cannot.
-const MARKERS=['[data-haituo-settings-group="backtranslation"]','[data-haituo-settings-group="shortcuts"]','[data-haituo-profiles-drawer]','[data-haituo-shot-drawer]','[data-haituo-settings-group="voice"]','[data-haituo-uninstall"]','[data-haituo-settings-group="appearance"]','[data-haituo-translation-status]'];
+const MARKERS=['[data-haituo-settings-group="backtranslation"]','[data-haituo-settings-group="shortcuts"]','[data-haituo-profiles-drawer]','[data-haituo-shot-drawer]','[data-haituo-settings-group="voice"]','[data-haituo-uninstall]','[data-haituo-settings-group="appearance"]','[data-haituo-translation-status]'];
 
 test('the panel string meets a real DOM: an HTMLCollection has no forEach, which is what broke the product check',()=>{
   const realm=panelRealm();
@@ -285,9 +285,41 @@ test('a refused save reads as a refusal in a real DOM, never as 设置已保存'
   });
 });
 
-/* ------------------------------------------------------- static preflight (runs even without jsdom)
+/* Run 46542309508, integrate step 7: the same real-DOM fact bit this file a second time in the commit that added
+ * it, and this hit sat on the 保存设置 button itself — poolButtons ran scope.querySelectorAll(...).filter(...) and a
+ * NodeList has no filter, so collectVisible() threw before it collected a single field. That is not a harness
+ * detail: it means the built app's Save button has never once worked on this line, and the logic suite could not
+ * see it because its fixture hands back plain arrays. Everything below is the cheapest proof that would have said
+ * so — a drawer built from a real config, a pause flag that exists only on a real <button>, and collect()
+ * answering instead of throwing.
+ */
+test('a pool row collected from a real DOM keeps the pause flag its button shows',async()=>{
+  const config=Object.assign({},BASE_CONFIG,{translationPools:{primary:[{provider:'openai',apiKey:'fixture-key',endpoint:'https://fixture.invalid/v1',model:'fixture-model',enabled:false}],backup:[]}});
+  const realm=panelRealm({config});
+  realm.win.eval('window.Haituo.settings.open()');
+  await new Promise(done=>realm.win.setTimeout(done,0));
+  const drawer=realm.win.document.getElementById('haituo-settings-panel').querySelector('[data-haituo-pool="primary"]');
+  assert.ok(drawer,'the primary drawer must exist, or the pool path below is never walked');
+  const toggle=drawer.querySelector('button[data-haituo-pool-toggle]');
+  assert.ok(toggle,'a pool row must carry its pause button: '+drawer.querySelector('legend')?.textContent);
+  assert.equal(toggle.getAttribute('data-haituo-pool-toggle'),'resume','and a disabled entry has to read as resumable on screen');
+  // Set the panel's own config snapshot back to live without re-rendering: that is the stale-store case 1.6.9's
+  // Save answered by trusting the form, and it is what makes the button load-bearing here — with the flag coming
+  // from cfg() this assertion would pass even if pauseFlags read nothing at all.
+  realm.api.state.cfg.translationPools.primary[0].enabled=true;
+  let patch=null;
+  assert.doesNotThrow(()=>{patch=realm.api.collect()},'collectVisible() must survive a real NodeList in poolButtons/pauseFlags');
+  assert.equal(patch.translationPools.primary.length,1,'the row must be collected, not dropped: '+JSON.stringify(patch.translationPools));
+  assert.equal(patch.translationPools.primary[0].enabled,false,'the on-screen pause wins over a stale stored flag: '+JSON.stringify(patch.translationPools.primary[0]));
+  assert.equal(patch.translationPools.primary[0].apiKey,'fixture-key','and the row keeps the fields its inputs really hold');
+});
+
+/* ------------------------------------------------------- static preflight (needs no page, only the load above)
  * The old suite failed silently because the vendor identifiers it sliced had already been renamed. These
  * assertions make the equivalent failure loud, and they are the evidence the anchors quoted above are real.
+ * Wording matters: this file requires jsdom at the top, so "no page" is not "no dependency" — the byte gate that
+ * runs on a machine without jsdom lives in scripts/settings-panel.test.cjs ('no page module iterates a DOM
+ * collection as if it were an array'), and everything below is the CI-side double-check.
  */
 test('the suite drives our sources and the 8.36.0 DOM contract it mimics',()=>{
   for(const marker of ['.module-message','.module-message__text','haituo-signal-translation','policy.allows(','isGroupMessage','new MutationObserver']){
@@ -310,4 +342,13 @@ test('the suite drives our sources and the 8.36.0 DOM contract it mimics',()=>{
   assert.ok(/function setSelected\(select, value\)/u.test(panel),'the panel module must keep its own selection writer');
   assert.equal(panel.indexOf('.children.forEach('),-1,'no DOM collection this panel walks may be iterated as an array');
   assert.ok(/Array\.prototype\.forEach\.call\(/u.test(panel),'collections go through Array.prototype, which is what makes a real HTMLCollection work');
+  // A malformed marker does not fail quietly: querySelector throws, and on run 46542309508 one stray quote in
+  // '[data-haituo-uninstall"]' took the mount test down for a reason that had nothing to do with the panel. Each
+  // marker is a bare attribute selector, so its grammar is cheap to pin here — a typo then names itself instead of
+  // surfacing as a parse error from inside jsdom, and a renamed attribute fails as "the panel no longer emits X".
+  for(const marker of MARKERS){
+    assert.match(marker,/^\[[a-z][a-z0-9-]*(="[a-z0-9-]+")?\]$/u,'MARKERS must stay single balanced attribute selectors, saw '+marker);
+    const attribute=/^\[([a-z][a-z0-9-]*)/u.exec(marker)[1];
+    assert.ok(panel.includes(attribute),'the panel must still emit '+attribute+', which '+marker+' is looking for');
+  }
 });

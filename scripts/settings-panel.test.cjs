@@ -953,6 +953,65 @@ test('pool saves carry the config version and reapply the edit after another win
   assert.equal(refusals, 2, 'one refused write, one replay, never a third attempt');
 });
 
+test('a whole-form collect reads every pool field from its own input, and the pause flag from its button', async () => {
+  /* Two things had to be true for 保存设置 to keep an API list, and on run 46542309508 neither was. poolButtons
+   * asked a NodeList for .filter and threw, so nothing got collected at all; and with that repaired, rowLists still
+   * keyed each row by the marker's first group, so a pool row's four fields were written into one property called
+   * 'primary' and the entry the Save sent had no key, no address and no model. The real-DOM half of this lives in
+   * scripts/context-menu.dom.cjs (jsdom exists only on the CI runner); what this suite pins is the values, so a red
+   * dom suite can only ever mean a collection shape changed.
+   */
+  const { sandbox } = await openPanel({
+    translationPools: {
+      primary: [{ provider: 'openai', apiKey: 'stored-primary-key', endpoint: 'https://api.openai.com/v1', model: 'gpt-4.1-mini', enabled: false }],
+      backup: [],
+    },
+  });
+  const api = sandbox.Haituo.settings;
+  const drawer = drawerBy(sandbox, '[data-haituo-pool="primary"]');
+  assert.equal(drawer.querySelector('button[data-haituo-pool-toggle]').getAttribute('data-haituo-pool-toggle'), 'resume', 'the row must be on screen as paused');
+  const rowFields = Array.prototype.map.call(drawer.querySelectorAll('[data-haituo-setting]'), node => node.getAttribute('data-haituo-setting')).sort();
+  assert.deepEqual(rowFields, ['primary-0-apiKey', 'primary-0-endpoint', 'primary-0-model', 'primary-0-provider'], 'the paused row must expose all four fields inside its own drawer: ' + rowFields.join(','));
+  // Move the config out from under the panel without re-rendering: the panel answers with the form, exactly as
+  // 1.6.9's Save did, so a stale live flag has to lose to a button the user can see.
+  api.state.cfg.translationPools.primary[0].enabled = true;
+  const patch = api.collect();
+  assert.equal(patch.translationPools.primary.length, 1, 'the paused row must still be collected: ' + JSON.stringify(patch.translationPools));
+  const entry = patch.translationPools.primary[0];
+  assert.equal(entry.enabled, false, 'the button wins over the stale config: ' + JSON.stringify(entry));
+  assert.equal('primary' in entry, false, 'a pool row may not collapse into a property named after its pool: ' + JSON.stringify(entry));
+  for (const field of ['provider', 'apiKey', 'endpoint', 'model']) {
+    assert.equal(entry[field], firstField(sandbox, 'primary-0-' + field).value, 'the entry keeps the ' + field + ' its own field shows: ' + JSON.stringify(entry));
+  }
+});
+
+test('the panel hands the page the escapes it was written with', () => {
+  /* panelScript() is one template literal, so a single backslash in it belongs to the literal, not to the page:
+   * /^(\w+)-(\d+)-(\w+)$/ arrived as /^(w+)-(d+)-(w+)$/ — a regex that matches no marker, which is how rowLists
+   * answered empty for every drawer and a whole-form Save wrote blank API lists over the ones on disk. The
+   * detector is the shape of that damage: a line whose shorthand-class escape is missing in the generated string
+   * and present in the file. A line the literal never carried (the module-side install() code) matches neither
+   * form here and is left alone.
+   */
+  const raw = fs.readFileSync(js('haituo-settings-panel.js'), 'utf8');
+  const generated = panel.panelScript();
+  assert.ok(generated.length > 20000, 'panelScript must still return the whole page string, saw ' + String(generated.length) + ' bytes');
+  const eaten = [];
+  for (const line of raw.split(/\r?\n/u)) {
+    if (!line.includes('\\')) continue;
+    // A doubled backslash is the correct way to write this and must not be flagged, hence the lookbehind: only a
+    // shorthand that arrives here with one backslash can be swallowed by the literal.
+    const stripped = line.replace(/(?<![\\])\\([dwsDWSbB])/gu, '$1');
+    if (stripped === line) continue;
+    if (generated.includes(stripped.trim()) && !generated.includes(line.trim())) eaten.push(line.trim().slice(0, 120));
+  }
+  assert.deepEqual(eaten, [], 'the template literal swallowed a regex escape, so the page runs the letter instead: ' + eaten.join(' | '));
+  // The three it swallowed on 46542309508, named, because a gate that only counts cannot say what broke.
+  for (const live of ['/^(\\w+)-(\\d+)-(\\w+)$/', '/^F\\d{1,2}$/', '-\\d+-(?:provider|apiKey|endpoint|model)']) {
+    assert.ok(generated.includes(live), 'the page code must carry ' + live);
+  }
+});
+
 test('a colour drag previews without writing the settings file', async () => {
   const { sandbox, settings, calls } = await openPanel();
   const color = firstField(sandbox, 'outgoingBubbleColor');
@@ -1027,6 +1086,41 @@ test('the injection layer keeps the official core clean of our markers', () => {
   const bundle = fs.readFileSync(path.join(root, 'src', 'app', 'bundles', 'main.js'), 'utf8');
   assert.ok(!bundle.includes('data-haituo-setting'), 'the settings panel markup must not live in the publisher bundle');
   assert.ok(!bundle.includes('haituo-settings-panel'), 'the panel module name must not appear in the core either');
+});
+
+test('no page module iterates a DOM collection as if it were an array', () => {
+  /* Two crashes in one commit, both from the same byte shape, and run 46542309508 paid for the second one at
+   * integrate step 7: select.children.forEach (setSelected, which truncated the panel on a built macOS app) and
+   * scope.querySelectorAll(...).filter (poolButtons, which meant the 保存设置 button had never worked on this
+   * line). querySelectorAll returns a NodeList and children returns an HTMLCollection — both carry length, item()
+   * and index access, and neither carries the array methods. Scanning every file the app injects, rather than just
+   * the panel, is the point: haituo-renderer.js and the child-route injector walk the same DOM and would fail
+   * the same way, and this whole directory only gets a real DOM in CI.
+   *
+   * The scan is textual on purpose. It cannot see a collection that was assigned to a variable first — that is
+   * what scripts/context-menu.dom.cjs is for, where collect() runs against jsdom — but a byte gate is the only
+   * form that runs on a machine without the QA dependency, which is every machine but the CI runner.
+   */
+  const ARRAY_METHODS = 'filter|map|find|findIndex|slice|some|every|flatMap|indexOf|lastIndexOf|includes|at|reverse|concat|reduce|sort|join';
+  const QUERY_ON_COLLECTION = new RegExp('\\.(querySelectorAll|getElementsBy(?:TagName|ClassName))\\s*\\((?:[^()]|\\([^()]*\\))*\\)\\s*\\.(' + ARRAY_METHODS + ')\\(', 'u');
+  const ARRAY_ON_CHILDREN = new RegExp('\\.(children|childNodes)\\s*\\.(' + ARRAY_METHODS + ')\\(', 'u');
+  for (const pattern of [QUERY_ON_COLLECTION, ARRAY_ON_CHILDREN]) {
+    const shape = pattern === QUERY_ON_COLLECTION
+      ? "var rows = scope.querySelectorAll('button').filter(pick);"
+      : 'var named = select.children.map(read);';
+    assert.ok(pattern.test(shape), 'the gate must catch the exact shape that shipped: ' + pattern.source);
+    assert.ok(!pattern.test("var rows = Array.prototype.filter.call(scope.querySelectorAll('button'), pick);"), 'a gate that flags Array.prototype would be loosened out of existence, not fixed');
+  }
+  const dir = path.join(root, 'src', 'app', 'js');
+  const offenders = [];
+  for (const name of fs.readdirSync(dir).filter(file => file.endsWith('.js'))) {
+    const source = fs.readFileSync(path.join(dir, name), 'utf8');
+    for (const pattern of [QUERY_ON_COLLECTION, ARRAY_ON_CHILDREN]) {
+      const hit = pattern.exec(source);
+      if (hit) offenders.push(name + ':' + String(source.slice(0, hit.index).split(/\r?\n/u).length) + ' ' + hit[0].replace(/\s+/gu, ' '));
+    }
+  }
+  assert.deepEqual(offenders, [], 'a DOM collection is being treated as an array: ' + offenders.join(' | '));
 });
 
 // Focus in a real DOM moves document.activeElement; the panel guards on it, so the stub needs the same move.

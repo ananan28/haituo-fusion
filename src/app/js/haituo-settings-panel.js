@@ -571,7 +571,10 @@ function panelScript() {
     if (event.ctrlKey) mods.push('Control');
     if (event.altKey) mods.push('Alt');
     if (event.shiftKey) mods.push('Shift');
-    if (!event.ctrlKey && !event.altKey && !event.metaKey && !/^F\d{1,2}$/.test(key)) {
+    // Two backslashes here, not one: this body ships as a template literal, and a literal eats a single one — the
+    // page received the digit class with its escape gone, which matches no function key at all, so a bare F5 was
+    // refused by a field whose own placeholder promises F1–F24 work.
+    if (!event.ctrlKey && !event.altKey && !event.metaKey && !/^F\\d{1,2}$/.test(key)) {
       input.placeholder = '需要 Ctrl、Command、Alt 组合键，或 F1–F24';
       return;
     }
@@ -1022,7 +1025,7 @@ function panelScript() {
     // section. A whole-form Save would then rebuild the pools from the wrong subtree and drop the per-row state
     // that has no input at all: the pause flag (only the toggle button knows it) above all. That is how pausing
     // an entry looked saved and then came back live.
-    var isPoolRow = /^(?:primary|backup|screenshots)-\d+-(?:provider|apiKey|endpoint|model)$/u;
+    var isPoolRow = /^(?:primary|backup|screenshots)-\\d+-(?:provider|apiKey|endpoint|model)$/u;
     state.root.querySelectorAll('[data-haituo-setting]').forEach(function (node) {
       var key = node.getAttribute('data-haituo-setting');
       if (key.indexOf('-') > 0 || isPoolRow.test(key)) return;
@@ -1085,13 +1088,19 @@ function panelScript() {
       return !!node && node.getAttribute('data-haituo-pool') === name;
     };
     var poolButtons = function (scope, name) {
-      return scope ? scope.querySelectorAll('button[data-haituo-pool-toggle]').filter(function (button) {
+      // A query result is a NodeList: it carries forEach and nothing else — no filter, no map. That is the same
+      // real-DOM fact that truncated the panel on run 46537550736 (see setSelected), and here it sat on the
+      // 保存设置 path: saveAll -> collectVisible -> pauseFlags -> poolButtons threw on a built app before a single
+      // field was collected. slice() turns it into the array this function already promised its callers
+      // (empty when there is no scope, and pool row indexes are read off the result).
+      var buttons = scope ? Array.prototype.slice.call(scope.querySelectorAll('button[data-haituo-pool-toggle]')) : [];
+      return buttons.filter(function (button) {
         for (var up = button.parentNode; up && up !== state.root; up = up.parentNode) {
           if (up === scope) return true;
           if (up.tagName === 'details' && (ownsPoolRow(up, name) || up.hasAttribute('data-haituo-shot-api-drawer'))) return false;
         }
         return true;
-      }) : [];
+      });
     };
     var pauseFlags = function (drawer, name) {
       return poolButtons(drawer, name).map(function (button) {
@@ -1127,7 +1136,11 @@ function panelScript() {
     if (!scope) return out;
     scope.querySelectorAll('[data-haituo-setting]').forEach(function (node) {
       var key = node.getAttribute('data-haituo-setting');
-      var row = /^(\w+)-(\d+)-(\w+)$/.exec(key);
+      // The escapes are doubled because this file is a template literal, and a literal swallows a single one. With
+      // them swallowed the page ran /^(w+)-(d+)-(w+)$/, which matches no marker at all, so rowLists answered empty
+      // for every drawer and a whole-form Save wrote translationPools/screenshotApiPool/openaiApiProfiles as [] —
+      // 保存设置 deleted the API lists it was meant to keep. scripts/settings-panel.test.cjs pins both halves.
+      var row = /^(\\w+)-(\\d+)-(\\w+)$/.exec(key);
       if (!row) return;
       var field = row[3];
       if (poolName) {
@@ -1143,7 +1156,12 @@ function panelScript() {
       }
       var index = Number(row[2]);
       while (out.length <= index) out.push({});
-      out[index][row[1] === 'profile' ? 'service' : row[1]] = node.type === 'checkbox' ? node.checked : node.value;
+      // The field name is the property name, and it is the third group of the marker, not the first: keying by
+      // row[1] wrote every pool field into one property called 'primary' (or 'backup', or 'screenshots'), so a
+      // whole-form Save rebuilt each entry from nothing but a default provider and lost the key, the address and
+      // the model that were on screen. Profile rows already read correctly this way — their filter keeps only
+      // field 'service', which is exactly the property openaiApiProfiles wants.
+      out[index][field] = node.type === 'checkbox' ? node.checked : node.value;
     });
     return out;
   }
