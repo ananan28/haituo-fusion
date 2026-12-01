@@ -1482,6 +1482,65 @@ last measurement of it** — the `visiblePanes=1` state has not been exercised o
 next dispatch is that experiment. Local: 613 tests, 613 pass, 0 fail; frozen core 37 files byte-identical to Signal
 8.36.0; brand scan 11/11.
 
+## Run 46555720608: the parking landed, the raised pane painted, and then a backend went quiet without leaving a name
+
+`feat/1.7.5-signal-8.36.0` at `e2f60de`. integrate green again (613 tests, the `999ms` case in the previous section
+fixed), macOS green, Windows red at step 12 — but a *different* red, and the good half of it is measurable:
+
+```
+inprocess pane (signal-ci-multi-3) parked behind the shown pane hid at its checkpoint (page said painted=0, visibility=hidden)
+inprocess pane (signal-ci-multi-4) parked behind the shown pane hid at its checkpoint (page said painted=0, visibility=hidden)
+inprocess pane (signal-ci-multi-5) parked behind the shown pane hid at its checkpoint (page said painted=0, visibility=hidden)
+inprocess pane (signal-ci-multi-2) parked behind the shown pane says of itself: {"painted":2,"stopped":true,"visibility":"visible",…}
+inprocess pane (signal-ci-multi-2) visibility transition forced by the rail switch (the flag was already up)
+```
+
+Seven hides landed, none of them gated, and every parked pane answered the state a covered window is supposed to
+have (`painted=0 / hidden`). The pane the rail then picked up — `signal-ci-multi-2`, parked behind, hidden at its
+checkpoint — reported `visibility:"visible"` with frames on it. That is the design working: hide the ones that are
+not wanted, raise the one that is, and the raised one paints.
+
+The step did not get to the witness. After those lines the shell logged:
+
+```
+Error occurred in handler for 'haituo-child-invoke': Error: inprocess bridge timeout: sql-channel:read
+    at Timeout._onTimeout (…\resources\app.asar\js\haituo-child-routes.js:2318:16)
+layer: Embedded Signal graceful shutdown timed out (signal-ci-multi-2) after 20000ms; terminating backend
+fatal: Error: Child profile did not initialize: signal-ci-multi-2
+```
+
+so `multi-signal-report.json` has `checks: []`, `events: []` beyond the first account, and `visiblePanes` never
+printed. What the whole minute of waiting produced was one channel name. It did not say which account, whether that
+account's embedded backend had died, gone quiet, or had never been sent to — and `sql-channel:read` is answered by a
+separate OS process (`spawn(process.execPath, ["--caisheng-profile=…"])`, `stdio` inherited, `backgroundThrottling:
+false` on the pane), so nothing in the pane layer can block its event loop. Comparing the same file from the previous
+run makes that concrete: run 46552205155 has zero `bridge timeout` lines and all five backends exiting 140–602 ms
+after their stop requests; this run has four exiting 131–167 ms and one that ignored both a read and a stop. One
+process, wedged for the rest of its life.
+
+Whether that is a runner stall or a deadlock in our bridge is exactly the question a 60-second wait should answer, and
+the sentence refused to. So the readout is the fix here, not a retry:
+
+- `inprocess bridge timeout: <channel> on <profile> after <ms>ms (pipe open — the backend never answered; N further
+  request(s) from <profile> still unanswered)`. The pipe state is read when the timer fires, because *died while
+  waiting* and *alive and silent* are different failures and only the second one is a deadlock worth chasing.
+- An ask that `sendToChild` refuses no longer waits for a reply that can never arrive: `inprocess bridge: the ask for
+  <channel> never reached <profile> (the process already exited with code N)`.
+- The wait itself is unchanged at 60 s in the product. `ctx.bridgeReplyMs` exists so a test can drive the branch, and
+  the first case asserts that leaving it absent keeps the shipped behavior.
+
+Four cases in `scripts/startup-settings-sync.test.cjs` (23 in that file now, 617 in `node --test scripts/*.test.cjs`,
+0 failing) run against the handler `installMain` registers and the same fake `ChildProcess` the launch tests use, and
+they prove their own premise: the frame that goes out is `{type:"haituo-bridge-invoke", channel:"sql-channel:read",
+requestId:"ipc-N"}`, and an answered ask resolves instead of timing out. Reverting each half turns the file red —
+opaque sentence 2 fails, refusing-send-not-fatal 1, pipe-read-at-entry 1, leaked pending slot 1 — so the count in the
+message is a measurement, not decoration. The frozen core is still 37 files byte-for-byte.
+
+The pane question this branch exists to answer is still open: this run never reached `paneWitness`, so I do not yet
+know whether the picked account sits alone on the rail with frames on it. The next run either says `visiblePanes=1`
+and `frame.painted>0` on the picked pane, or names the account and pipe state that ate the minute. No installer comes
+off a red run.
+
 ## Non-negotiables
 
 

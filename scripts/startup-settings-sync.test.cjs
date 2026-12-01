@@ -124,7 +124,7 @@ test('P0-02: post-ready keychain denial keeps the file untouched and unwritable'
 // surface launchProfile uses — so the REAL registration and the REAL stale-stamp rejection execute.
 const { EventEmitter } = require('node:events');
 
-function makeSetHandlerHarness({ initialVersion = 0, inprocess = false, sharedViewSession = false } = {}) {
+function makeSetHandlerHarness({ initialVersion = 0, inprocess = false, sharedViewSession = false, bridgeReplyMs } = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'haituo-r3-'));
   const log = recorder();
   const sent = [];
@@ -236,6 +236,8 @@ function makeSetHandlerHarness({ initialVersion = 0, inprocess = false, sharedVi
     clipboard: { readText: async () => '', writeText: async () => {} },
   };
   const ctx = { profile: 'signal-main', settings, protectedStore: store, electron, mainWindow: () => makeWindow('background.html'), windows: [], release: '1.7.5', protocol: '8.36.0', pkg: {}, log, pushConfig: () => {}, pushConfigEverywhere: () => {}, configVersion };
+  // Only the tests that drive the bridge timeout set this; leaving it absent is the production 60 s.
+  if (bridgeReplyMs !== undefined) ctx.bridgeReplyMs = bridgeReplyMs;
   const childProcess = require('node:child_process');
   const originalSpawn = childProcess.spawn;
   const spawns = [];
@@ -798,5 +800,94 @@ test('R3: a second launch ask for a running account keeps its backend and its pa
     assert.equal(closed, 1, 'the retired pane is closed, so the shell never shows an empty view over the live one');
     assert.ok(harness.log.entries.some(([level, message]) => level === 'warn' && /restarting Signal account signal-9: its backend process exited with code 1/u.test(String(message))),
       'and the reason is said out loud: ' + JSON.stringify(harness.log.entries).slice(0, 300));
+  } finally { harness.cleanup(); }
+});
+
+/* Run 46555720608, Windows, step 12. The acceptance script reported `Child profile did not initialize:
+ * signal-ci-multi-2`, and the shell's own line was the whole readout:
+ *   Error occurred in handler for 'haituo-child-invoke': Error: inprocess bridge timeout: sql-channel:read
+ * Sixty seconds of waiting bought one channel name: no account, no idea whether that account's embedded backend was
+ * alive, dead or never sent to, and no way to tell a wedged process apart from an unwired call — while the pane
+ * measurement the step exists to take never happened. So the sentence now names the account, the state of the pipe at
+ * the moment it fired, and what else was queued behind it; and an ask that could not be written fails immediately
+ * instead of pretending an answer might still arrive.
+ *
+ * Every case drives the real handler installMain registered (ipcHandlers.get('haituo-child-invoke')) against the same
+ * fake ChildProcess the launch tests use. ctx.bridgeReplyMs only shortens the wait; the first case pins that leaving
+ * it absent keeps the shipped 60 s, so shortening the timer for a test cannot quietly shorten it for the product.
+ */
+const invokeHarness = async ({ bridgeReplyMs, exitBeforeSend = false } = {}) => {
+  const harness = makeSetHandlerHarness({ inprocess: true, bridgeReplyMs });
+  const launch = harness.ipcHandlers.get('caisheng:launch-signal-profile');
+  await launch({}, 'signal-9');
+  assert.equal(harness.viewsCreated.length, 1, 'the premise of these cases is a registered inprocess pane, saw ' + harness.viewsCreated.length);
+  assert.equal(typeof harness.ipcHandlers.get('haituo-child-invoke'), 'function', 'installMain must register the ported haituo-child-invoke handler');
+  if (exitBeforeSend) { harness.fakeChild.connected = true; harness.fakeChild.exitCode = 3; }
+  return harness;
+};
+
+test('R3: an answered bridge ask resolves, and the untested default is still the shipped sixty seconds', async () => {
+  const harness = await invokeHarness();
+  try {
+    const invoke = harness.ipcHandlers.get('haituo-child-invoke');
+    const pending = invoke({ sender: { id: 11 } }, { channel: 'sql-channel:read', args: [ 'getItemById', 'key' ] });
+    // Premise before conclusion: the ask really left this process, with the channel the page named and an id to answer.
+    const ask = harness.sent.at(-1);
+    assert.equal(ask && ask.type, 'haituo-bridge-invoke', 'the request goes out as the bridge invoke frame: ' + JSON.stringify(ask));
+    assert.equal(ask.channel, 'sql-channel:read', 'the channel the page asked for is the channel the backend is sent: ' + JSON.stringify(ask));
+    assert.match(ask.requestId, /^ipc-\d+$/u, 'and it carries the id the answer has to name: ' + ask.requestId);
+    let settled = 'pending';
+    await Promise.race([ pending.then(() => { settled = 'resolved'; }, () => { settled = 'rejected'; }), new Promise(done => setTimeout(done, 80)) ]);
+    assert.equal(settled, 'pending', 'with no answer and no knob the wait is still the shipped one, not a test-tuned one');
+    harness.state.bridge.resolve(ask.requestId, { ok: true });
+    assert.deepEqual(await pending, { ok: true }, 'a backend that answers is answered, so the timeout below cannot be blamed on a dead relay');
+  } finally { harness.cleanup(); }
+});
+
+test('R3: a backend that never answers names the account, the open pipe and what is queued behind it', async () => {
+  const harness = await invokeHarness({ bridgeReplyMs: 25 });
+  try {
+    const invoke = harness.ipcHandlers.get('haituo-child-invoke');
+    const began = Date.now();
+    const message = await invoke({ sender: { id: 11 } }, { channel: 'sql-channel:read', args: [ 'getItemById', 'key' ] })
+      .then(() => assert.fail('a backend that never replies must reject, not park the rail forever'), error => String(error.message));
+    const waited = Date.now() - began;
+    assert.ok(waited >= 20, 'ctx.bridgeReplyMs really drives the timer, saw ' + waited + 'ms');
+    assert.ok(waited < 3000, 'and it lands on that timer instead of hanging the suite, saw ' + waited + 'ms');
+    assert.match(message, /^inprocess bridge timeout: sql-channel:read on signal-9 after 25ms/u, 'the sentence has to say which channel on which account: ' + message);
+    assert.match(message, /pipe open — the backend never answered/u, 'a live pipe with no reply is a wedged backend, and the line says so: ' + message);
+    assert.match(message, /0 further request\(s\) from signal-9 still unanswered/u, 'the queue count is part of the readout: ' + message);
+    // A leaked pending slot would read 1 here, so the second rejection doubles as the proof the first one drained.
+    const second = await invoke({ sender: { id: 11 } }, { channel: 'sql-channel:read', args: [ 'getLastMessageRange', 'x' ] })
+      .then(() => assert.fail('the second ask must also reject'), error => String(error.message));
+    assert.match(second, /0 further request\(s\) from signal-9 still unanswered/u, 'a timed-out ask releases its slot in the pending table: ' + second);
+  } finally { harness.cleanup(); }
+});
+
+test('R3: a backend that dies while the ask waits is reported as dead, not as silent', async () => {
+  const harness = await invokeHarness({ bridgeReplyMs: 25 });
+  try {
+    const invoke = harness.ipcHandlers.get('haituo-child-invoke');
+    const began = Date.now();
+    const running = invoke({ sender: { id: 11 } }, { channel: 'sql-channel:read', args: [] });
+    // The pipe is read when the timer fires, which is exactly why this has to happen mid-wait.
+    harness.fakeChild.connected = false;
+    const message = await running.then(() => assert.fail('a closed channel cannot answer'), error => String(error.message));
+    assert.ok(Date.now() - began >= 20, 'the rejection still came from the timer, not from an early bail');
+    assert.match(message, /the IPC channel is not connected/u, 'a process that died while waiting is named as dead: ' + message);
+    assert.ok(!/pipe open/u.test(message), 'and it is not blamed for a silence it did not show: ' + message);
+  } finally { harness.cleanup(); }
+});
+
+test('R3: an ask that cannot be written fails now instead of waiting out the reply window', async () => {
+  const harness = await invokeHarness({ bridgeReplyMs: 2000, exitBeforeSend: true });
+  try {
+    const invoke = harness.ipcHandlers.get('haituo-child-invoke');
+    const began = Date.now();
+    const message = await invoke({ sender: { id: 11 } }, { channel: 'sql-channel:read', args: [] })
+      .then(() => assert.fail('a refused send cannot be reported as an unanswered request'), error => String(error.message));
+    const waited = Date.now() - began;
+    assert.ok(waited < 1000, 'the refusal is immediate inside a 2000ms window, saw ' + waited + 'ms');
+    assert.match(message, /^inprocess bridge: the ask for sql-channel:read never reached signal-9 \(the process already exited with code 3\)/u, 'and it says the request never left: ' + message);
   } finally { harness.cleanup(); }
 });

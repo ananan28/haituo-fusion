@@ -2308,17 +2308,44 @@ function installMain(ctx) {
   }
 
   /* --------------------------------------------------- 29723 haituo-child-invoke / haituo-child-send */
+  /* Run 46555720608, Windows, step 12: the acceptance script stopped with
+   *   Error occurred in handler for 'haituo-child-invoke': Error: inprocess bridge timeout: sql-channel:read
+   * followed by `Child profile did not initialize: signal-ci-multi-2`, and that channel name was the entire readout.
+   * It said nothing about which account was stuck, whether its embedded backend was alive, or whether the request
+   * had even been written to the pipe — so the run could not tell a wedged process apart from an unwired call, and
+   * the pane measurement the step existed to take never happened. The wait is 60 s because a five-account switch on
+   * a CI runner really can park a backend for tens of seconds; what it must not be is silent. `ctx.bridgeReplyMs`
+   * exists only so scripts/startup-settings-sync.test.cjs can drive both branches below without sleeping a minute.
+   */
+  const bridgeReplyMs = Math.max(1, Number(ctx?.bridgeReplyMs) || 60000);
+
   function childInvoke(event, payload) {
     const link = bridge.childFor(event);
     if (!link || !link.child?.connected) throw new Error(`inprocess bridge: no child`);
     const requestId = `ipc-${++seq}`;
+    const child = link.child;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
+      const settled = () => {
+        clearTimeout(timer);
         pendingInvoke.delete(requestId);
-        reject(new Error(`inprocess bridge timeout: ${payload?.channel}`));
-      }, 60000);
+      };
+      const timer = setTimeout(() => {
+        /* The pipe state is read here, not at entry: a backend that was connected when the ask left and died while
+         * waiting is a different failure than one that stayed connected and never answered, and only the second one
+         * is a deadlock worth chasing in the bridge.
+         */
+        settled();
+        const stuck = [...pendingInvoke.values()].filter(entry => entry.workspaceId === link.id).length;
+        reject(new Error(`inprocess bridge timeout: ${payload?.channel} on ${link.id} after ${bridgeReplyMs}ms (${pipeBlocked(child) || "pipe open — the backend never answered"}; ${stuck} further request(s) from ${link.id} still unanswered)`));
+      }, bridgeReplyMs);
       pendingInvoke.set(requestId, { resolve, reject, timer, workspaceId: link.id });
-      sendToChild(link.child, { type: `haituo-bridge-invoke`, channel: payload?.channel, args: payload?.args || [], requestId }, log);
+      /* A false here means sendToChild refused the payload (dead or closing channel), so no answer can ever arrive:
+       * waiting 60 s for a request that was never written would just bury the reason.
+       */
+      if (sendToChild(child, { type: `haituo-bridge-invoke`, channel: payload?.channel, args: payload?.args || [], requestId }, log) === false) {
+        settled();
+        reject(new Error(`inprocess bridge: the ask for ${payload?.channel} never reached ${link.id} (${pipeBlocked(child)})`));
+      }
     });
   }
 
