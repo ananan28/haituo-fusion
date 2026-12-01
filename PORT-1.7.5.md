@@ -1454,6 +1454,34 @@ rail and still reports zero frames, then the child stack is not the lever either
 `detach` (one attached view at a time), which is the only state this product has never measured. No installer comes
 off a red run.
 
+## Run 46555156798: integrate went red on a millisecond, and the pane measurement never happened
+
+`72cb1e9` never reached a build. Integrate step 5 ran all 613 tests and lost exactly one:
+
+```
+not ok 562 - the fixture writes its verdict as it learns it, and keeps inside the launcher ceiling that killed it
+  error: 'a clamped budget never falls under the floor that would fail a live renderer: 999ms'
+# tests 613 / # pass 612 / # fail 1
+```
+
+`bounded()` in `src/app/js/haituo-wa-guest-fixture.js` clamps a too-small ask up to a floor —
+`const budget = Math.max(1000, Math.min(ms, left()))` — and the test proved the clamp by measuring the wall clock
+against that same 1000 with `>=`. `setTimeout` handed control back one millisecond before `Date.now()` crossed the
+boundary on the runner, and a correct fixture failed. This is a bad assertion, not a bad product: the fact worth
+pinning is the number the shipped code says it waited, which it writes into its own error sentence.
+
+The test now reads that sentence (`a 20ms ask must become the floor, in the sentence the product itself writes`) and
+asserts `budget === 1000`, keeping an elapsed bound only where a bound on elapsed time is the actual claim
+(`waited >= 900` for "the wait really happened", `Date.now() - began < 4000` for "the race fires"). Proved both
+ways: lowering the clamp to `Math.max(20, …)` in the fixture turns the test red on the new line with
+`did not answer in 20ms`, and the suite is 18/18 with the shipped bytes. No other assertion in `scripts/` compares
+a measured elapsed value against a timer boundary with `>=`, so this was the only instance of the class.
+
+Nothing here touches the pane work, and because the builds were skipped, **run 46552205155's finding is still the
+last measurement of it** — the `visiblePanes=1` state has not been exercised on a real Windows machine yet. The
+next dispatch is that experiment. Local: 613 tests, 613 pass, 0 fail; frozen core 37 files byte-identical to Signal
+8.36.0; brand scan 11/11.
+
 ## Non-negotiables
 
 

@@ -636,14 +636,23 @@ test('the fixture writes its verdict as it learns it, and keeps inside the launc
     'both verdicts, including the one whose throw unwound the step: '+JSON.stringify(onDisk.checks.map(x=>[x.id,x.ok])));
   assert.equal(typeof onDisk.elapsedMs,'number','and the write is stamped, so a later run can tell a stale tail from a fresh one');
   const began=Date.now();
+  let sentence='';
   await api.bounded(new Promise(()=>{}),'guest 5 page read',20).then(
     ()=>assert.fail('a renderer that never answers must not park the step'),
     error=>{
-      assert.match(String(error.message),/^guest 5 page read did not answer in \d+ms$/u,'the sentence names the read and the budget it used: '+error.message);
+      sentence=String(error.message);
+      assert.match(sentence,/^guest 5 page read did not answer in \d+ms$/u,'the sentence names the read and the budget it used: '+error.message);
       assert.ok(Date.now()-began<4000,'the race really fires, on a floor long enough for a healthy read: '+String(Date.now()-began)+'ms');
     });
   const waited=Date.now()-began;
-  assert.ok(waited>=1000,'a clamped budget never falls under the floor that would fail a live renderer: '+waited+'ms');
+  /* The clamp is the fact under test, and the shipped code writes the number it used into its own sentence, so the
+   * assertion reads that number. Measuring it on the wall clock instead is what turned integrate red on run
+   * 46555156798 at `999ms`: setTimeout may hand control back a millisecond before Date.now() crosses the boundary,
+   * which is jitter in whatever runner is scheduling the job, not a shorter budget in the fixture. The elapsed time
+   * is still bounded — a clamp that stopped waiting at all is the failure this test exists for. */
+  const budget=Number(sentence.match(/did not answer in (\d+)ms$/u)[1]);
+  assert.equal(budget,1000,'a 20ms ask must become the floor, in the sentence the product itself writes: '+sentence);
+  assert.ok(waited>=900,'and the wait really happened, within a timer’s drift of that floor: '+waited+'ms');
   assert.throws(()=>api.requireBudget(99999,'the crash-recovery round'),/fixture budget exhausted before the crash-recovery round/u);
   assert.match(api.report.scope,/SIX_WEBVIEWS/u,'the slice is the real fixture prelude, not a stub');
   // The numbers have to agree across the two files, because the launcher's kill is what has been eating the report.
