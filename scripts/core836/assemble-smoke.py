@@ -12,7 +12,7 @@ prepared=ROOT/'.build/core-port/candidate'
 # Discard every donor desktop integration module, even one sharing a filename.
 shutil.rmtree(app/'js')
 shutil.copytree(base/'js',app/'js')
-for f in ['bundles/main.js','bundles/preload/main.js']:shutil.copy2(prepared/f,app/f)
+for f in ['bundles/main.js','bundles/preload/main.js','bundles/preload/wrapper.js']:shutil.copy2(prepared/f,app/f)
 pkg=json.loads((app/'package.json').read_bytes())
 assert pkg['signalProtocolVersion']=='8.36.0'
 pkg['main']='bundles/main.js';pkg['version']='8.36.0'

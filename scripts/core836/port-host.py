@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import subprocess
 import shutil
+from profile_port import attach as attach_profiles
 from port_shell import between, ROOT, BASE, HERE
 rel='bundles/main.js'
 old=subprocess.check_output(['git','show',BASE+':src/app/'+rel],cwd=ROOT)
@@ -27,6 +28,7 @@ guard=b't.on(`will-attach-webview`,e=>{e.preventDefault()}),t.setWindowOpenHandl
 # can ask for the baseline platform allowlist; the baseline handles web preferences and preload.
 local=b'(()=>{try{const u=new URL(t.getURL());u.search="";u.hash="";return u.href===require("node:url").pathToFileURL(s.join($,"background.html")).href}catch{return false}})()'
 raw=swap(raw,guard,b'const isHost=()=>t===Q?.webContents&&'+local+b';let h;t.on(`will-attach-webview`,(ev,prefs,params)=>{try{const endpoint=new URL(params.src);if(!isHost()||endpoint.protocol!=="https:"||endpoint.username||endpoint.password||endpoint.port)return ev.preventDefault();h??='+host+b'(f,s,$,Z);h.attach(ev,prefs,params)}catch{ev.preventDefault()}});t.on(`did-attach-webview`,(ev,g)=>{if(isHost()&&h)h.track(ev,g)});t.setWindowOpenHandler')
+raw=attach_profiles(raw)
 out=ROOT/'.build/core-port/candidate'/rel;out.parent.mkdir(parents=True,exist_ok=True);out.write_bytes(raw)
 subprocess.run(['node','--check',str(out)],check=True)
 # Use this same handler in the isolated native paint probe.
