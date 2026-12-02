@@ -1,0 +1,78 @@
+'use strict';
+module.exports=function accounts(E,dependencies,makePanes){
+ const {getRoot,getEntry,getPath,media,mediaFiles,secureView,menu,dispatch,readyConfig,closeDB}=dependencies;
+ const backend=process.argv.some(v=>v.startsWith('--caisheng-profile=')&&v!=='--caisheng-profile=signal-main');
+ if(backend&&typeof process.send!=='function')throw Error('Embedded Signal backend must have a parent');
+ const syncChannels=new Set(['get-config','get-user-data-path','locale-data','country-display-names','OS.getClassName','native-theme:init']);
+ const send=(p,m)=>new Promise((resolve,reject)=>{if(!p.connected)return reject(Error('Signal backend disconnected'));p.send(m,e=>e?reject(e):resolve())});
+ const sessions=new Map(), byContents=new WeakMap(), childReady=new Set(), childMessage=new Set();
+ const panes=makePanes(getRoot,(view,active)=>secureView.publishFocus(view.webContents,active));
+ const entry=()=>getEntry();let count=0,boundRoot,stopping=false;
+ function verified(event){return !!event?.senderFrame&&event.senderFrame===event.sender?.mainFrame&&event.senderFrame.url===entry()}
+ function host(event){if(backend||event.sender!==getRoot()?.webContents||!verified(event))throw Error('Untrusted Signal account control')}
+ function validated(id){if(typeof id!=='string'||!/^signal-[A-Za-z0-9_-]{1,64}$/.test(id)||id.toLowerCase()==='signal-main')throw Error('Invalid Signal child');return id}
+ function route(event){const rec=byContents.get(event.sender);if(!rec||!verified(event)||!rec.ready)throw Error('Untrusted Signal renderer');return rec}
+ function relayed(event,data,request){
+  const rec=route(event);if(!data||typeof data.channel!=='string'||!data.channel||!Array.isArray(data.args)||data.channel.startsWith('haituo-child-')||['caisheng:launch-signal-profile','caisheng:sync-signal-profile','caisheng:stop-signal-profile'].includes(data.channel))throw Error('Invalid Signal account route');
+  const id=++count;const packet={type:'ht836:invoke',id,channel:data.channel,args:data.args,request};
+  if(!request)return send(rec.child,packet);
+  return new Promise((resolve,reject)=>{const timeout=setTimeout(()=>{rec.wait.delete(id);reject(Error('Signal backend request timed out'))},60000);
+   const finish=(ok,value)=>{clearTimeout(timeout);rec.wait.delete(id);ok?resolve(value):reject(Error('Signal account request failed'))};
+   rec.wait.set(id,finish);send(rec.child,packet).catch(()=>finish(false))});
+ }
+ const guardedSync=(event,channel,otherwise)=>{if(!byContents.has(event.sender))return otherwise();const rec=route(event);
+  if(!syncChannels.has(channel)||!Object.hasOwn(rec.sync,channel))throw Error('Missing Signal account context');return rec.sync[channel]};
+ function drop(rec){if(sessions.get(rec.id)!==rec)return;sessions.delete(rec.id);for(const cb of rec.wait.values())cb(false);rec.media?.dispose();panes.drop(rec.id)}
+ function bind(){const root=getRoot();if(root===boundRoot)return;boundRoot=root;for(const event of ['resize','maximize','unmaximize','focus','blur','hide','show','minimize','restore'])root.on(event,panes.sync)}
+ function launch(event,id){
+  host(event);validated(id);bind();
+  if(sessions.has(id))return {ok:true};
+  if([...sessions.keys()].some(x=>x.toLowerCase()===id.toLowerCase()))throw Error('Account identifier already in use');
+  const root=getRoot(),src=entry(),path=require('node:path'),partition='persist:haituo-signal-'+id;
+  const v=new E.WebContentsView({webPreferences:{nodeIntegration:false,nodeIntegrationInWorker:false,contextIsolation:true,sandbox:false,webviewTag:false,preload:path.join(getPath(),'bundles','preload','wrapper.js'),partition,spellcheck:false,additionalArguments:['--caisheng-inprocess','--caisheng-renderer-profile='+id]}});
+  const argv=process.defaultApp?[E.app.getAppPath()]:[];
+  let child;try{secureView.install(v.webContents,src,u=>E.shell.openExternal(u));menu.install({electron:E,contents:v.webContents,getWindow:getRoot,log:()=>{}});
+   child=require('node:child_process').spawn(process.execPath,[...argv,'--caisheng-profile='+id],{windowsHide:true,serialization:'advanced',stdio:['ignore','ignore','ignore','ipc']});
+  }catch(e){v.webContents.close();throw e}
+  const rec={id,child,v,wait:new Map(),ready:false};sessions.set(id,rec);byContents.set(v.webContents,rec);
+  const fail=()=>{rec.ready=false;drop(rec);if(child.connected)child.disconnect()};
+  child.once('error',fail);child.once('exit',fail);child.once('disconnect',fail);
+  try{panes.add(id,v)}catch(e){fail();throw e}
+  child.on('message',async m=>{if(sessions.get(id)!==rec)return;
+   if(m?.type==='ht836:ready'){if(rec.ready)return;try{
+    const expected=path.join(E.app.getPath('appData'),'Haituo','SignalProfiles',id);
+    if(m.sync?.['get-config']?.userDataPath!==expected||m.sync['get-user-data-path']!==expected||![...syncChannels].every(k=>Object.hasOwn(m.sync,k)))throw Error('Account profile mismatch');
+    rec.sync=m.sync;rec.ready=true;rec.media=media.install(v.webContents.session,child);mediaFiles(v.webContents.session,expected);
+    for(const fn of childReady)fn(id,child);await v.webContents.loadURL(src);panes.sync();
+   }catch{fail()}return}
+   if(m?.type==='ht836:result'){rec.wait.get(m.id)?.(m.ok===true,m.value);return}
+   if(typeof m?.type==='string'&&!m.type.startsWith('ht836:')){for(const fn of childMessage)fn(id,child,m);return}
+   if(m?.type==='ht836:push'&&typeof m.channel==='string'&&Array.isArray(m.args)&&rec.ready&&!v.webContents.isDestroyed())v.webContents.send('haituo-child-push:'+m.channel,{args:m.args});
+  });return {ok:true};
+ }
+ function stop(rec){if(rec.stopped)return rec.stopped;rec.stopped=new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('Signal database shutdown timed out')),15000);
+  rec.child.once('exit',(code)=>{clearTimeout(timer);code===0?resolve(true):reject(Error('Signal account shutdown failed'))});
+  send(rec.child,{type:'ht836:stop'}).catch(e=>{clearTimeout(timer);reject(e)})});return rec.stopped}
+ if(!backend){
+  E.ipcMain.handle('caisheng:launch-signal-profile',launch);
+  E.ipcMain.handle('caisheng:sync-signal-profile',(e,d)=>{host(e);if(d?.id!=null&&d.id!=='signal-main')validated(d.id);bind();panes.select(d);return true});
+  E.ipcMain.handle('caisheng:stop-signal-profile',(e,id)=>{host(e);const r=sessions.get(validated(id));return r?stop(r):true});
+  E.ipcMain.handle('haituo-child-invoke',(e,d)=>relayed(e,d,true));E.ipcMain.on('haituo-child-send',(e,d)=>{try{relayed(e,d,false).catch(()=>{})}catch{}});
+  E.app.on('before-quit',e=>{if(!sessions.size||stopping)return;e.preventDefault();stopping=true;Promise.allSettled([...sessions.values()].map(stop)).then(()=>E.app.quit())});
+ }else{
+  const close=async()=>{if(stopping)return;stopping=true;try{await closeDB();E.app.exit(0)}catch{E.app.exit(1)}};
+  process.once('disconnect',close);
+  process.on('message',async m=>{if(m?.type==='ht836:stop'){await close();return}if(m?.type!=='ht836:invoke'||typeof m.channel!=='string'||!Array.isArray(m.args))return;
+   const wc=getRoot()?.webContents;if(!wc||wc.isDestroyed())return;
+   const ev={sender:wc,senderFrame:wc.mainFrame,reply:(c,...args)=>wc.send(c,...args)};
+   try{const value=await dispatch(m.channel,m.args,ev);if(m.request)await send(process,{type:'ht836:result',id:m.id,ok:true,value})}
+   catch{if(m.request)await send(process,{type:'ht836:result',id:m.id,ok:false}).catch(()=>{})}
+  });
+ }
+ return {backend,guardedSync,
+  workspaceFor:event=>{const rec=event?.sender&&byContents.get(event.sender);return rec&&verified(event)?rec.id:null},
+  forEachChild:fn=>{for(const rec of sessions.values())fn(rec.id,rec.child)},
+  forEachView:fn=>{for(const rec of sessions.values())fn(rec.id,rec.v)},
+  onChildReady(fn){childReady.add(fn)},onChildMessage(fn){childMessage.add(fn)},async ready(){await send(process,{type:'ht836:ready',sync:await readyConfig()})},
+  hide(w){w.show=()=>{};w.showInactive=()=>{};w.webContents.send=(channel,...args)=>{if(channel!=='set-window-focus')send(process,{type:'ht836:push',channel,args}).catch(()=>{})};if(process.platform==='darwin')E.app.setActivationPolicy('accessory')}};
+}

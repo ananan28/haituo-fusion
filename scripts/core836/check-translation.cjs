@@ -1,0 +1,40 @@
+'use strict';
+const assert=require('node:assert/strict'), fs=require('node:fs'), path=require('node:path'),os=require('node:os'), Module=require('node:module');
+// The generated factory normally lives inside bundles/main.js. Resolve its
+// unchanged relative imports from the real 1.6.9 layout in the contract test.
+const filename=path.resolve(__dirname,'../../src/app/bundles/__translation-contract.cjs');
+const boot=new Module(filename,module);boot.filename=filename;boot.paths=Module._nodeModulePaths(path.dirname(filename));boot._compile(fs.readFileSync(process.argv[2],'utf8'),filename);
+const install=boot.exports, tmp=fs.mkdtempSync(path.join(os.tmpdir(),'ht-translate-')), calls=[], registry=new Map(), ss=new WeakMap(),ready=[],mes=[],children=new Map(), changes=[];
+const ee={
+ app:{getPath:()=>tmp,isReady:()=>true,whenReady:()=>Promise.resolve()},
+ safeStorage:{isEncryptionAvailable:()=>true,encryptString:s=>Buffer.from(s),decryptString:b=>b.toString()},
+ ipcMain:{handle:(key,fn)=>{assert(!registry.has(key));registry.set(key,fn)}},
+ session:{fromPartition(id){assert.equal(id,'haituo-service-network');return{fetch:async(url,init)=>{calls.push(String(url));assert.equal(new URL(url).hostname,'translate.googleapis.com');return new Response(JSON.stringify([[['原文的译文']]]),{status:200,headers:{'content-type':'application/json'}})}}}},
+ webContents:{getAllWebContents:()=>[{isDestroyed:()=>false,send:(ch,cfg)=>changes.push(cfg)}]},nativeTheme:{},dialog:{showMessageBox:async()=>({response:0})}
+};
+function event(url,acct) {const session={},frame={url};if(acct)ss.set(session,acct);return {senderFrame:frame,sender:{session,mainFrame:frame}};}
+(async()=>{
+ install({electron:ee,log:console,profile:'signal-main',workspaceForSession:ss.get.bind(ss),setTheme:()=>{},accounts:{forEachChild:fn=>children.forEach((c,k)=>fn(k,c)),onChildReady:fn=>ready.push(fn),onChildMessage:fn=>mes.push(fn)}});
+ await new Promise(r=>setImmediate(r));
+ const main=event('file:///tmp/synthetic/background.html'),a=event('https://web.whatsapp.com/','fixture-a'),b=event('https://web.whatsapp.com/','fixture-b');
+ const invoke=(channel,ev,...args)=>registry.get('caisheng:'+channel)(ev,...args);
+ const cfg=await invoke('get-translation-config',main);
+ assert.notEqual(cfg.blockChineseOutgoing,false);
+ const key='synthetic-api-value-not-a-credential';
+ assert.equal((await invoke('set-translation-config',main,{groqApiKey:key,autoTranslateIncoming:false,groupBackTranslationEnabled:false,backTranslationEnabled:false})).ok,true);
+ const saved=await invoke('get-translation-config',a);
+ assert.equal(saved.groqApiKey,'__HAITUO_REDACTED__:groqApiKey');assert.equal(saved.backTranslationEnabled,false);assert.equal(saved.groupBackTranslationEnabled,false);assert.equal(saved.autoTranslateIncoming,false);
+ assert(changes.every(c=>!JSON.stringify(c).includes(key)));
+ const payload={text:'Synthetic incoming text',targetLanguage:'zh',provider:'google-free',purpose:'chat',messageId:'sample'};
+ assert.equal((await invoke('translate',a,payload)).text,'原文的译文');
+ assert.equal((await invoke('translate',a,payload)).text,'原文的译文');assert.equal(calls.length,1);
+ assert.equal((await invoke('translate',b,payload)).text,'原文的译文');assert.equal(calls.length,2);
+ assert.equal((await invoke('webview-translate',a,'Synthetic input','en',{purpose:'input',provider:'google-free'})).text,'原文的译文');
+ for (const ev of [event('https://web.whatsapp.com/'),event('https://evil.invalid','fixture-a'),event('about:blank')])await assert.rejects(async()=>invoke('get-translation-config',ev));
+ const fake=event('https://web.whatsapp.com/','fixture-a');fake.senderFrame={url:'https://web.whatsapp.com/frame'};await assert.rejects(async()=>invoke('translate',fake,payload));
+ const childMessages=[],child={connected:true,killed:false,exitCode:null,send:m=>childMessages.push(m)};children.set('synthetic-child',child);ready[0]('synthetic-child',child);
+ assert.equal(childMessages[0].config.groqApiKey,key); // Only trusted native backend receives the real secret.
+ mes[0]('synthetic-child',child,{type:'haituo-global-settings-request',requestId:'fixture',config:{...childMessages[0].config,__v:-1}});
+ assert.equal(childMessages.at(-1).ok,false);
+ console.log('1.6.9 routes: protected settings, disabled switches, secret redaction, admin/guest IPC, actual provider dispatch with a mocked transport, per-workspace WA RAM hits and child snapshot/stale write verified. Synthetic, no real accounts or external API.');
+})().catch(e=>{console.error(e);process.exitCode=1}).finally(()=>fs.rmSync(tmp,{recursive:true,force:true}));

@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import shutil
 from profile_port import attach as attach_profiles
+from translation_port import module as translation_factory
 from port_shell import between, ROOT, BASE, HERE
 rel='bundles/main.js'
 old=subprocess.check_output(['git','show',BASE+':src/app/'+rel],cwd=ROOT)
@@ -16,7 +17,9 @@ handlers=between(old,b'    function haituoMediaPermissionHandler(',b'    Z.webCo
 helpers=subprocess.check_output(['git','show',BASE+':src/app/bundles/chunks/notifications.std-OkEDVWTL.js'],cwd=ROOT)
 parser=between(helpers,b'function Xn(e){let t=/^persist:',b'function Zn(e,t){let n=t.trim().slice(0,40)')
 bootstrap=b'\n'.join(next(line for line in old.splitlines() if line.startswith(prefix)) for prefix in (b'const HaituoWorkspaceBySession = new WeakMap;',b'const HaituoWABootstrap=require('))+b'\n'
-host=(b'(function(p,s,$,X){'+bootstrap+parser+b';const n={W:Xn},q_=url=>p.shell.openExternal(url);'+handlers+
+assert bootstrap.count(b'const HaituoWorkspaceBySession = new WeakMap;')==1
+bootstrap=bootstrap.replace(b'const HaituoWorkspaceBySession = new WeakMap;',b'const HaituoWorkspaceBySession = sessionMap;')
+host=(b'(function(p,s,$,X,sessionMap=new WeakMap()){'+bootstrap+parser+b';const n={W:Xn},q_=url=>p.shell.openExternal(url);'+handlers+
       b';return {attach:haituoAttachWebviewHandler,track:(ev,g)=>{haituoTrackWebviewGuest(ev,g);HaituoWABootstrap.attach(g,ev.sender)},lookup:s=>HaituoWorkspaceBySession.get(s)}})')
 def swap(src,a,b):
     if src.count(a)!=1: raise ValueError('Non-unique/missing 8.36 main hook: '+repr(a[:70]))
@@ -27,8 +30,13 @@ guard=b't.on(`will-attach-webview`,e=>{e.preventDefault()}),t.setWindowOpenHandl
 # Keep the publisher's global deny. Only the active main contents, on its exact local document,
 # can ask for the baseline platform allowlist; the baseline handles web preferences and preload.
 local=b'(()=>{try{const u=new URL(t.getURL());u.search="";u.hash="";return u.href===require("node:url").pathToFileURL(s.join($,"background.html")).href}catch{return false}})()'
-raw=swap(raw,guard,b'const isHost=()=>t===Q?.webContents&&'+local+b';let h;t.on(`will-attach-webview`,(ev,prefs,params)=>{try{const endpoint=new URL(params.src);if(!isHost()||endpoint.protocol!=="https:"||endpoint.username||endpoint.password||endpoint.port)return ev.preventDefault();h??='+host+b'(f,s,$,Z);h.attach(ev,prefs,params)}catch{ev.preventDefault()}});t.on(`did-attach-webview`,(ev,g)=>{if(isHost()&&h)h.track(ev,g)});t.setWindowOpenHandler')
+raw=swap(raw,guard,b'const isHost=()=>t===Q?.webContents&&'+local+b';let h;t.on(`will-attach-webview`,(ev,prefs,params)=>{try{const endpoint=new URL(params.src);if(!isHost()||endpoint.protocol!=="https:"||endpoint.username||endpoint.password||endpoint.port)return ev.preventDefault();h??='+host+b'(f,s,$,Z,htGuestSessions);h.attach(ev,prefs,params)}catch{ev.preventDefault()}});t.on(`did-attach-webview`,(ev,g)=>{if(isHost()&&h)h.track(ev,g)});t.setWindowOpenHandler')
 raw=attach_profiles(raw)
+# The 8.36 logger, per-profile config and backend IPC capture exist at this point.
+# The host and translation router must resolve a guest session using the same map.
+anchor=b'async function htProfileConfig(){'
+raw=swap(raw,anchor,b'const htGuestSessions=new WeakMap();const htTranslation='+translation_factory()+
+         b'({electron:f,log:Z,profile:htId,accounts:htAccounts,workspaceForSession:s=>htGuestSessions.get(s),setTheme:Vh});'+anchor)
 out=ROOT/'.build/core-port/candidate'/rel;out.parent.mkdir(parents=True,exist_ok=True);out.write_bytes(raw)
 subprocess.run(['node','--check',str(out)],check=True)
 # Use this same handler in the isolated native paint probe.

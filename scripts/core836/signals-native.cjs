@@ -1,0 +1,44 @@
+'use strict';
+// Run against boot-smoke's disposable production build, never against a user's workspace.
+const assert=require('node:assert/strict');
+const endpoint=new URL(process.argv[2]||'http://127.0.0.1:19347');
+if(process.env.CI!=='true'||endpoint.hostname!=='127.0.0.1'||endpoint.protocol!=='http:')throw Error('Only temporary CI loopback runner allowed');
+const delay=n=>new Promise(r=>setTimeout(r,n));
+const sockets=new Set(),ids=Array.from({length:5},(_,i)=>'signal-native-fixture-'+(i+1));
+async function listing(){return (await (await fetch(new URL('/json/list',endpoint),{signal:AbortSignal.timeout(3500)})).json()).filter(r=>r.type==='page'&&String(r.url).split('?')[0].endsWith('/background.html'))}
+async function connect(target){
+ const ws=new WebSocket(target.webSocketDebuggerUrl);sockets.add(ws);await new Promise((r,j)=>{ws.onopen=r;ws.onerror=j});
+ const pending=new Map();let k=0;
+ ws.onmessage=ev=>{const m=JSON.parse(ev.data);pending.get(m.id)?.(m)};
+ function rpc(method,params={},ms=7000){const id=++k;return new Promise((r,j)=>{const timer=setTimeout(()=>{pending.delete(id);j(Error('CDP timed out '+method))},ms);pending.set(id,m=>{clearTimeout(timer);pending.delete(id);m.error?j(Error('CDP failed '+method)):r(m.result)});ws.send(JSON.stringify({id,method,params}))})}
+ async function ev(expression,ms){const r=await rpc('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true},ms);if(r.exceptionDetails)throw Error('Native Signal renderer evaluation failed');return r.result?.value}
+ return {ev,rpc};
+}
+async function until(action,ms,label){const deadline=Date.now()+ms;while(Date.now()<deadline){try{const v=await action();if(v)return v}catch{}await delay(260)}throw Error(label)}
+const frame=`(async()=>{if(document.visibilityState!=='visible'||!document.body?.innerText?.trim()||document.querySelector('.CaishengPlatformShell,.app-loading-screen'))return null;const p=performance.now();const n=await new Promise(resolve=>{let n=0;const t=setTimeout(()=>resolve(n),550);requestAnimationFrame(function f(){if(++n<2){requestAnimationFrame(f)}else{clearTimeout(t);resolve(n)}})});return {painted:n,visible:document.visibilityState==='visible',width:innerWidth,height:innerHeight,screenX,screenY,ms:Math.round(performance.now()-p)}})()`;
+(async()=>{
+ const targets=await listing();assert.equal(targets.length,1,'Fresh runner required');const main=await connect(targets[0]);const maps=new Map([[targets[0].id,main]]);
+ assert.equal(await main.ev(`(()=>{const r=JSON.parse(localStorage.getItem('caisheng.workspaces.v3')||'[]');if(!document.querySelector('.CaishengPlatformShell')||r.some(x=>!['signal-main','whatsapp-fixture'].includes(x.id)))return false;document.querySelector('button[data-caisheng-tab-workspace="signal-main"]')?.click();const ids=${JSON.stringify(ids)};localStorage.setItem('caisheng.workspaces.v3',JSON.stringify([...r,...ids.map((id,i)=>({id,platformId:'signal',label:'fixture '+(i+1),createdAt:i+2}))]));localStorage.setItem('caisheng.lastWorkspace','signal-main');setTimeout(()=>location.reload(),75);return true})()`),true,'Fresh fixture refused');
+ await delay(450);const attached=new Map(),phases=[];
+ async function choose(id){await until(()=>main.ev(`(()=>{const tab=document.querySelector('button[data-caisheng-tab-workspace="${id}"]');if(!tab)return false;tab.click();return true})()`),12000,'Signal tab did not appear')}
+ async function inspect(index,phase){await choose(ids[index]);let page=attached.get(index);
+  if(!page){page=await until(async()=>{for(const row of await listing()){if(row.id===targets[0].id)continue;
+   let p=maps.get(row.id);if(!p){p=await connect(row);maps.set(row.id,p)}
+   if(await p.ev("window.SignalContext?.caishengIsChildProfile===true&&document.visibilityState==='visible'")&&![...attached.values()].includes(p))return p}
+  },75000,'Embedded child renderer unavailable at fixture '+(index+1));attached.set(index,page)}
+  const state=await until(async()=>{const s=await page.ev(frame);return s?.painted>=2&&s.width>120&&s.height>120&&s.visible?s:null},22000,'Embedded Signal pane failed visibility/paint at fixture '+(index+1)+' '+phase);
+  assert.equal(state.visible,true);
+  for(const [other,investigate] of attached)if(other!==index)assert.equal(await investigate.ev("document.visibilityState"),'hidden','Multiple visible account surfaces');
+  phases.push({pane:index+1,phase,painted:state.painted,visible:state.visible});return state;
+ }
+ for(let i=0;i<ids.length;i++)await inspect(i,'initial');
+ for(let i=ids.length-2;i>=0;i--)await inspect(i,'switch-back');
+ for(let i=1;i<ids.length;i++)await inspect(i,'switch-forward');
+ const win=await main.rpc('Browser.getWindowForTarget');await main.rpc('Browser.setWindowBounds',{windowId:win.windowId,bounds:{windowState:'normal'}});
+ const initial=await main.rpc('Browser.getWindowBounds',{windowId:win.windowId});const b=initial.bounds;
+ const child=attached.get(4);const before=await child.ev(frame);await main.rpc('Browser.setWindowBounds',{windowId:win.windowId,bounds:{left:b.left+23,top:b.top+17}});
+ const after=await until(async()=>{const rb=(await main.rpc('Browser.getWindowBounds',{windowId:win.windowId})).bounds;const cur=await child.ev(frame);
+  return cur&&cur.painted>0&&(rb.left!==b.left||rb.top!==b.top)&&Math.abs((cur.screenX-before.screenX)-(rb.left-b.left))<=2&&Math.abs((cur.screenY-before.screenY)-(rb.top-b.top))<=2?true:null
+ },7000,'Moving host did not move embedded surface with it');
+ assert.equal(after,true);console.log('NATIVE_836_SIGNAL_ACCOUNTS '+JSON.stringify({panes:5,phases,windowMove:'passed',realAccounts:'UNTESTED',realSendReceive:'UNTESTED'}));
+})().catch(e=>{console.error(e.message);process.exitCode=1}).finally(()=>{for(const ws of sockets)ws.close()});

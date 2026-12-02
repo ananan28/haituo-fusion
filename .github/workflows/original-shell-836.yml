@@ -16,7 +16,7 @@ jobs:
       matrix:
         os: [macos-15, windows-2022]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 18
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
         with:
@@ -25,6 +25,9 @@ jobs:
         with:
           ref: 9915aa5b18c20661e57eaa914b3f0bbda5064879
           path: .upstream-inputs
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - uses: actions/setup-node@v4
         with:
           node-version: 24.19.0
@@ -45,8 +48,37 @@ jobs:
           if-no-files-found: error
       - name: Prepare full 8.36 application with original desktop shell
         run: python scripts/core836/assemble-smoke.py
-      - name: Boot complete native core and verify the workspace inside the Signal renderer
+      - name: Verify translated routes and settings before packaging
+        run: |
+          python scripts/core836/translation_port.py .build/translation-check.cjs
+          node scripts/core836/check-translation.cjs .build/translation-check.cjs
+      - name: Build candidate, extract installer, verify shipped bytes and source snapshot
+        run: python scripts/core836/package-candidate.py --source
+      - name: Start shipped app and verify original shell, live WhatsApp and Signal panes
         run: node scripts/core836/boot-smoke.cjs
+      - name: Save native verification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: 1.7.7-native-verification-${{ runner.os }}-${{ github.sha }}
+          path: |
+            .build/core-port/native-boot.json
+            .build/core836-final/candidate.json
+          include-hidden-files: true
+          if-no-files-found: ignore
+      - name: Supply native-tested candidate installer and matching source (no website publication)
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Haituo-1.7.7-candidate-${{ runner.os }}-${{ github.sha }}
+          path: |
+            .build/core836-final/*.dmg
+            .build/core836-final/*.exe
+            .build/core836-final/*.zip
+            .build/core836-final/candidate.json
+          include-hidden-files: true
+          if-no-files-found: error
+          compression-level: 0
   whatsapp:
     name: WhatsApp live login page (${{ matrix.os }})
     strategy:
@@ -63,6 +95,9 @@ jobs:
         with:
           ref: 9915aa5b18c20661e57eaa914b3f0bbda5064879
           path: .upstream-inputs
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - uses: actions/setup-node@v4
         with:
           node-version: 24.19.0
