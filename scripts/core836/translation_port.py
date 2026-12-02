@@ -99,8 +99,14 @@ def render(linked):
         shared.add(name)
         part=src[rec['start']:rec['end']]
         if name=='HaituoIncomingTarget':
-            part=b'function HaituoIncomingTarget(){return String(x_().myLanguage || "zh").replace(/^zh$/i,"zh-CN")}'
+            # Keep the 1.6.8 outgoing bubble rule; inbound text always targets Chinese.
+            before=b'function HaituoIncomingTarget(e) {'
+            assert part.count(before)==1
+            part=part.replace(before,b'function HaituoIncomingTarget(e,outgoing=false) {if(!outgoing)return "zh-CN";')
         if name=='Ive':
+            assert part.count(b'function Ive({text: e, messageId,')==1
+            part=part.replace(b'function Ive({text: e, messageId,',b'function Ive({text: e, messageId, direction,')
+            part=part.replace(b'targetLanguage = HaituoIncomingTarget(e)',b'targetLanguage = HaituoIncomingTarget(e,(direction || window.MessageCache?.getById(messageId)?.get("type")) === "outgoing")')
             assert part.count(b'target=HaituoIncomingTarget(e)')==1
             part=part.replace(b'target=HaituoIncomingTarget(e)',b'target=targetLanguage')
         if name=='aor':
@@ -130,7 +136,7 @@ def render(linked):
     pieces.append(preview)
     one(b'DCr();return function(signal)', b'DCr();const w_=e.o(upstream.A()),T_=upstream.k(),haituoSignalReactDOM=e.o(upstream.i()),l6=w_,u6=T_;\n'+b'\n'.join(pieces)+b'\nhtRenderMessage169=Ive;htComposer169=aor;htSettings169=x_;htTranslate169=S_;htBindInput169='+inputjs+b';return function(signal)')
     one(b'function Kb({author:e,bodyRanges:t,',b'let htRenderMessage169,htComposer169,htSettings169,htTranslate169,htBindInput169;function Kb({haituoMessageId,author:e,bodyRanges:t,')
-    one(b'renderLocation:p,textLength:h.length}),x]})}var qb,',b'renderLocation:p,textLength:h.length}),x,(p===Hb.Timeline||p===Hb.Quote)&&h.trim()?(0,qb.jsx)(htRenderMessage169,{text:_||h,messageId:haituoMessageId,quoted:p===Hb.Quote}):null]})}var qb,')
+    one(b'renderLocation:p,textLength:h.length}),x]})}var qb,',b'renderLocation:p,textLength:h.length}),x,(p===Hb.Timeline||p===Hb.Quote)&&h.trim()?(0,qb.jsx)(htRenderMessage169,{text:_||h,messageId:haituoMessageId,direction:n,quoted:p===Hb.Quote}):null]})}var qb,')
     one(b'(0,yEe.jsx)(Kb,{bodyRanges:e,direction:t,',b'(0,yEe.jsx)(Kb,{haituoMessageId:o,bodyRanges:e,direction:t,')
     one(b'getById(e){let t=this.#e.messages.get(e);', b'async haituoGetOrLoadById(id){const model=this.getById(id);if(model)return model;const record=await Ji.getMessageById(id);return record?this.register(new Bg(record)):undefined}getById(e){let t=this.#e.messages.get(e);')
     one(b'let Te=()=>(Ce(),!1),Ee=KM(m,m)', b'''(0,v$.useEffect)(()=>{const quill=ce.current,element=quill?.root;if(!o||s||!element)return;

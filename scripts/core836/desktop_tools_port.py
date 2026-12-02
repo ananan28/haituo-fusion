@@ -13,6 +13,11 @@ def extend(factory):
     settings=between(src,b'async function haituoShowSettingsWindow() {',b'p.ipcMain.removeHandler(`caisheng:show-settings-window`)')
     settings=replace(settings,b'async function haituoShowSettingsWindow() {',b'async function haituoShowSettingsWindow() {const Z=deps.getRoot();if($u!=="signal-main"){process.send?.({type:"haituo-show-settings-panel"});return {ok:true}}')
     settings=replace(settings,b'JSON.stringify({ ...$p(), brandBadgeText:',b'JSON.stringify({ ...haituoRedactTranslationConfig($p()), brandBadgeText:')
+    # The reader target is fixed; do not show an unrelated preference as effective.
+    row_start='<label class="row"><span>我的语言（WhatsApp 入站 / 回译）'.encode()
+    assert settings.count(row_start)==1
+    a=settings.index(row_start);b=settings.index(b'</select></label>',a)+len(b'</select></label>')
+    settings=settings[:a]+'<div class="row"><span>接收译文语言</span><span>中文</span></div>'.encode()+settings[b:]
     # Keep data: settings inert, allow only the private action scheme; the body contains key-input controls.
     settings=replace(settings,b'if (!url.startsWith(`haituo-settings://`)) return;\n        event.preventDefault();',b'event.preventDefault();if (!url.startsWith(`haituo-settings://`)) return;')
     settings=replace(settings,b'if (action === `close`)',b'if(!["close","save","screenshot"].includes(action))return;if (action === `close`)')

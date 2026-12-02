@@ -1632,8 +1632,10 @@ if(isWhatsApp()){
     window.addEventListener('pageshow',haituoReportPreloadReady);
     haituoReportPreloadReady();
 }
-function haituoMessageTarget() {
-    return String(settings.myLanguage || "zh").replace(/^zh$/i, "zh-CN");
+function haituoMessageTarget(text, node) {
+    if (!node?.closest('.message-out,.bubble.is-out,[data-is-outgoing="true"]')) return "zh-CN";
+    const value=String(text).replace(/https?:\/\/\S+|www\.\S+/giu,` `);
+    return (value.match(/\p{Script=Han}/gu)||[]).length > (value.match(/[a-z]+(?:['’][a-z]+)?/giu)||[]).length ? settings.targetLanguage || `en` : `zh-CN`;
 }
 function haituoInstallMessageScanner() {
     if (window.__haituoMessageScannerInstalled) return;
@@ -1747,11 +1749,11 @@ function haituoInstallMessageScanner() {
             const messageId = haituoWebMessageId(e);
             if(haituoLocalBilingualView && haituoLocalChatConversation(messageId)) localRecords.push({id:messageId,source:n,metadata:e.querySelector('[data-pre-plain-text]')?.getAttribute('data-pre-plain-text') || ``});
             if (!webTranslationActive()) continue;
-            if (e.dataset.haituoTranslationSource !== n || e.dataset.haituoTranslationMessageId !== (messageId || "") || e.dataset.haituoTranslationTarget !== haituoMessageTarget() || e.dataset.haituoTranslationConversation !== conversationScope()) {
+            if (e.dataset.haituoTranslationSource !== n || e.dataset.haituoTranslationMessageId !== (messageId || "") || e.dataset.haituoTranslationTarget !== haituoMessageTarget(n,e) || e.dataset.haituoTranslationConversation !== conversationScope()) {
                 e.querySelectorAll(".haituo-wa-message-translation").forEach(node => node.remove());
                 e.dataset.haituoTranslationSource = n;
                 e.dataset.haituoTranslationMessageId = messageId || "";
-                e.dataset.haituoTranslationTarget = haituoMessageTarget();
+                e.dataset.haituoTranslationTarget = haituoMessageTarget(n,e);
                 e.dataset.haituoTranslationConversation = conversationScope();
                 delete e.dataset.haituoTranslationPending;
                 delete e.dataset.haituoTranslationRetryAt;
@@ -1760,7 +1762,7 @@ function haituoInstallMessageScanner() {
             }
             const mount = haituoWhatsAppTranslationMount(e, roots);
             if (e.dataset.haituoTranslationDone === "1" && (haituoLocalBilingualView?.isActive() || e.querySelector(".haituo-wa-message-translation"))) continue;
-            const memoKey=sessionKey(n,haituoMessageTarget());
+            const memoKey=sessionKey(n,haituoMessageTarget(n,e));
             const memoHit=isWhatsApp()&&sessionTranslations.has(memoKey);
             // Virtual rows retain data-* flags after their child DOM is replaced.
             // A memory hit repairs missing DOM regardless of pending/retry flags.
@@ -1770,7 +1772,7 @@ function haituoInstallMessageScanner() {
                 delete e.dataset.haituoTranslationPending;
                 continue;
             }
-            translationTargets.push({ e, t: e, n, mount, messageId, target:haituoMessageTarget(), memoKey:sessionKey(n,haituoMessageTarget()),conversation:conversationScope(), attachmentOnly: false,policyEpoch:haituoTranslationPolicyEpoch });
+            translationTargets.push({ e, t: e, n, mount, messageId, target:haituoMessageTarget(n,e), memoKey:sessionKey(n,haituoMessageTarget(n,e)),conversation:conversationScope(), attachmentOnly: false,policyEpoch:haituoTranslationPolicyEpoch });
         }
         if(haituoLocalBilingualView && localRecords.length) await haituoLocalBilingualView.observe(localRecords,visibleMessages);
         const applyTranslation = item => {
