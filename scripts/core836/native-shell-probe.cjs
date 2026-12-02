@@ -10,10 +10,11 @@ app.whenReady().then(async()=>{
  s.protocol.handle('https',r=>new URL(r.url).hostname==='web.whatsapp.com'?new Response(fixture,{headers:{'content-type':'text/html'}}):new Response(null,{status:403}));
  const win=new BrowserWindow({width:850,height:620,show:true,webPreferences:{nodeIntegration:true,contextIsolation:false,webviewTag:true}});
  const file=path.join(scratch,'host.html');fs.writeFileSync(file,'<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; frame-src https://web.whatsapp.com"><style>html,body,#app{margin:0;height:100%}.CaishengPlatformShell__content{position:absolute;inset:100px 0 0}.CaishengPlatformShell__webview{position:absolute;inset:0;width:100%;height:100%}</style></head><body><div id="app"></div></body></html>');
- const boot=require(path.join(root,'src/app/js/haituo-wa-bootstrap.js')).createBootstrap({app,webContents:require('electron').webContents,preloadPath:path.join(root,'src/app/js/caisheng-webview-preload.js')});
+ const electron=require('electron'),base=path.join(root,'src/app');
+ const host=require(path.join(out,'candidate/bundles/probe-host.cjs'))({app:{getAppPath:()=>base},session,webContents:electron.webContents,shell:electron.shell},path,base,console);
  let guest;
- win.webContents.on('will-attach-webview',(event,p,q)=>{if(q.partition!==partition||new URL(q.src).hostname!=='web.whatsapp.com'){event.preventDefault();return}boot.prepare(p,q);boot.installSession(s,q.src)});
- win.webContents.on('did-attach-webview',(_,g)=>{guest=g;boot.attach(g,win.webContents)});
+ win.webContents.on('will-attach-webview',host.attach);
+ win.webContents.on('did-attach-webview',(ev,g)=>{guest=g;host.track(ev,g)});
  await win.loadFile(file);
  await win.webContents.executeJavaScript('('+function(deps,source){
  const react=require(deps+'/react'),jsx=require(deps+'/react/jsx-runtime'),dom=require(deps+'/react-dom/client');

@@ -1,0 +1,37 @@
+"""Install the baseline webview handlers only on the pinned Signal main window; other hosts still reject guests."""
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import shutil
+from port_shell import between, ROOT, BASE, HERE
+rel='bundles/main.js'
+old=subprocess.check_output(['git','show',BASE+':src/app/'+rel],cwd=ROOT)
+cfg=json.loads((HERE/'lock.json').read_bytes())
+raw=(ROOT/'.build/core-port/8.36.0'/rel).read_bytes()
+size,digest=cfg['upstream'][rel]
+if len(raw)!=size or hashlib.sha256(raw).hexdigest()!=digest:raise SystemExit('Unverified upstream main')
+handlers=between(old,b'    function haituoMediaPermissionHandler(',b'    Z.webContents.on(`will-attach-webview`, haituoAttachWebviewHandler)')
+helpers=subprocess.check_output(['git','show',BASE+':src/app/bundles/chunks/notifications.std-OkEDVWTL.js'],cwd=ROOT)
+parser=between(helpers,b'function Xn(e){let t=/^persist:',b'function Zn(e,t){let n=t.trim().slice(0,40)')
+bootstrap=b'\n'.join(next(line for line in old.splitlines() if line.startswith(prefix)) for prefix in (b'const HaituoWorkspaceBySession = new WeakMap;',b'const HaituoWABootstrap=require('))+b'\n'
+host=(b'(function(p,s,$,X){'+bootstrap+parser+b';const n={W:Xn},q_=url=>p.shell.openExternal(url);'+handlers+
+      b';return {attach:haituoAttachWebviewHandler,track:(ev,g)=>{haituoTrackWebviewGuest(ev,g);HaituoWABootstrap.attach(g,ev.sender)},lookup:s=>HaituoWorkspaceBySession.get(s)}})')
+def swap(src,a,b):
+    if src.count(a)!=1: raise ValueError('Non-unique/missing 8.36 main hook: '+repr(a[:70]))
+    return src.replace(a,b)
+opts=b'webPreferences:{...vv,nodeIntegration:!1,nodeIntegrationInWorker:!1,sandbox:!1,contextIsolation:!a.C(a.y()),preload:'
+raw=swap(raw,opts,opts.replace(b'...vv,',b'...vv,webviewTag:!process.argv.some(x=>x.startsWith(`--caisheng-profile=`)&&x!==`--caisheng-profile=signal-main`),'))
+guard=b't.on(`will-attach-webview`,e=>{e.preventDefault()}),t.setWindowOpenHandler'
+# Keep the publisher's global deny. Only the active main contents, on its exact local document,
+# can ask for the baseline platform allowlist; the baseline handles web preferences and preload.
+local=b'(()=>{try{const u=new URL(t.getURL());u.search="";u.hash="";return u.href===require("node:url").pathToFileURL(s.join($,"background.html")).href}catch{return false}})()'
+raw=swap(raw,guard,b'const isHost=()=>t===Q?.webContents&&'+local+b';let h;t.on(`will-attach-webview`,(ev,prefs,params)=>{try{const endpoint=new URL(params.src);if(!isHost()||endpoint.protocol!=="https:"||endpoint.username||endpoint.password||endpoint.port)return ev.preventDefault();h??='+host+b'(f,s,$,Z);h.attach(ev,prefs,params)}catch{ev.preventDefault()}});t.on(`did-attach-webview`,(ev,g)=>{if(isHost()&&h)h.track(ev,g)});t.setWindowOpenHandler')
+out=ROOT/'.build/core-port/candidate'/rel;out.parent.mkdir(parents=True,exist_ok=True);out.write_bytes(raw)
+subprocess.run(['node','--check',str(out)],check=True)
+# Use this same handler in the isolated native paint probe.
+(out.parent/'probe-host.cjs').write_bytes(b'module.exports='+host+b';')
+js=out.parent.parent/'js'
+js.mkdir(exist_ok=True)
+shutil.copyfile(ROOT/'src/app/js/haituo-wa-bootstrap.js',js/'haituo-wa-bootstrap.js')
+print('Native host has original guest allowlist and session configuration; all other hosts deny webviews')

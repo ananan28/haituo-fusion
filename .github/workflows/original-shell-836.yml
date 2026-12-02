@@ -27,9 +27,10 @@ jobs:
           path: .upstream-inputs
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24.19.0
       - run: python scripts/core836/stage.py .upstream-inputs/src/app
       - run: python scripts/core836/port-renderer.py
+      - run: python scripts/core836/port-host.py
       - name: Paint the original shell's real Electron guest (offline content)
         shell: bash
         run: |
