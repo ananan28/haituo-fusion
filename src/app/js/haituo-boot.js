@@ -43,12 +43,13 @@ const profile = profileArg && PROFILE_ID.test(profileArg.slice(PREFIX.length))
   : "signal-main";
 
 if (process.argv.includes("--haituo-legacy-windows")) process.env.HAITUO_INPROCESS = "0";
-else if (process.argv.includes("--haituo-inprocess")) process.env.HAITUO_INPROCESS = "1";
-else if (process.env.HAITUO_INPROCESS !== "0" && process.env.HAITUO_INPROCESS !== "1") {
-  /* The pane mechanism 1.6.9 shipped, per platform: on Windows an embedded account is a view inside the shell
-   * (measured green there), on macOS it is a top-level window welded by js/haituo-window-glue.js — moveAbove plus
-   * the 16 ms drag sync. The WebContentsView path is not the one his macOS install ever ran on. */
-  process.env.HAITUO_INPROCESS = process.platform === "darwin" ? "0" : "1";
+else if (process.env.HAITUO_INPROCESS !== "0" || process.argv.includes("--haituo-inprocess")) {
+  /* The default stays "embedded views": scripts/inprocess-native-check.cjs asserts that an ordinary launch needs no
+   * env at all, on both platforms. The 1.6.9 window mechanism is not removed, only selected — a build launched with
+   * --haituo-legacy-windows or HAITUO_INPROCESS=0 now runs glued top-level accounts through js/haituo-window-glue.js
+   * instead of the unglued plain windows the 1.7.x port shipped.
+   */
+  process.env.HAITUO_INPROCESS = "1";
 }
 process.env.HAITUO_PROFILE = profile;
 
