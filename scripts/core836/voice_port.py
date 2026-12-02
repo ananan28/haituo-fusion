@@ -44,7 +44,9 @@ def extend(factory):
 def render(ported):
     old=src('preload/main.js')
     fragment=old[old.index(b'    function HaituoInstallSignalVoiceTranscription()'):old.index(b'    function HaituoFormatMessageParagraphs(')]
-    lang=old[old.index(b'    function Ove(e) {'):old.index(b'    function HaituoIncomingTarget(e) {')]
+    # The local reader chooses the target for a voice transcript as for text.
+    lang=b''
+    fragment=once(fragment,b'Ove(transcript.text)',b'HaituoIncomingTarget(transcript.text)')
     # Do not start playback if the native mute lease cannot be acquired.
     fragment=once(fragment,b'await voiceMute({ muteOnly: !0 }).catch(() => {});\n                    try {',b'let acquired=false;\n                    try { await voiceMute({muteOnly:true});acquired=true;')
     fragment=once(fragment,b'await voiceMute({ muteOnly: !1 }).catch(() => {});',b'if(acquired)await voiceMute({muteOnly:false}).catch(()=>{});')

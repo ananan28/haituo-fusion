@@ -319,7 +319,7 @@ function haituoMessageTranslationOn(node) {
 }
 let haituoTranslationPolicyEpoch=0, haituoTranslationPolicySignature;
 function haituoSyncTranslationPolicy() {
-    const signature=JSON.stringify([settings.autoTranslateIncoming!==false,settings.backTranslationEnabled!==false,settings.groupBackTranslationEnabled!==false]);
+    const signature=JSON.stringify([settings.autoTranslateIncoming!==false,settings.backTranslationEnabled!==false,settings.groupBackTranslationEnabled!==false,haituoMessageTarget()]);
     if(signature===haituoTranslationPolicySignature)return;
     haituoTranslationPolicySignature=signature;haituoTranslationPolicyEpoch++;
     if(settings.backTranslationEnabled===false)hideBackTranslation();
@@ -570,11 +570,8 @@ function polishOutgoingEnglish(source, text) {
     return text;
 }
 
-async function translateMessage(e, t = !1, messageId, attachmentOnly = !1) {
-    const content = String(e || "").replace(/https?:\/\/\S+|www\.\S+/giu, " ");
-    const han = (content.match(/\p{Script=Han}/gu) || []).length;
-    const latin = (content.match(/[a-z]+(?:['’][a-z]+)?/giu) || []).length;
-    const n = han > latin ? settings.targetLanguage || "en" : "zh-CN", context = recentMessageNodes().slice(-10).map(node => String(node.innerText || node.textContent || "").trim()).filter(Boolean).join("\n").slice(-6000), o = await ipcRenderer.invoke("caisheng:translate", {
+async function translateMessage(e, t = !1, messageId, attachmentOnly = !1, n = haituoMessageTarget()) {
+    const context = recentMessageNodes().slice(-10).map(node => String(node.innerText || node.textContent || "").trim()).filter(Boolean).join("\n").slice(-6000), o = await ipcRenderer.invoke("caisheng:translate", {
         text: e,
         targetLanguage: n,
         provider: t ? "smart-retranslate" : settings.chatTranslationProvider || "google-free",
@@ -624,7 +621,7 @@ function formatMessageParagraphs(source, translation) {
 }
 
 async function translateVoiceText(e) {
-    const targetLanguage = HAN.test(e) ? settings.targetLanguage || "en" : "zh-CN";
+    const targetLanguage = haituoMessageTarget();
     const result = await ipcRenderer.invoke("caisheng:translate", { text: e, targetLanguage, provider: settings.chatTranslationProvider || "google-free", purpose: "chat" });
     if (!result || "string" != typeof result.text || !result.text.trim()) throw new Error("语音文字翻译未返回结果");
     return result.text.trim();
@@ -752,7 +749,7 @@ async function updateBackTranslation(e, composerHint = null) {
         try {
             t = await Promise.race([ ipcRenderer.invoke("caisheng:translate", {
                 text: e,
-                targetLanguage: "zh-CN",
+                targetLanguage: haituoMessageTarget(),
                 provider: settings.chatTranslationProvider || "google-free",
                 purpose: "chat"
             }), new Promise((e, t) => setTimeout(() => t(new Error("回译线路响应超时")), 1800)) ]);
@@ -760,7 +757,7 @@ async function updateBackTranslation(e, composerHint = null) {
             if(settings.backTranslationEnabled===false || generation!==backTranslationGeneration)return;
             t = await ipcRenderer.invoke("caisheng:translate", {
                 text: e,
-                targetLanguage: "zh-CN",
+                targetLanguage: haituoMessageTarget(),
                 provider: "google-free"
             });
         }
@@ -1635,9 +1632,8 @@ if(isWhatsApp()){
     window.addEventListener('pageshow',haituoReportPreloadReady);
     haituoReportPreloadReady();
 }
-function haituoMessageTarget(text) {
-    const value=String(text).replace(/https?:\/\/\S+|www\.\S+/giu,` `);
-    return (value.match(/\p{Script=Han}/gu)||[]).length > (value.match(/[a-z]+(?:['’][a-z]+)?/giu)||[]).length ? settings.targetLanguage || `en` : `zh-CN`;
+function haituoMessageTarget() {
+    return String(settings.myLanguage || "zh").replace(/^zh$/i, "zh-CN");
 }
 function haituoInstallMessageScanner() {
     if (window.__haituoMessageScannerInstalled) return;
@@ -1751,11 +1747,11 @@ function haituoInstallMessageScanner() {
             const messageId = haituoWebMessageId(e);
             if(haituoLocalBilingualView && haituoLocalChatConversation(messageId)) localRecords.push({id:messageId,source:n,metadata:e.querySelector('[data-pre-plain-text]')?.getAttribute('data-pre-plain-text') || ``});
             if (!webTranslationActive()) continue;
-            if (e.dataset.haituoTranslationSource !== n || e.dataset.haituoTranslationMessageId !== (messageId || "") || e.dataset.haituoTranslationTarget !== haituoMessageTarget(n) || e.dataset.haituoTranslationConversation !== conversationScope()) {
+            if (e.dataset.haituoTranslationSource !== n || e.dataset.haituoTranslationMessageId !== (messageId || "") || e.dataset.haituoTranslationTarget !== haituoMessageTarget() || e.dataset.haituoTranslationConversation !== conversationScope()) {
                 e.querySelectorAll(".haituo-wa-message-translation").forEach(node => node.remove());
                 e.dataset.haituoTranslationSource = n;
                 e.dataset.haituoTranslationMessageId = messageId || "";
-                e.dataset.haituoTranslationTarget = haituoMessageTarget(n);
+                e.dataset.haituoTranslationTarget = haituoMessageTarget();
                 e.dataset.haituoTranslationConversation = conversationScope();
                 delete e.dataset.haituoTranslationPending;
                 delete e.dataset.haituoTranslationRetryAt;
@@ -1764,7 +1760,7 @@ function haituoInstallMessageScanner() {
             }
             const mount = haituoWhatsAppTranslationMount(e, roots);
             if (e.dataset.haituoTranslationDone === "1" && (haituoLocalBilingualView?.isActive() || e.querySelector(".haituo-wa-message-translation"))) continue;
-            const memoKey=sessionKey(n,haituoMessageTarget(n));
+            const memoKey=sessionKey(n,haituoMessageTarget());
             const memoHit=isWhatsApp()&&sessionTranslations.has(memoKey);
             // Virtual rows retain data-* flags after their child DOM is replaced.
             // A memory hit repairs missing DOM regardless of pending/retry flags.
@@ -1774,7 +1770,7 @@ function haituoInstallMessageScanner() {
                 delete e.dataset.haituoTranslationPending;
                 continue;
             }
-            translationTargets.push({ e, t: e, n, mount, messageId, target:haituoMessageTarget(n), memoKey:sessionKey(n,haituoMessageTarget(n)),conversation:conversationScope(), attachmentOnly: false,policyEpoch:haituoTranslationPolicyEpoch });
+            translationTargets.push({ e, t: e, n, mount, messageId, target:haituoMessageTarget(), memoKey:sessionKey(n,haituoMessageTarget()),conversation:conversationScope(), attachmentOnly: false,policyEpoch:haituoTranslationPolicyEpoch });
         }
         if(haituoLocalBilingualView && localRecords.length) await haituoLocalBilingualView.observe(localRecords,visibleMessages);
         const applyTranslation = item => {
@@ -1846,7 +1842,7 @@ function haituoInstallMessageScanner() {
                     const a = t.currentTarget;
                     a.disabled = !0, a.textContent = "…";
                     try {
-                        const result=await translateMessage(n,!0,item.messageId);if(isWhatsApp())sessionTranslations.set(item.memoKey,result);translationText.textContent=formatMessageParagraphs(n,result);a.textContent="✨";
+                        const result=await translateMessage(n,!0,item.messageId,false,item.target);if(isWhatsApp())sessionTranslations.set(item.memoKey,result);translationText.textContent=formatMessageParagraphs(n,result);a.textContent="✨";
                     } catch (e) {
                         toast(e instanceof Error ? e.message : "智能重新翻译失败", !0), a.textContent = "✨";
                     } finally {
@@ -1867,7 +1863,7 @@ function haituoInstallMessageScanner() {
                 if(scrolling){delete item.t.dataset.haituoTranslationPending;continue}
                 if(!haituoMessageTranslationOn(item.e)||item.policyEpoch!==haituoTranslationPolicyEpoch){delete item.t.dataset.haituoTranslationPending;continue}
                 try {
-                    item.r = await translateMessage(item.n, !1, item.messageId, item.attachmentOnly);
+                    item.r = await translateMessage(item.n, !1, item.messageId, item.attachmentOnly, item.target);
                     if(isWhatsApp()&&item.r)sessionTranslations.set(item.memoKey,item.r);
                     if (item.policyEpoch===haituoTranslationPolicyEpoch && haituoCurrentWebMessage(item)) {
                         item.t.dataset.haituoTranslationDone = "1";
@@ -2197,7 +2193,7 @@ function haituoChatPreviewWanted() {
 function haituoSyncChatPreview() {
     if (haituoChatPreviewWanted()) {
         if (!window.__haituoChatPreview) window.__haituoChatPreview = haituoInstallChatHoverPreview({ document, window,
-            translate: text => ipcRenderer.invoke('caisheng:translate', { text, targetLanguage:'zh-CN', provider:settings.chatTranslationProvider || 'google-free', purpose:'chat' })
+            translate: text => ipcRenderer.invoke('caisheng:translate', { text, targetLanguage:haituoMessageTarget(), provider:settings.chatTranslationProvider || 'google-free', purpose:'chat' })
         });
     } else if (window.__haituoChatPreview) {
         window.__haituoChatPreview.destroy();

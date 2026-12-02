@@ -37,6 +37,8 @@ const childPairs=()=>{const result=[];accounts.forEachChild((id,child)=>result.p
 const Yg={values:()=>childPairs().map(([,child])=>child),[Symbol.iterator]:()=>childPairs()[Symbol.iterator]()};
 const $g=(id,child)=>deps.syncPaneAppearance?.(id,child);
 const install=(channel,cb)=>p.ipcMain.handle(channel,(event,...args)=>{
+ const relayed=accounts.translationOrigin?.(event);
+ if(relayed)event={...event,senderFrame:{url:relayed}};
  const url=new URL(event.senderFrame?.url||'about:blank');
  if(url.protocol==='https:'&&(!HaituoWorkspaceBySession.get(event.sender?.session)||!['web.whatsapp.com','web.telegram.org'].includes(url.hostname)||event.senderFrame!==event.sender.mainFrame))throw Error('Unregistered translation guest');
  if(url.protocol!=='file:'&&url.protocol!=='https:')throw Error('Invalid translation sender');
@@ -96,7 +98,13 @@ def render(linked):
         if name in shared:continue
         shared.add(name)
         part=src[rec['start']:rec['end']]
+        if name=='HaituoIncomingTarget':
+            part=b'function HaituoIncomingTarget(){return String(x_().myLanguage || "zh").replace(/^zh$/i,"zh-CN")}'
+        if name=='Ive':
+            assert part.count(b'target=HaituoIncomingTarget(e)')==1
+            part=part.replace(b'target=HaituoIncomingTarget(e)',b'target=targetLanguage')
         if name=='aor':
+            part=part.replace(b'targetLanguage: `zh-CN`',b'targetLanguage: HaituoIncomingTarget()').replace(b'targetLanguage:`zh-CN`',b'targetLanguage:HaituoIncomingTarget()')
             # The toolbar replace action also honors the outgoing switch. The
             # quick-input path already has this gate in the 1.6.9 source.
             old=b'n(o), m(!0), window.__haituoSignalExpectedText = o.trim(),'
@@ -110,6 +118,11 @@ def render(linked):
         nonlocal linked
         if linked.count(a)!=1:raise ValueError('Expected a unique Signal 8.36 translation mount: '+repr(a[:100]))
         linked=linked.replace(a,b)
+    # Restore the 1.6.9 shortcut using the actual 8.36 navigation actions.
+    one(b'VJ(document,{Escape:mVr})',b'VJ(document,{Escape:mVr},{ignore:e=>e.repeat||e.isComposing||e.defaultPrevented||(DBn(e)&&!e.target.closest?.(".ql-editor,.CaishengComposerTranslator"))})')
+    one(b'let t=document.activeElement;if(!(t&&t.attributes&&t.attributes.class',b"""if(document.querySelector('[role="dialog"],[role="menu"],.CaishengPlatformShell__settings'))return;let t=document.activeElement;if(!(t&&t.attributes&&t.attributes.class""")
+    one(b'&&R9()){window.reduxActions.nav.popPanelForConversation(),e.preventDefault(),e.stopPropagation();return}}function hVr',b'&&R9()){const panels=Pv(window.reduxStore.getState());if(!panels?.stack?.[panels.watermark]){bVr(e);return}window.reduxActions.nav.popPanelForConversation(),e.preventDefault(),e.stopPropagation();return}}function hVr')
+    one(b'const key=JSON.stringify([config.autoTranslateIncoming!==false,config.backTranslationEnabled!==false,config.groupBackTranslationEnabled!==false]);',b'const key=JSON.stringify([config.autoTranslateIncoming!==false,config.backTranslationEnabled!==false,config.groupBackTranslationEnabled!==false,config.myLanguage||"zh"]);')
     inputjs=(HERE/'translation-input.cjs').read_bytes()
     if inputjs.count(b'module.exports=function bindTranslationInput')!=1:raise ValueError('changed input adapter')
     inputjs=inputjs[inputjs.index(b'function bindTranslationInput'):].rstrip(b';\n')

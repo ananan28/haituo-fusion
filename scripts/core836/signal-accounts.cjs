@@ -5,6 +5,7 @@ module.exports=function accounts(E,dependencies,makePanes){
  if(backend&&typeof process.send!=='function')throw Error('Embedded Signal backend must have a parent');
  const syncChannels=new Set(['get-config','get-user-data-path','locale-data','country-display-names','OS.getClassName','native-theme:init']);
  const send=(p,m)=>new Promise((resolve,reject)=>{if(!p.connected)return reject(Error('Signal backend disconnected'));p.send(m,e=>e?reject(e):resolve())});
+ const delegatedTranslation=new WeakSet();
  const sessions=new Map(), byContents=new WeakMap(), childReady=new Set(), childMessage=new Set(),voiceSurface=new Map(),refreshing=new Map();
  const panes=makePanes(getRoot,(view,active)=>secureView.publishFocus(view.webContents,active));
  const entry=()=>getEntry();let count=0,boundRoot,stopping=false;
@@ -66,11 +67,12 @@ module.exports=function accounts(E,dependencies,makePanes){
   process.on('message',async m=>{if(m?.type==='ht836:stop'){await close();return}if(m?.type!=='ht836:invoke'||typeof m.channel!=='string'||!Array.isArray(m.args))return;
    const wc=getRoot()?.webContents;if(!wc||wc.isDestroyed())return;
    const ev={sender:wc,senderFrame:wc.mainFrame,reply:(c,...args)=>wc.send(c,...args)};
+   if(['caisheng:get-translation-config','caisheng:set-translation-config','caisheng:translate','caisheng:webview-translate','caisheng:get-refresh-shortcut'].includes(m.channel))delegatedTranslation.add(ev);
    try{if(m.channel==='signal-app-loaded')attached=true;const value=await dispatch(m.channel,m.args,ev);if(m.request)await send(process,{type:'ht836:result',id:m.id,ok:true,value})}
    catch{if(m.request)await send(process,{type:'ht836:result',id:m.id,ok:false}).catch(()=>{})}
   });
  }
- return {backend,guardedSync,
+ return {backend,guardedSync,translationOrigin:ev=>backend&&delegatedTranslation.has(ev)?entry():null,
   onVoiceSurface(channel,handler){if(!['caisheng:activate-voice-control','caisheng:capture-voice-media'].includes(channel)||typeof handler!=='function'||voiceSurface.has(channel))throw Error('Invalid local media control');voiceSurface.set(channel,handler)},
   order(event){host(event);panes.sync()},
   async refresh(event,id){host(event);if(id==='signal-main'){getRoot().webContents.reload();return {ok:true}}validated(id);
