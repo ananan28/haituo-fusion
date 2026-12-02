@@ -2197,20 +2197,41 @@ function haituoInstallChatHoverPreview({ document, window, translate, delayMs = 
 }
 // HAITUO_CHAT_PREVIEW_END
 
-// Retain WhatsApp's own actions and selection menus. Plain bubble text may sit
-// outside the site's context-menu trigger; explicitly open that message's own menu.
+// A genuine right click in a chat uses that guest's native menu, even when
+// WhatsApp handles contextmenu itself. The page cannot access Electron IPC.
 function haituoMessageContext(event) {
-    if (event.defaultPrevented || !isWhatsApp()) return;
-    const target=event.target;
-    if(!target?.closest || target.closest('input,textarea,[contenteditable]:not([contenteditable="false"]),img,video,a,button,[role="button"],[role="menu"],[role="menuitem"]') || window.getSelection()?.toString().trim())return;
-    const bubble=target.closest('#main [data-id], [data-testid="conversation-panel-wrapper"] [data-id]');
-    if(!bubble)return;
-    const icon=bubble.querySelector('[data-testid="msg-menu"],[data-icon="down-context"],[data-icon="down-context-filled"]');
-    const button=icon?.closest('button,[role="button"]');
-    if(!button||!bubble.contains(button)||button.disabled||button.getAttribute('aria-disabled')==='true')return;
-    event.preventDefault();button.click();
+    if (!event.isTrusted || !isWhatsApp() || event.defaultPrevented) return;
+    const target=event.target, where=target?.closest?.('#main,[data-testid="conversation-panel-wrapper"],[data-testid="media-viewer"],[data-testid="media-viewer-modal"],[role="dialog"]');
+    if(!where || target.closest('input,textarea,[contenteditable]:not([contenteditable="false"]),[role="menu"],[role="menuitem"]'))return;
+    const bubble=target.closest('[data-id],.message-in,.message-out');
+    const protectedMedia='[data-testid*="view-once" i],[data-icon*="view-once" i],[data-testid*="viewonce" i],[data-icon*="viewonce" i]';
+    if(target.closest(protectedMedia)||(bubble||where).querySelector(protectedMedia))return;
+    const selection=window.getSelection(), inSelection=selection?.rangeCount&&!selection.isCollapsed&&selection.containsNode(target,true);
+    const selected=inSelection?selection.toString():'';
+    const img=target.closest('img'),photo=!selected&&img && img.naturalWidth>32 && (bubble || where.matches('[data-testid*="media-viewer"]') || where.querySelector('[data-testid*="media-viewer"]')) && !img.closest('[data-testid*="avatar"],[data-testid*="sticker"],[data-testid*="emoji"]');
+    const selector='[data-testid="msg-text"],[data-testid="selectable-text"],.copyable-text .selectable-text,.selectable-text';
+    const source=bubble?.querySelector(selector);
+    const more=bubble?.querySelector('[data-testid="msg-menu"],[data-icon="down-context"],[data-icon="down-context-filled"]')?.closest('button,[role="button"]');
+    if(!selected&&!photo&&(!source||!source.contains(target)||target.closest('a,[role="link"],button,[role="button"]')))return;
+    let text=selected;
+    if(!selected&&!photo){const clean=source.cloneNode(true);for(const n of clean.querySelectorAll('time,[data-testid="msg-meta"],[aria-hidden="true"],[data-haituo-translation],.haituo-wa-message-translation,.haituo-message-translation'))n.remove();
+      // innerText preserves the line breaks, including <br>. Never copy sender/timestamp siblings.
+      if(clean.childElementCount){for(const br of clean.querySelectorAll('br'))br.replaceWith('\n')}
+      text=clean.textContent||'';}
+    if(!photo&&(!text.trim()||text.length>200000))return;
+    const x=Math.round(event.clientX),y=Math.round(event.clientY);
+    event.preventDefault();event.stopPropagation();
+    const kind=photo?'image':selected?'selection':'message';
+    ipcRenderer.invoke('haituo:wa-copy-menu',{kind,text:photo?'':text,x,y,more:!!more}).then(action=>{
+      if(action==='more'&&more?.isConnected&&bubble?.contains(more))more.click();
+      // Recheck the exact image after the asynchronous menu. React may have
+      // recycled the bubble or the user may have scrolled while the menu was open.
+      if(action==='image'&&img.isConnected&&document.elementFromPoint(x,y)===img)
+        ipcRenderer.send('haituo:wa-copy-image',{x,y});
+    }).catch(()=>{});
 }
-window.addEventListener('contextmenu',haituoMessageContext);
+window.addEventListener('contextmenu',haituoMessageContext,true);
+
 function haituoChatPreviewWanted() {
     return location.hostname === 'web.whatsapp.com' || isTelegram();
 }

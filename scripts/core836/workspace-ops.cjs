@@ -30,6 +30,21 @@ module.exports=function workspace({electron:E,accounts,getRoot,entry,workspaceFo
   try{const u=new URL(g.getURL()),site=workspaceForSession(g.session).split('-')[0]==='whatsapp'?'web.whatsapp.com':'web.telegram.org';
    return u.protocol==='https:'&&u.host===site&&!u.username&&!u.password}catch{return false}
  }
+ const imageGrant=new WeakMap();
+ function trustedWhatsApp(e){const g=e?.sender;if(accounts.backend||!g||!validGuest(g)||!workspaceForSession(g.session)?.startsWith('whatsapp-')||!e.senderFrame||e.senderFrame!==g.mainFrame)return null;return g}
+ E.ipcMain.handle('haituo:wa-copy-menu',(e,p)=>{
+  const g=trustedWhatsApp(e),root=getRoot();if(!g||!live(root)||!p||!['image','selection','message'].includes(p.kind)||typeof p.text!=='string'||p.text.length>200000||!Number.isInteger(p.x)||!Number.isInteger(p.y)||p.x<0||p.y<0)return '';
+  if(p.kind!=='image'&&!p.text.trim())return '';imageGrant.delete(g);
+  return new Promise(resolve=>{const actions=[];const item=(label,fn)=>actions.push({label,click:()=>{if(!validGuest(g)||!live(root))return resolve('');resolve(fn())}});
+   if(p.kind==='image')item('复制图片',()=>{imageGrant.set(g,{x:p.x,y:p.y,until:Date.now()+2000});return 'image'});
+   else item(p.kind==='selection'?'复制选中文字':'复制消息原文',()=>{E.clipboard.writeText(p.text);return 'copied'});
+   if(p.more===true)item('更多消息操作',()=>'more');
+   E.Menu.buildFromTemplate(actions).popup({window:root,callback:()=>resolve('')});
+  });
+ });
+ E.ipcMain.on('haituo:wa-copy-image',(e,p)=>{const g=trustedWhatsApp(e);if(!g)return;const grant=imageGrant.get(g);imageGrant.delete(g);
+  if(grant&&grant.until>=Date.now()&&p?.x===grant.x&&p?.y===grant.y)g.copyImageAt(grant.x,grant.y)
+ });
  const handle=(name,fn)=>E.ipcMain.handle('caisheng:'+name,(event,...args)=>fn(host(event),event,...args));
  function menu(root,title,items){return new Promise(resolve=>{
   let finished=false;const done=v=>{if(!finished){finished=true;resolve(v)}};
