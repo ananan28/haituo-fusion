@@ -43,3 +43,7 @@ jobs:
           path: .build/core-port/shell-guest.png
           include-hidden-files: true
           if-no-files-found: error
+      - name: Prepare full 8.36 application with original desktop shell
+        run: python scripts/core836/assemble-smoke.py
+      - name: Boot complete native core and verify the workspace inside the Signal renderer
+        run: node scripts/core836/boot-smoke.cjs
