@@ -34,6 +34,17 @@ with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
     tmp = pathlib.Path(tmp)
     transformed = src.replace(anchor,anchor.replace(b'async getLocalized',api+b'async getLocalized'))
     transformed = voice_controls(render(link(transformed, OLD, tmp)))
+    # Keep the wrapper's script completion value: append a declaration, not an expression.
+    begin=OLD.index(b'const haituoSignalChatPreviewInit = (function(){')
+    end=OLD.index(b'/* HAITUO_SIGNAL_CHAT_PREVIEW_END */',begin)
+    preview=OLD[begin:end].rstrip()
+    assert preview.endswith(b'})();') and b'haituoSignalChatPreviewInit' not in transformed
+    transformed+=b'\n'+preview+b'\n'
+    for old,new in [(b'Math.max(12, Math.min(24, Number(config?.chatFontSize)',b'Math.max(6, Math.min(24, Number(config?.chatFontSize)'),
+                    (b'Math.max(12,Math.min(24,Number(cfg.chatFontSize)',b'Math.max(6,Math.min(24,Number(cfg.chatFontSize)'),
+                    (b'type: `range`, min: 12, max: 24, step: 1,\n                            value: m.chatFontSize',b'type: `range`, min: 6, max: 24, step: 1,\n                            value: m.chatFontSize')]:
+        if transformed.count(old)!=1:raise ValueError('Unexpected Signal font setting')
+        transformed=transformed.replace(old,new)
     testfile = tmp/'main.js'
     testfile.write_bytes(transformed)
     subprocess.run(['node','--check',str(testfile)],check=True)

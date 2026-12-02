@@ -1,6 +1,6 @@
 # Original 1.6.9 shell + Signal Desktop 8.36.0 candidate
 
-The installer is built **from the staged adapted application**. Do not run the donor's build entry point after assembly: it prepares an entirely different product. The separate artifact version is 1.8.1. The three old hard-coded display labels are updated before packaging and individually checked against the pinned/adapted file bytes; no other change is allowed in this stamping step. Signal's version remains 8.36.0. These scripts publish nothing.
+The installer is built **from the staged adapted application**. Do not run the donor's build entry point after assembly: it prepares an entirely different product. The separate artifact version is 1.8.2. The three old hard-coded display labels are updated before packaging and individually checked against the pinned/adapted file bytes; no other change is allowed in this stamping step. Signal's version remains 8.36.0. These scripts publish nothing.
 
 On an Apple Silicon Mac or x64 Windows runner, use the same inputs as original-shell-836.yml: checkout this commit with Git history and core.autocrlf=false, then checkout 9915aa5b18c20661e57eaa914b3f0bbda5064879 at .upstream-inputs. The source ZIP includes the three exact Git snapshots; restore.py checks out both worktrees offline. Install Git, Python 3.11+ and the workflow's Node 24, Xcode CLI utilities/Swift on macOS or .NET Framework C# compiler, PowerShell and 7-Zip on Windows. The first build needs network access for pinned packaging tools and native/platform dependencies.
 

@@ -11,6 +11,17 @@ module.exports=function workspace({electron:E,accounts,getRoot,entry,workspaceFo
  function track(owner,g){
   const root=getRoot();if(!live(root)||root.webContents!==owner||!g||g.isDestroyed()||g.getType()!=='webview')return false;
   const id=workspaceForSession(g.session);if(typeof id!=='string'||!guestID.test(id))return false;
+  if(byID.get(id)===g&&byContents.get(g.id)===g)return true;
+  if(id.startsWith('whatsapp-'))g.on('context-menu',(event,params)=>{
+   if(!validGuest(g)||event.defaultPrevented)return;
+   const valid=()=>live(root)&&validGuest(g),items=[],flags=params.editFlags||{};
+   const add=(label,fn)=>items.push({label,click:()=>{if(valid())fn()}});
+   if(params.selectionText?.trim()||flags.canCopy)add('复制文字',()=>g.copy());
+   if(params.mediaType==='image'&&params.hasImageContents)add('复制图片',()=>g.copyImageAt(params.x,params.y));
+   if(params.isEditable){if(flags.canCut)add('剪切',()=>g.cut());if(flags.canPaste)add('粘贴',()=>g.paste());if(flags.canSelectAll)add('全选',()=>g.selectAll())}
+   if(!items.length)return;
+   event.preventDefault();E.Menu.buildFromTemplate(items).popup({window:root});
+  });
   const old=byID.get(id),wcID=g.id;if(old&&old!==g)byContents.delete(old.id);byContents.set(wcID,g);byID.set(id,g);
   g.once('destroyed',()=>{if(byID.get(id)===g)byID.delete(id);if(byContents.get(wcID)===g)byContents.delete(wcID)});return true;
  }

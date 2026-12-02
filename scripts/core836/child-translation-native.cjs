@@ -16,11 +16,11 @@ async function evaluate(page,contextId,expression,stage){const r=await page.rpc(
  await new Promise((ok,fail)=>{server.once('error',fail);server.listen(0,'127.0.0.1',ok)});
  const url='http://127.0.0.1:'+server.address().port;
  const [initial]=await listing(),main=await connect(initial),ctx=await until(()=>main.ownContext(),15000,'Main renderer context missing');
- const config={translationPools:{primary:[{provider:'libre',endpoint:url,enabled:true}],backup:[]},chatTranslationProvider:'libre',inputTranslationProvider:'libre',autoTranslateIncoming:true,backTranslationEnabled:true,targetLanguage:'en'};
+ const config={chatFontSize:6,translationPools:{primary:[{provider:'libre',endpoint:url,enabled:true}],backup:[]},chatTranslationProvider:'libre',inputTranslationProvider:'libre',autoTranslateIncoming:true,backTranslationEnabled:true,targetLanguage:'en'};
  const cfg=await evaluate(main,ctx,'window.SignalContext.caishengSetTranslationConfig('+JSON.stringify(config)+')','saving test-only provider');assert.equal(cfg?.ok,true);
  const id='signal-translation-fixture';assert.equal(await main.selectChild(id),true);const pages=new Map();
  const [child,childCtx]=await until(async()=>{for(const row of await listing()){if(row.id===initial.id)continue;let p=pages.get(row.id);if(!p){p=await connect(row);pages.set(row.id,p)}const c=await p.childContext(id);if(c)return [p,c]}},75000,'Child context missing');
- const seeded=await evaluate(child,childCtx,'window.SignalContext.caishengGetTranslationConfig()','reading child settings');assert.equal(seeded.translationPools.primary[0].endpoint,url);
+ const seeded=await evaluate(child,childCtx,'window.SignalContext.caishengGetTranslationConfig()','reading child settings');assert.equal(seeded.translationPools.primary[0].endpoint,url);assert.equal(seeded.chatFontSize,6);
  for(const [i,[source,[target,expected]]] of [...phrases].entries()){
   const payload={text:source,targetLanguage:target,purpose:i===2?'input':'chat',localMessageRecord:true,messageId:'fixture-'+i,provider:'libre'};
   const got=await evaluate(child,childCtx,'window.SignalContext.caishengTranslate('+JSON.stringify(payload)+')','translation '+i);assert.equal(got?.text,expected);

@@ -15,6 +15,13 @@ let raw=process.argv[2];if(!raw)throw Error('expected linked factory module');co
  function guest(id,seq,domain){const p='persist:caisheng-'+id;const session=s(p);ws.set(session,id);const g=new EventEmitter();Object.assign(g,{id:seq,session,getType:()=>'webview',mainFrame:{url:'https://'+domain},getURL:()=>'https://'+domain,isDestroyed:()=>false,stop(){ops.push(['stop',seq])},reload(){ops.push(['reload',seq])},executeJavaScript:async js=>vm.runInNewContext(js,{document:{querySelectorAll:()=>[{innerText:'Unread 17',children:[1],getAttribute:()=>''}]}})});return g}
  const a=guest('whatsapp-aaa',11,'web.whatsapp.com'),b=guest('telegram-bbb',12,'web.telegram.org'),other=guest('whatsapp-ccc',13,'web.whatsapp.com');
  assert.equal(api.track(root.webContents,a),true);assert.equal(api.track(root.webContents,b),true);assert.equal(api.track({},other),false);
+ assert.equal(api.track(root.webContents,a),true);assert.equal(a.listenerCount('context-menu'),1);
+ const actions=[];a.copyImageAt=(x,y)=>actions.push([a.id,x,y]);a.paste=()=>actions.push(['paste',a.id]);
+ const context={preventDefault(){this.prevented=true}};
+ a.emit('context-menu',context,{mediaType:'image',hasImageContents:true,x:9,y:7});assert(context.prevented);assert.equal(scope.window,root);currentMenu[0].click();
+ a.emit('context-menu',context,{isEditable:true,editFlags:{canPaste:true}});currentMenu[0].click();assert.deepEqual(actions,[[11,9,7],['paste',11]]);
+ assert.equal(b.listenerCount('context-menu'),0);
+
  for(const [menu,values] of [['show-add-menu',['signal','whatsapp','telegram']],['show-account-menu',['edit','refresh','upload','open','delete']]]){
   for(let i=0;i<values.length;i++){const promised=call(menu,owner);assert.equal(scope.window,root);currentMenu[2+i].click();scope.callback();assert.equal(await promised,values[i])}
   const dismissed=call(menu,owner);scope.callback();assert.equal(await dismissed,null);

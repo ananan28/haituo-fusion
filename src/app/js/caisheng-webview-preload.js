@@ -175,8 +175,8 @@ function applyChatColor() {
     forceWhatsAppDarkTheme();
     let style = document.getElementById("haituo-native-message-appearance");
     if (!style) {style=document.createElement("style");style.id="haituo-native-message-appearance";(document.head||document.documentElement).append(style);}
-    const text = '#main .selectable-text,#main [data-testid="selectable-text"],#main [data-testid="msg-text"],#main [data-testid="conversation-text"],.haituo-wa-message-translation,.haituo-voice-result';
-    const size=Math.max(12,Math.min(24,Number(settings.chatFontSize)||15));
+    const text = (isTelegram()?'.bubbles .message .translatable-message,.Message .text-content,.message-list-item .text-content,':'')+'#main .selectable-text,#main [data-testid="selectable-text"],#main [data-testid="msg-text"],#main [data-testid="conversation-text"],.haituo-wa-message-translation,.haituo-voice-result';
+    const size=Math.max(6,Math.min(24,Number(settings.chatFontSize)||15));
     let css=`${text}{font-size:${size}px!important;line-height:1.4!important}`;
     if (/^#[0-9a-f]{6}$/i.test(settings.chatTextColor||"")) css+=`${text},#main .selectable-text *,#main [data-testid="selectable-text"] *{color:${settings.chatTextColor}!important;-webkit-text-fill-color:${settings.chatTextColor}!important}`;
     for (const [direction,color] of [["incoming",settings.incomingBubbleColor],["outgoing",settings.outgoingBubbleColor]]) {
@@ -1933,8 +1933,8 @@ else document.addEventListener('DOMContentLoaded',haituoObserveTranslatorLayout,
 // HAITUO_CHAT_PREVIEW_START
 function haituoInstallChatHoverPreview({ document, window, translate, delayMs = 650 }) {
     const rows = isTelegram()
-        ? '.chatlist .chatlist-chat,.chatlist-chat,.chatlist a[href],[class*="chatlist-chat"]'
-        : '#pane-side [role="row"],#pane-side [role="listitem"],#pane-side [data-testid="cell-frame-container"],[data-testid="chat-list"] [role="row"],[aria-label="Chat list"] [role="row"],[aria-label="聊天列表"] [role="row"]';
+        ? '.chatlist .chatlist-chat,.chatlist-chat,.chatlist a[href],[class*="chatlist-chat"],#LeftColumn .ListItem.Chat,#LeftColumn .chat-item-clickable,.chatlist [data-peer-id]'
+        : '#pane-side [data-testid="chat-list-item"],#pane-side [role="row"],#pane-side [role="listitem"],#pane-side [data-testid="cell-frame-container"],[data-testid="chat-list"] [role="row"],[aria-label="Chat list"] [role="row"],[aria-label="聊天列表"] [role="row"]';
     const cache = new Map(), pending = new Map(), nativeTitles = new Map();
     let active, snapshot, timer, popup, sequence = 0, observer;
     const textOf = node => {
@@ -1945,8 +1945,8 @@ function haituoInstallChatHoverPreview({ document, window, translate, delayMs = 
     };
     function read(row) {
         if (isTelegram()) {
-            const name = String(row.querySelector('.peer-title')?.textContent || '').replace(/\u200e|\u200f/gu, '').trim();
-            const node = row.querySelector('.row-subtitle,.subtitle,.dialog-subtitle,[class*="subtitle" i]');
+            const name = String(row.querySelector('.peer-title,.fullName,.chat-title,.title h3')?.textContent || '').replace(/\u200e|\u200f/gu, '').trim();
+            const node = row.querySelector('.last-message,.last-message-summary,.row-subtitle,.subtitle,.dialog-subtitle,[class*="subtitle" i]');
             const text = String(node?.textContent || '').replace(/\u200e|\u200f/gu, '').trim();
             if (!name || !text) return null;
             // 草稿与"正在输入"属于未发送内容，不进悬停翻译。
@@ -1958,7 +1958,12 @@ function haituoInstallChatHoverPreview({ document, window, translate, delayMs = 
         const secondary = row.querySelector('[data-testid="cell-frame-secondary"], [data-testid="chat-list-subtitle"]');
         let node = [...nativeTitles.keys()].find(el => secondary?.contains(el)) || secondary?.querySelector('span[title],span[dir="auto"],[dir="auto"]') || secondary;
         if (!node) node = [...row.querySelectorAll('span[title]'),...nativeTitles.keys()].filter(el => row.contains(el) && el !== heading && !heading?.contains(el) && textOf(el) !== name && !/^\d{1,2}:\d{2}$|^\d+$/u.test(textOf(el))).at(-1);
+        if (!node) node = [...row.querySelectorAll('[dir="auto"],[dir="ltr"]')].filter(el =>
+            !el.contains(heading) && el !== heading && !heading?.contains(el) && !el.querySelector('[dir]') &&
+            !el.closest('time,[data-icon],[data-testid="cell-frame-title"],[data-testid="cell-frame-primary"]') &&
+            textOf(el) && textOf(el)!==name && !/^\d+(?:[:.]\d+)?$/u.test(textOf(el))).at(-1);
         const text = textOf(node);
+        if (/^(?:草稿[:：]|Draft:|正在输入|typing…)/iu.test(text)) return null;
         return text ? { text, name, node, key: name + '\0' + text } : null;
     }
     const valid = (row, data, id) => sequence === id && active === row && row.isConnected && read(row)?.key === data.key;
@@ -2041,7 +2046,7 @@ function haituoInstallChatHoverPreview({ document, window, translate, delayMs = 
     }
     let observedList, listObserver, rootObserver, scanTimer;
     function scanList() {
-        const list = document.querySelector(isTelegram() ? '.chatlist' : '#pane-side,[aria-label="Chat list"],[aria-label="聊天列表"]');
+        const list = document.querySelector(isTelegram() ? '.chatlist,#LeftColumn' : '#pane-side,[data-testid="chat-list"],[aria-label="Chat list"],[aria-label="聊天列表"]');
         if (!list) return;
         for (const row of list.querySelectorAll(rows)) {
             const data = read(row);
@@ -2054,7 +2059,7 @@ function haituoInstallChatHoverPreview({ document, window, translate, delayMs = 
     const scheduleScan = () => { if (!scanTimer) scanTimer = setTimeout(() => { scanTimer = undefined; scanList(); }, 150); };
     if (document.documentElement) {
         rootObserver = new window.MutationObserver(() => {
-            const list = document.querySelector(isTelegram() ? '.chatlist' : '#pane-side,[aria-label="Chat list"],[aria-label="聊天列表"]');
+            const list = document.querySelector(isTelegram() ? '.chatlist,#LeftColumn' : '#pane-side,[data-testid="chat-list"],[aria-label="Chat list"],[aria-label="聊天列表"]');
             if (list && list !== observedList) {
                 listObserver?.disconnect();
                 listObserver = new window.MutationObserver(scheduleScan);
@@ -2138,6 +2143,10 @@ function haituoInstallChatHoverPreview({ document, window, translate, delayMs = 
         if (!valid(row,data,id)) return;
         const messages = messagesFor(row, data);
         const boxes = create(data, messages);
+        if (isTelegram() && settings.telegramTranslationEnabled !== true) {
+            for (const box of boxes) box.textContent='未开启 Telegram 翻译';
+            position();return;
+        }
         for (let i = 0; i < messages.texts.length; i += 1) {
             const text = messages.texts[i];
             if (cache.has(text)) { boxes[i].textContent = cache.get(text); position(); continue; }
@@ -2188,8 +2197,22 @@ function haituoInstallChatHoverPreview({ document, window, translate, delayMs = 
 }
 // HAITUO_CHAT_PREVIEW_END
 
+// Retain WhatsApp's own actions and selection menus. Plain bubble text may sit
+// outside the site's context-menu trigger; explicitly open that message's own menu.
+function haituoMessageContext(event) {
+    if (event.defaultPrevented || !isWhatsApp()) return;
+    const target=event.target;
+    if(!target?.closest || target.closest('input,textarea,[contenteditable]:not([contenteditable="false"]),img,video,a,button,[role="button"],[role="menu"],[role="menuitem"]') || window.getSelection()?.toString().trim())return;
+    const bubble=target.closest('#main [data-id], [data-testid="conversation-panel-wrapper"] [data-id]');
+    if(!bubble)return;
+    const icon=bubble.querySelector('[data-testid="msg-menu"],[data-icon="down-context"],[data-icon="down-context-filled"]');
+    const button=icon?.closest('button,[role="button"]');
+    if(!button||!bubble.contains(button)||button.disabled||button.getAttribute('aria-disabled')==='true')return;
+    event.preventDefault();button.click();
+}
+window.addEventListener('contextmenu',haituoMessageContext);
 function haituoChatPreviewWanted() {
-    return location.hostname === 'web.whatsapp.com' || (isTelegram() && settings.telegramTranslationEnabled === !0);
+    return location.hostname === 'web.whatsapp.com' || isTelegram();
 }
 
 function haituoSyncChatPreview() {
