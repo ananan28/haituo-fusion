@@ -2252,6 +2252,14 @@ function installMain(ctx) {
     const incoming = eventOrPayload && typeof eventOrPayload === "object" && !("sender" in eventOrPayload) ? eventOrPayload : maybePayload;
     if (!incoming || typeof incoming != "object") throw Error(`Signal 窗口参数无效`);
     if (incoming.id !== null && (typeof incoming.id != "string" || !PROFILE_ID.test(incoming.id))) throw Error(`Signal 账号标识无效`);
+    return applyAccountFrame(incoming);
+  }
+
+  /* The one geometry authority. `caisheng:sync-signal-profile` and `caisheng:sync-web-workspace` both end here, so a
+   * pane cannot be positioned by one route and hidden by the other: whichever id lands in `selectedAccount` is the
+   * pane bridge.syncVisibility raises, and every pane not named is put under and hidden by the same pass.
+   */
+  function applyAccountFrame(incoming) {
     for (const key of [ "x", "y", "width", "height" ]) {
       if (typeof incoming[key] != "number" || !Number.isFinite(incoming[key])) throw Error(`Signal 窗口 ${key} 无效`);
     }
@@ -2268,6 +2276,145 @@ function installMain(ctx) {
     bridge.syncVisibility(next.id);
     windowGlue && windowGlue.tick();
     return { ok: true };
+  }
+
+  /* ------------------------------------------- web accounts on the same pane machinery as Signal
+   * 1.6.9 hosted WhatsApp and Telegram in `<webview>` guests inside the shell page. That model is not reachable on
+   * this core, and the reason is outside our code: measured on the shipped build (CDP against the live shell page),
+   * a bare `<webview src="https://example.com">` appended to that document gets its shadow root and its iframe but
+   * never issues an attach — no `guestinstance`, no instance id, and not one `will-attach-webview` line in the
+   * main-process log, while the window does carry this layer's listener. The binary still contains
+   * `setupWebView`/`attachGuestInstance`, but the strings the old attach path is named after
+   * (`view-attach`/`guestinstance`/`did-attach-inner`) are absent from it entirely: Electron moved the path and the
+   * tag no longer completes the handshake in this page. A blank rectangle is not a product, so a web account is now
+   * one more embedded pane — the same `WebContentsView`, the same `selectedAccount` geometry, the same
+   * raise/park/hide ladder that the user confirmed does not detach.
+   *
+   * What is deliberately NOT rewritten is the hardening. `openWebWorkspace` runs the production
+   * `haituoAttachWebviewHandler` (the same function `will-attach-webview` is wired to, and the one
+   * scripts/wa-attach-handler.test.cjs pins) against a synthetic attach event, and builds the view out of the
+   * webPreferences that handler writes. Partition naming, the WhatsApp UA and header rewrites, the per-workspace
+   * canvas key, `--caisheng-web-workspace`, the session permission handlers and `haituo-wa-bootstrap` all stay in
+   * that one place; if the handler refuses the src/partition pair, there is no pane.
+   */
+  const WEB_ID = /^(whatsapp|telegram)-[a-zA-Z0-9_-]{1,64}$/u;
+  const WEB_HOST_PLATFORM = { "web.whatsapp.com": "whatsapp", "web.telegram.org": "telegram" };
+  const webPanes = new Map;
+  function openWebWorkspace(payload) {
+    const id = String(payload?.id || "");
+    const match = WEB_ID.exec(id);
+    if (!match) throw Error(`网页账号标识无效`);
+    const live = views.get(id);
+    if (live && !live.webContents?.isDestroyed?.()) {
+      webPanes.set(id, live);
+      return { ok: true, contentsId: live.webContents.id, reused: true };
+    }
+    let url;
+    try {
+      url = new URL(String(payload?.url || ""));
+    } catch {
+      throw Error(`网页账号地址无效`);
+    }
+    const platform = WEB_HOST_PLATFORM[url.hostname];
+    if (!platform || platform !== match[1]) throw Error(`网页账号地址不在允许清单内`);
+    const partition = `persist:caisheng-${platform}-${id}`;
+    if (payload?.partition && String(payload.partition) !== partition) throw Error(`网页账号分区与账号不匹配`);
+    if (platform === "whatsapp") url.searchParams.set("haituoWorkspace", id);
+    const prefs = {};
+    let refused = false;
+    const accepted = attachWebview({ preventDefault: () => { refused = true } }, prefs, { src: url.href, partition });
+    if (refused || !accepted) throw Error(`网页账号未通过挂载校验`);
+    // The handler writes what a guest needs; a pane additionally has to stay live while it sits under another
+    // account on the rail, which is what backgroundThrottling=false buys (and what the old `webpreferences`
+    // attribute on the tag asked for, verbatim).
+    prefs.partition = partition;
+    prefs.backgroundThrottling = false;
+    const view = new electron.WebContentsView({ webPreferences: prefs });
+    const contents = view.webContents;
+    const contentsId = contents.id;
+    const openedAt = Date.now();
+    views.set(id, view);
+    webPanes.set(id, view);
+    sender.set(contentsId, id);
+    ctx.webContentsByWorkspace?.set?.(id, contents);
+    view.__haituoVisible = false;
+    view.__haituoWebWorkspace = id;
+    contents.__haituoPartition = partition;
+    contents.__haituoChildProfile = null;
+    // Gesture stamps and the host allowlist for the guest's own navigations, taken from the same function
+    // `did-attach-webview` feeds a real guest.
+    trackWebviewGuest(null, contents);
+    const root = mainWindow();
+    if (root && !root.isDestroyed() && root.contentView) {
+      stackPane(root.contentView, view, selectedAccount?.id === id ? undefined : 0, log, id);
+    }
+    contents.on("dom-ready", () => log.info(`web pane (${id}) dom-ready: url=${String(contents.getURL?.() || "").slice(0, 90)}, sinceOpenMs=${Date.now() - openedAt}`));
+    contents.on("did-fail-load", (_event, code, description, validatedUrl) => log.warn(`web pane (${id}) could not load: ${code} ${description} url=${String(validatedUrl || "").slice(0, 90)}`));
+    contents.on("render-process-gone", (_event, details) => log.warn(`web pane (${id}) renderer went away: ${details?.reason} code=${details?.exitCode}`));
+    contents.once("destroyed", () => {
+      sender.delete(contentsId);
+      if (views.get(id) === view) views.delete(id);
+      webPanes.delete(id);
+      if (ctx.webContentsByWorkspace?.get?.(id) === contents) ctx.webContentsByWorkspace.delete(id);
+    });
+    contents.loadURL(url.href).catch(error => log.error(`web pane (${id}) loadURL failed: ${error?.message ?? error}`));
+    log.info(`web pane (${id}) created: partition=${partition} preload=${String(prefs.preload || "").split(/[\\/]/u).pop() || "(none)"} sandbox=${prefs.sandbox === true} url=${url.href.slice(0, 90)}`);
+    return { ok: true, contentsId };
+  }
+
+  /* caisheng:sync-web-workspace — the rail picked a WhatsApp/Telegram account. Same rectangle contract as
+   * sync-signal-profile, and it is the route that brings the pane onto the rail: opening is idempotent, so a tab
+   * clicked twice does not build a second view.
+   */
+  function syncWebWorkspace(eventOrPayload, maybePayload) {
+    const incoming = eventOrPayload && typeof eventOrPayload === "object" && !("sender" in eventOrPayload) ? eventOrPayload : maybePayload;
+    if (!incoming || typeof incoming != "object") throw Error(`网页账号窗口参数无效`);
+    openWebWorkspace(incoming);
+    return applyAccountFrame(incoming);
+  }
+
+  function closeWebWorkspace(eventOrPayload, maybePayload) {
+    const id = typeof eventOrPayload === "string" ? eventOrPayload : String(maybePayload?.id || "");
+    const view = views.get(id);
+    if (!view) return { ok: true, closed: false };
+    if (selectedAccount?.id === id) {
+      selectedAccount = { ...selectedAccount, id: null };
+      bridge.syncVisibility(null, "web-closed");
+    }
+    try {
+      mainWindow()?.contentView?.removeChildView(view);
+    } catch {}
+    webPanes.delete(id);
+    views.delete(id);
+    const contents = view.webContents;
+    if (contents && !contents.isDestroyed()) {
+      sender.delete(contents.id);
+      if (ctx.webContentsByWorkspace?.get?.(id) === contents) ctx.webContentsByWorkspace.delete(id);
+      contents.close();
+    }
+    return { ok: true, closed: true };
+  }
+
+  /* caisheng:scan-web-workspaces — the shell polls this instead of owning guest nodes, so unread badges come from the
+   * same `get-web-unread-count` the 1.6.9 sweep called, and a pane whose renderer died shows up as unreachable here
+   * rather than as a permanently stale number on the rail.
+   */
+  function scanWebWorkspaces() {
+    const out = [];
+    for (const [ id, view ] of webPanes) {
+      const contents = view?.webContents;
+      if (!contents || contents.isDestroyed()) {
+        webPanes.delete(id);
+        continue;
+      }
+      let state = "loading";
+      try {
+        state = contents.isLoading() ? "loading" : "ready";
+      } catch {}
+      const filed = contents.__haituoUnreadReport;
+      out.push({ id, contentsId: contents.id, state, unread: filed || undefined, url: String(contents.getURL?.() || "").slice(0, 120) });
+    }
+    return { ok: true, panes: out };
   }
 
   /* ------------------------------------------------ haituo-child-panes: this process's own account of a pane
@@ -2432,8 +2579,7 @@ function installMain(ctx) {
     });
     guest.on("ipc-message", (_e, channel) => {
       channel === `haituo-user-gesture` && (guest.haituoLastGestureAt = Date.now());
-    });
-    guest.on("will-navigate", (navEvent, url) => {
+    });    guest.on("will-navigate", (navEvent, url) => {
       let parsed;
       try {
         parsed = new URL(url);
@@ -2569,11 +2715,37 @@ function installMain(ctx) {
   registerChannel("handle", `caisheng:refresh-signal-profile`, refreshProfile);
   registerChannel("handle", `haituo-child-invoke`, childInvoke);
   registerChannel("on", `haituo-child-send`, childSend);
+  /* A guest's own page reports gestures with ipcRenderer.send, and only a webview additionally mirrors that as an
+   * `ipc-message` on the host. An embedded pane has no host, so the mic gate would only ever see
+   * before-input-event; this covers the record-button click the preload watches for. */
+  registerChannel("on", `haituo-user-gesture`, event => {
+    event?.sender && !event.sender.isDestroyed?.() && (event.sender.haituoLastGestureAt = Date.now());
+  });
+  /* An account in a pane reports its badge to ipcMain, and this seam has no main-to-shell event bus to carry it
+   * the rest of the way, so the report is filed on the contents and the rail reads it out of
+   * `caisheng:scan-web-workspaces` on its next 1.8 s sweep. Only the contents that owns the id may file it, which
+   * is the same rule haituo-web-routes' webUnreadDirect applies to a guest. */
+  registerChannel("on", `caisheng:web-unread-direct`, (event, payload) => {
+    const contents = event?.sender;
+    if (!contents || contents.isDestroyed?.() || !payload?.id) return;
+    const id = String(payload.id);
+    const registered = ctx.webContentsByWorkspace?.get?.(id);
+    if (registered && registered !== contents) return;
+    contents.__haituoUnreadReport = {
+      id, count: Number(payload.count) || 0, increased: Boolean(payload.increased),
+      stableZero: Boolean(payload.stableZero), archivedExcluded: Boolean(payload.archivedExcluded), at: Date.now(),
+    };
+  });
 
   registerRoute(`launch-signal-profile`, payload => launchProfile(payload?.id ?? payload));
   registerRoute(`stop-signal-profile`, payload => stopProfile(payload?.id ?? payload));
   registerRoute(`sync-signal-profile`, payload => syncProfile(null, payload));
   registerRoute(`refresh-signal-profile`, payload => refreshProfile(payload?.id ?? payload));
+  registerRoute(`open-web-workspace`, payload => openWebWorkspace(payload));
+  registerRoute(`sync-web-workspace`, payload => syncWebWorkspace(null, payload));
+  registerRoute(`close-web-workspace`, payload => closeWebWorkspace(payload?.id ?? payload));
+  registerRoute(`scan-web-workspaces`, () => scanWebWorkspaces());
+  registerRoute(`focus-web-workspace`, payload => (bridge.focus(String(payload?.id || "")), { ok: true }));
   registerRoute(`child-invoke`, (payload, event) => childInvoke(event, payload));
   registerRoute(`child-send`, (payload, event) => (childSend(event, payload), { ok: true }));
   registerRoute(`child-accounts`, () => ({ accounts: [...children.keys()].filter(id => children.get(id)?.connected) }));

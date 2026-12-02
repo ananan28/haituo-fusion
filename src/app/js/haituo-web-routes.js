@@ -489,7 +489,11 @@ function install(ctx) {
     const contentsId = typeof body == "object" && body ? body.contentsId : body;
     guardOrigin(originOf(event, body));
     const contents = webContentsApi.fromId(Number(contentsId));
-    if (!contents || contents.isDestroyed() || contents.getType() !== "webview") throw Error(`网页账号不存在或尚未加载`);
+    // The account is whichever web contents this layer registered for that id, which since the pane rewrite is an
+    // embedded view rather than a <webview> guest (see haituo-child-routes openWebWorkspace). The type test stays
+    // for callers that only know a contents id.
+    const hosted = contents && !contents.isDestroyed() && (contents.getType() === "webview" || [...webContentsByWorkspace.values()].includes(contents));
+    if (!hosted) throw Error(`网页账号不存在或尚未加载`);
     contents.reload();
     return { ok: true };
   }

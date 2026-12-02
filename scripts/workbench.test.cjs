@@ -345,7 +345,7 @@ function boot(options = {}) {
 
 const shellOf = api => api.dom.document.querySelector('.CaishengPlatformShell');
 const tabOf = (api, id) => api.dom.document.querySelector('button[data-caisheng-tab-workspace="' + id + '"]');
-const guestOf = (api, id) => api.dom.document.querySelector('webview[data-caisheng-workspace="' + id + '"]');
+const guestOf = (api, id) => api.dom.document.querySelector('[data-caisheng-workspace="' + id + '"]');
 // An array built inside the vm is that realm's Array, and assert.deepEqual (strict) compares prototypes, so a
 // list crossing the seam reads as identical yet never equals a host literal. Re-home it before comparing.
 const hostList = list => Array.prototype.slice.call(list || []);
@@ -456,29 +456,40 @@ test('a failed launch says so on screen instead of going quiet', async () => {
   assert.match(error.textContent, /没有可用的 Signal 数据目录/u, 'the real reason travels, not a generic toast');
 });
 
-test('guests get the child domain’s partition, the pinned user agent and the workspace tag', async () => {
+test('a web account is one embedded pane, opened with the child partition and the workspace tag', async () => {
+  /* What changed and what did not. A <webview> guest is unreachable on this core — measured, not assumed: the tag
+   * builds its shadow root and iframe, then never attaches, and the main process sees no will-attach-webview at
+   * all, so every web account was a white rectangle. The account now lives in the same WebContentsView machinery a
+   * Signal child uses. Everything that made a 1.6.9 guest *itself* — the persist:caisheng-<platform>-<id> partition
+   * the login is stored in, the WhatsApp workspace tag the preload reads its account name from, one host per
+   * account, only the selected one painted — is still required here, by these lines. */
   const api = boot();
   const whatsapp = api.Haituo.workbench.add('whatsapp');
   const telegram = api.Haituo.workbench.add('telegram');
   await api.flush();
   for (const [id, platform, url] of [[whatsapp, 'whatsapp', 'https://web.whatsapp.com/?lang=zh_CN&haituoWorkspace=' + whatsapp],
     [telegram, 'telegram', 'https://web.telegram.org/k/']]) {
-    const guest = guestOf(api, id);
-    assert.ok(guest, platform + ' accounts are hosted in a <webview>, as in 1.6.9');
-    assert.equal(guest.getAttribute('partition'), 'persist:caisheng-' + platform + '-' + id);
-    assert.equal(guest.getAttribute('useragent'), workbench.GUEST_USER_AGENT,
-      'haituo-web-routes.js rewrites the outbound UA to this string; both halves must agree');
-    assert.equal(guest.getAttribute('allowpopups'), 'true', 'a login flow that opens a popup has to stay in the app');
-    assert.equal(guest.getAttribute('webpreferences'), 'backgroundThrottling=no', 'a backgrounded account still counts unread');
-    assert.ok(String(guest.getAttribute('src')).startsWith(url.split('?')[0]), 'src is the platform start URL');
-    if (platform === 'whatsapp') assert.equal(guest.getAttribute('src'), url,
+    const slot = guestOf(api, id);
+    assert.ok(slot, platform + ' accounts keep the slot in the account area, same class the layout sheet hides');
+    assert.equal(slot.getAttribute('class'), 'CaishengPlatformShell__webview');
+    const opened = api.payloadsFor('open-web-workspace').filter(payload => payload.id === id);
+    assert.equal(opened.length, 1, id + ' is asked for exactly one pane however many renders the queue runs through');
+    assert.equal(opened[0].partition, 'persist:caisheng-' + platform + '-' + id,
+      'the partition the login lives in is unchanged by the move off <webview>');
+    assert.ok(String(opened[0].url).startsWith(url.split('?')[0]), 'url is the platform start URL');
+    if (platform === 'whatsapp') assert.equal(opened[0].url, url,
       '1.6.9 marked a WhatsApp guest by URL so the guest preload can name its account');
-    else assert.equal(guest.getAttribute('src'), url, 'Telegram keeps its own URL untouched');
-    assert.equal(guest.getAttribute('data-haituo-active'), id === telegram ? 'true' : 'false',
-      'only the selected guest is visible; the layout file hides the rest');
+    else assert.equal(opened[0].url, url, 'Telegram keeps its own URL untouched');
+    assert.equal(slot.getAttribute('data-haituo-active'), id === telegram ? 'true' : 'false',
+      'only the selected account is visible; the layout file hides the rest');
+    const positioned = api.payloadsFor('sync-web-workspace').filter(payload => payload.id === id);
+    assert.ok(positioned.length, id + ' is put on the rail by geometry — a rectangle nobody positions is the bug this test exists for');
+    assert.equal(typeof positioned[0].x, 'number');
+    assert.equal(typeof positioned[0].height, 'number');
   }
-  const sync = api.payloadFor('sync-signal-profile');
-  assert.equal(sync.id, null, 'a web guest is not a native profile, so nothing is positioned');
+  assert.equal(api.payloadsFor('sync-signal-profile').some(payload => payload.id === telegram), false,
+    'a web account id is not a Signal profile id, so it never goes to the profile route');
+  assert.equal(api.payloadsFor('close-web-workspace').length, 0, 'mounting the rail does not tear down the panes it just made');
 });
 
 test('web accounts are painted one at a time, and every one of them is painted', async () => {
@@ -493,14 +504,16 @@ test('web accounts are painted one at a time, and every one of them is painted',
       { id: 'whatsapp-c', platformId: 'whatsapp', label: 'C', createdAt: 3 },
     ],
   });
-  assert.equal(api.dom.document.querySelectorAll('webview').length, 0,
+  assert.equal(api.payloadsFor('open-web-workspace').length, 0,
     'the rail does not open three browsers the moment it mounts');
   await api.flush();
   const state = api.Haituo.workbench.state;
   for (const id of ['whatsapp-a', 'telegram-b', 'whatsapp-c']) {
     assert.ok(hostList(state.loaded).includes(id), id + ' is reached by the queue, not left unpainted forever');
     assert.ok(hostList(state.guestReady).includes(id), id + ' leaves the loading slot so the next one can start');
-    assert.ok(guestOf(api, id), id + ' has its <webview> once loaded');
+    assert.ok(guestOf(api, id), id + ' has its slot once loaded');
+    assert.equal(api.payloadsFor('open-web-workspace').filter(payload => payload.id === id).length, 1,
+      id + ' got exactly one pane from the queue');
   }
   assert.equal(hostList(state.loaded).length, 3, 'the install account is not in a queue it cannot use');
 });

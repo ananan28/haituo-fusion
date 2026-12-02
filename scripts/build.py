@@ -169,7 +169,13 @@ def node_parses_await_using():
         probe = ROOT/'.build/node-syntax-probe.js'
         probe.parent.mkdir(parents=True, exist_ok=True)
         probe.write_text('async function h(){await using x={async [Symbol.asyncDispose](){}}};h();',encoding='utf-8')
-        _NODE_GRAMMAR = subprocess.run([shutil.which('node') or 'node','--check',str(probe)],capture_output=True).returncode == 0
+        # A machine with no node on PATH (a desktop checkout, which is where most of this is read) has to answer
+        # "this toolchain cannot parse-check" rather than raise: the byte hash below is the check that matters,
+        # and it ran to completion on every one of those machines until this probe was added.
+        try:
+            _NODE_GRAMMAR = subprocess.run([shutil.which('node') or 'node','--check',str(probe)],capture_output=True).returncode == 0
+        except FileNotFoundError:
+            _NODE_GRAMMAR = False
         probe.unlink()
     return _NODE_GRAMMAR
 

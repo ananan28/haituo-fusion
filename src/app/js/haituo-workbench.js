@@ -206,6 +206,12 @@ const PAGE_FUNCTION = function (profile, bundle) {
     counts: {},
     loaded: [],
     guestReady: [],
+    // A web account is a pane in main now, so the shell keeps the two things it can no longer read off a node:
+    // the contents id main gave back when it built the pane, and the newest unread report that pane filed.
+    paneContents: {},
+    paneAsked: {},
+    paneSeen: {},
+    paneReports: {},
     config: {},
     errors: [],
     ready: false,
@@ -304,29 +310,61 @@ const PAGE_FUNCTION = function (profile, bundle) {
    * (fix204). `forceVisible` keeps a guest painted through the transitions where the rail's own state has not
    * settled yet (add, open, brand click, menu dismiss).
    */
+  /* An embedded pane is native and always paints above this document, so no z-index reaches it: an open overlay
+   * that shares the account rectangle has to have the pane taken off the rail for as long as it is up. The test is
+   * geometric rather than a list of panels, because the settings column reserves part of the same rectangle and a
+   * menu that is wide enough to clear it on a big window can sit on top of it on a small one.
+   */
+  function overlayCoversAccount(column) {
+    if (!content || !content.getBoundingClientRect) return false;
+    const box = content.getBoundingClientRect();
+    const left = (box.x || 0) + Math.max(0, Number(column) || 0);
+    const right = (box.x || 0) + (box.width || 0);
+    const bottom = (box.y || 0) + (box.height || 0);
+    if (right - left <= 0 || bottom - (box.y || 0) <= 0) return false;
+    const lists = document.querySelectorAll('.CaishengPlatformShell__picker,.CaishengPlatformShell__context,#haituo-settings-panel');
+    for (let i = 0; i < lists.length; i++) {
+      const node = lists[i];
+      if (node.hidden) continue;
+      const rect = node.getBoundingClientRect ? node.getBoundingClientRect() : null;
+      if (!rect || !rect.width || !rect.height) continue;
+      if (rect.left < right && left < rect.right && rect.top < bottom && (box.y || 0) < rect.bottom) return true;
+    }
+    return false;
+  }
   function syncTo(id, offset, forceVisible) {
     if (!content) return;
     const targetId = id === undefined ? state.selected : id;
     const item = itemOf(targetId);
     const rect = content.getBoundingClientRect ? content.getBoundingClientRect() : {};
-    const overlayOpen = Boolean(state.context || state.renameId) && !forceVisible;
-    const wanted = !overlayOpen && (forceVisible || !state.home)
-      && item && item.platformId === 'signal' && item.id !== MAIN.id ? item.id : null;
     const column = Math.max(0, Number(offset) || 0);
-    callQuietly('sync-signal-profile', {
+    const overlayOpen = (Boolean(state.context || state.renameId || state.addOpen) || overlayCoversAccount(column)) && !forceVisible;
+    const wanted = !overlayOpen && (forceVisible || !state.home)
+      && item && item.id !== MAIN.id ? item.id : null;
+    // A web account is a pane the same way a Signal child is, but it opens itself and its id is not a profile id,
+    // so it goes to its own route; both routes end in the same geometry authority in main.
+    const webPane = wanted !== null && guestKind(item);
+    const frame = {
       id: wanted,
       x: (rect.x || 0) + column,
       y: rect.y || 0,
       width: Math.max(0, (rect.width || 0) - column),
       height: rect.height || 0,
       keepVisible: !!forceVisible,
-    }).then(result => {
+    };
+    // Only the web route is told what to open: caisheng:sync-signal-profile's payload stays exactly what a
+    // Signal child has always received.
+    if (webPane) {
+      frame.url = startUrlFor(item);
+      frame.partition = partitionOf(item);
+    }
+    callQuietly(webPane ? 'sync-web-workspace' : 'sync-signal-profile', frame).then(result => {
       result && result.ok === false && result.error && report('账号窗口定位失败：' + result.error);
     });
-    Array.prototype.forEach.call(document.querySelectorAll('webview[data-caisheng-workspace]'), node => {
+    Array.prototype.forEach.call(document.querySelectorAll('[data-caisheng-workspace]'), node => {
       const active = (forceVisible || !state.home) && node.getAttribute('data-caisheng-workspace') === targetId;
       node.setAttribute('data-haituo-active', active ? 'true' : 'false');
-      node.style.visibility = active ? 'visible' : 'hidden';
+      node.style.visibility = active && !overlayOpen ? 'visible' : 'hidden';
       node.style.pointerEvents = active && !overlayOpen ? 'auto' : 'none';
     });
     if (!signalSlot) return;
@@ -373,34 +411,38 @@ const PAGE_FUNCTION = function (profile, bundle) {
     if (!next) return;
     pumpTimer = setTimeout(() => markLoaded(next.id), LOAD_STAGGER);
   }
-  function bindGuest(node, item) {
-    if (node.__haituoUnreadEventsBound) return;
-    node.__haituoUnreadEventsBound = true;
-    // 1.6.9 bound the guest's own ipc-message here: the guest preload sends caisheng:unread-count up, and the
-    // badge is written straight onto the tab so a count never waits for a re-render.
-    node.addEventListener('ipc-message', event => {
-      if (!event || event.channel !== 'caisheng:unread-count') return;
-      const payload = (event.args && event.args[0]) || {};
-      applyUnread(Object.assign({ id: item.id }, payload));
+  /* A placeholder rectangle has no events to bind, which is the whole point of the rewrite: the account lives in
+   * main as a pane, and the two facts the shell used to read off the tag (its contents id and its unread reports)
+   * come back from the routes instead. `open` is idempotent in main, so the stagger pump can call it for every
+   * loaded account without building a second renderer for one an earlier pass already started.
+   */
+  function openPane(item) {
+    const id = item.id;
+    if (state.paneContents[id] || state.paneAsked[id]) return Promise.resolve({ ok: true, contentsId: state.paneContents[id] || 0 });
+    state.paneAsked[id] = true;
+    return callQuietly('open-web-workspace', { id, url: startUrlFor(item), partition: partitionOf(item) }).then(result => {
+      if (!result || result.ok === false) {
+        delete state.paneAsked[id];
+        report(item.label + ' 打开失败：' + ((result && result.error) || '主进程未响应'));
+        return result;
+      }
+      state.paneContents[id] = Number(result.contentsId) || 0;
+      // The pump's contract was dom-ready → markReady. A pane that answers with a contents id is already loading,
+      // and the sweep below promotes it once the document is there, so the queue never waits out the 45 s grace.
+      result.reused !== true && markReady(id);
+      return result;
+    }, error => {
+      delete state.paneAsked[id];
+      report(item.label + ' 打开失败：' + ((error && error.message) || error));
+      return null;
     });
-    node.addEventListener('dom-ready', () => {
-      try {
-        node.setAudioMuted && node.setAudioMuted(false);
-      } catch {}
-      markLoaded(item.id);
-      // 1.6.9's onDomReady (slice line 886) pushed the guest straight into qReady, so a guest that finished
-      // loading releases the queue at once instead of waiting out the 45 s grace.
-      markReady(item.id);
-      try {
-        node.executeJavaScript && node.executeJavaScript('window.dispatchEvent(new Event("resize"));document.documentElement.offsetHeight', true);
-      } catch {}
-    });
-    node.addEventListener('did-fail-load', event => {
-      // A guest that never loaded is a hole in the rail, not a blank rectangle: say so, in place, on screen.
-      const code = Number((event && event.errorCode) || 0);
-      const http = Number((event && (event.httpCode || (event.detail && event.detail.httpCode))) || 0);
-      (code < 0 || http >= 400) && report(item.label + ' 打开失败（' + (code || http) + '），点 ↻ 刷新重试');
-    });
+  }
+  function closePane(id) {
+    delete state.paneContents[id];
+    delete state.paneAsked[id];
+    delete state.paneSeen[id];
+    delete state.paneReports[id];
+    callQuietly('close-web-workspace', { id });
   }
   function markLoaded(id) {
     if (state.loaded.indexOf(id) >= 0) return;
@@ -453,24 +495,36 @@ const PAGE_FUNCTION = function (profile, bundle) {
       } else badge && badge.remove();
     });
   }
-  // old 1.6.9's 1.8 s sweep: a guest with no preload-side count is still read out of its own DOM.
+  // old 1.6.9's 1.8 s sweep, now against the pane list main owns. Two badge sources, same precedence as the old
+  // tag: the pane's preload files an authoritative report (with the stable-zero and increased flags the badge
+  // logic needs) and the sweep carries it out; a pane that has nothing filed is read out of its own DOM.
   function scanGuests() {
-    Array.prototype.slice.call(document.querySelectorAll('webview[data-caisheng-workspace]')).forEach(node => {
-      const id = node.getAttribute('data-caisheng-workspace');
-      const item = itemOf(id);
-      if (!guestKind(item)) return;
-      let contentsId = 0;
-      try {
-        contentsId = Number(node.getWebContentsId && node.getWebContentsId());
-      } catch {
-        contentsId = 0;
-      }
-      if (!Number.isFinite(contentsId) || contentsId <= 0) return;
-      call('get-web-unread-count', contentsId).then(value => {
-        const count = Number(value && value.result !== undefined ? value.result : value);
-        Number.isFinite(count) && applyUnread({ id, count: Math.max(0, Math.floor(count)), stableZero: true });
-      }).catch(() => {});
-    });
+    callQuietly('scan-web-workspaces', null).then(result => {
+      const panes = (result && result.panes) || [];
+      const alive = {};
+      panes.forEach(pane => {
+        const id = String((pane && pane.id) || '');
+        const item = itemOf(id);
+        if (!guestKind(item)) return;
+        alive[id] = true;
+        state.paneContents[id] = Number(pane.contentsId) || state.paneContents[id] || 0;
+        if (pane.state === 'ready' && !state.paneSeen[id]) {
+          state.paneSeen[id] = true;
+          markReady(id);
+        }
+        const filed = pane.unread;
+        if (filed && Number(filed.at) > Number(state.paneReports[id] || 0)) {
+          state.paneReports[id] = Number(filed.at);
+          applyUnread({ id, count: filed.count, increased: filed.increased, stableZero: filed.stableZero, archivedExcluded: filed.archivedExcluded });
+          return;
+        }
+        !filed && Number(pane.contentsId) > 0 && call('get-web-unread-count', pane.contentsId).then(value => {
+          const count = Number(value && value.result !== undefined ? value.result : value);
+          Number.isFinite(count) && applyUnread({ id, count: Math.max(0, Math.floor(count)), stableZero: true });
+        }).catch(() => {});
+      });
+      Object.keys(state.paneContents).forEach(id => { alive[id] || delete state.paneContents[id]; });
+    }).catch(() => {});
   }
 
   /* ----------------------------------------------------------------------- state transitions */
@@ -485,10 +539,8 @@ const PAGE_FUNCTION = function (profile, bundle) {
     syncTo(id, state.settingsOpen ? COLUMN : 0, !!(options && options.forceVisible));
   }
   function focusGuest(item) {
-    const guest = document.querySelector('webview[data-caisheng-workspace="' + item.id + '"]');
-    try {
-      guest && guest.focus && guest.focus();
-    } catch {}
+    // The pane is the account: focus is a request to main, which only raises it while it is actually on the rail.
+    callQuietly('focus-web-workspace', { id: item.id });
   }
   function openAccount(item) {
     state.home = false;
@@ -611,27 +663,32 @@ const PAGE_FUNCTION = function (profile, bundle) {
       render();
     }).catch(error => report('清除缓存失败：' + ((error && error.message) || error)));
   }
-  function guestReloadFallback(node, item) {
+  function guestReloadFallback(node, item)
+  {
     let contentsId = 0;
     try {
       contentsId = Number(node.getWebContentsId && node.getWebContentsId());
     } catch {
       contentsId = 0;
     }
+    // A placeholder has no webContents of its own; the id main handed back when it built the pane is the handle.
+    !contentsId && (contentsId = Number(state.paneContents[item.id] || 0));
     if (Number.isFinite(contentsId) && contentsId > 0) {
       return callQuietly('reload-web-contents', signed(contentsId)).then(result => {
-        result && result.ok === false && reloadInPage(node);
+        result && result.ok === false && reloadInPage(node, item);
         return result;
       });
     }
-    reloadInPage(node);
+    reloadInPage(node, item);
     return Promise.resolve({ ok: true });
   }
-  function reloadInPage(node) {
+  function reloadInPage(node, item) {
     try {
       if (typeof node.reload === 'function') node.reload();
       else if (node.src && typeof node.loadURL === 'function') node.loadURL(node.src);
-      else node.setAttribute && node.setAttribute('src', node.getAttribute('src'));
+      // Nothing in the page can drive a pane, so the last resort is to ask main to rebuild it from the same
+      // partition: the account comes back rather than staying on a rectangle nobody is looking at.
+      else if (item) callQuietly('open-web-workspace', { id: item.id, url: startUrlFor(item), partition: partitionOf(item) });
     } catch {}
   }
   function refreshAccount(item) {
@@ -658,7 +715,7 @@ const PAGE_FUNCTION = function (profile, bundle) {
       setTimeout(() => refreshAccount(item), 120);
       return;
     }
-    const guest = document.querySelector('webview[data-caisheng-workspace="' + item.id + '"]');
+    const guest = document.querySelector('[data-caisheng-workspace="' + item.id + '"]');
     if (!guest) return;
     call('reload-web-workspace', item.id).then(result => (result && result.ok !== false ? result : guestReloadFallback(guest, item)))
       .catch(() => {
@@ -1015,7 +1072,11 @@ const PAGE_FUNCTION = function (profile, bundle) {
     loadError.parentNode || content.appendChild(loadError);
   }
 
-  /* --------------------------------------------------------------------------- the webview set */
+  /* ----------------------------------------------------------------------- the account set
+   * One placeholder rectangle per web account, and one pane per account in main. The node keeps the old class and
+   * the old data attribute so the layout sheet's active/inactive rules (the ones that hide a guest behind another
+   * account) still apply to the hole the pane sits over; it carries no document of its own.
+   */
   function startUrlFor(item) {
     const base = PLATFORMS[item.platformId].startUrl;
     if (!base) return '';
@@ -1027,27 +1088,23 @@ const PAGE_FUNCTION = function (profile, bundle) {
     const wanted = state.items.filter(item => item.platformId !== 'signal' && platformEnabled(item.platformId)
       && (!guestKind(item) || state.loaded.indexOf(item.id) >= 0) && PLATFORMS[item.platformId].startUrl);
     const keep = new Set(wanted.map(item => item.id));
-    Array.prototype.slice.call(content.querySelectorAll('webview[data-caisheng-workspace]')).forEach(node => {
-      keep.has(node.getAttribute('data-caisheng-workspace')) || node.remove();
+    Array.prototype.slice.call(content.querySelectorAll('[data-caisheng-workspace]')).forEach(node => {
+      if (keep.has(node.getAttribute('data-caisheng-workspace'))) return;
+      const gone = node.getAttribute('data-caisheng-workspace');
+      node.remove();
+      closePane(gone);
     });
     wanted.forEach(item => {
-      const src = startUrlFor(item);
-      let node = content.querySelector('webview[data-caisheng-workspace="' + item.id + '"]');
+      let node = content.querySelector('[data-caisheng-workspace="' + item.id + '"]');
       if (!node) {
-        node = el('webview', {
+        node = el('div', {
           class: 'CaishengPlatformShell__webview',
-          partition: partitionOf(item),
           'data-caisheng-workspace': item.id,
-          useragent: UA,
-          webpreferences: 'backgroundThrottling=no',
-          allowpopups: 'true',
+          'data-haituo-active': 'false',
         });
         content.appendChild(node);
-        node.setAttribute('src', src);
-      } else if (node.getAttribute('src') !== src) {
-        node.setAttribute('src', src);
       }
-      bindGuest(node, item);
+      guestKind(item) && openPane(item);
     });
   }
 

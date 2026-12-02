@@ -9,6 +9,18 @@ try {
     addEventListener("pointerdown", haituoReportGesture, { passive: !0, capture: !0 });
     addEventListener("keydown", haituoReportGesture, { passive: !0, capture: !0 });
 } catch {}
+// An embedded pane has no host page, so sendToHost has nobody to reach and Electron refuses the call. The 1.5 s
+// unread sweep issues that call inside the same statement list, and one throw there stops the badge from ever
+// moving again. The numbers still reach the main process through caisheng:web-unread-direct.
+try {
+    const hostlessIpc = require("electron").ipcRenderer;
+    const sendToHostPage = hostlessIpc.sendToHost;
+    "function" == typeof sendToHostPage && (hostlessIpc.sendToHost = function (...args) {
+        try {
+            return sendToHostPage.apply(this, args);
+        } catch {}
+    });
+} catch {}
 // Translation-only layout transaction. Never observe or continuously write scrollTop.
 function haituoTranslationScroller(node) {
     for(let parent=node?.parentElement;parent;parent=parent.parentElement) {
@@ -1579,6 +1591,7 @@ document.addEventListener("keydown", e => {
     }
 }, !0), refreshSettings(), setInterval(() => {
     const domCount = isTelegram() ? getTelegramUnreadCount() : getWhatsAppUnreadCount();
+    const sweepWorkspaceId = process.argv.find(e => e.startsWith("--caisheng-web-workspace="))?.slice("--caisheng-web-workspace=".length);
     if (domCount > 0) {
         const expectedTitle = `(${domCount}) ${webPlatformLabel()}`;
         document.title !== expectedTitle && (document.title = expectedTitle), ipcRenderer.sendToHost("caisheng:unread-count", { count: domCount, increased: lastUnreadCount !== null && domCount > lastUnreadCount, incomingChanged: !1, authoritative: !0, stableZero: !1 });
@@ -1594,7 +1607,7 @@ document.addEventListener("keydown", e => {
             authoritative: !0,
             stableZero: !1,
             archivedExcluded: isWhatsAppArchivedSurface()
-    }), lastUnreadCount = t, incomingKey && (lastIncomingKey = incomingKey), unreadKey && (lastUnreadKey = unreadKey), incomingReady = !0, refreshSettings();
+    }), sweepWorkspaceId && ipcRenderer.send("caisheng:web-unread-direct", { id: sweepWorkspaceId, count: t, increased: e, incomingChanged, authoritative: !0, stableZero: !1, archivedExcluded: isWhatsAppArchivedSurface() }), lastUnreadCount = t, incomingKey && (lastIncomingKey = incomingKey), unreadKey && (lastUnreadKey = unreadKey), incomingReady = !0, refreshSettings();
 }, 1500);
 
 // Own only the message text subtree: expanded text and translation share normal flow.
