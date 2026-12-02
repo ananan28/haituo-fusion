@@ -30,4 +30,4 @@ app.whenReady().then(async()=>{for(const platform of ['signal','whatsapp','teleg
   for(const px of [6,9,12,15,24])assert.equal(await ev('settings.chatFontSize='+px+';applyChatColor();getComputedStyle(document.querySelector("#bodyText")).fontSize'),px+'px');
  }
  }finally{w.destroy()}
-}await require('./check-wa-clipboard.cjs')(require('electron'),guest);console.log('Three real DOM hover paths passed. Offline fixtures; no linked accounts.');app.quit()}).catch(e=>{console.error(e.message);app.exit(1)});
+}await require('./check-wa-archive-preview.cjs')(require('electron'),part(guest,'function haituoInstallChatHoverPreview','// HAITUO_CHAT_PREVIEW_END'));await require('./check-wa-clipboard.cjs')(require('electron'),guest);console.log('Three real DOM hover paths passed. Offline fixtures; no linked accounts.');app.quit()}).catch(e=>{console.error(e.message);app.exit(1)});

@@ -1932,9 +1932,18 @@ else document.addEventListener('DOMContentLoaded',haituoObserveTranslatorLayout,
 
 // HAITUO_CHAT_PREVIEW_START
 function haituoInstallChatHoverPreview({ document, window, translate, delayMs = 650 }) {
-    const rows = isTelegram()
-        ? '.chatlist .chatlist-chat,.chatlist-chat,.chatlist a[href],[class*="chatlist-chat"],#LeftColumn .ListItem.Chat,#LeftColumn .chat-item-clickable,.chatlist [data-peer-id]'
-        : '#pane-side [data-testid="chat-list-item"],#pane-side [role="row"],#pane-side [role="listitem"],#pane-side [data-testid="cell-frame-container"],[data-testid="chat-list"] [role="row"],[aria-label="Chat list"] [role="row"],[aria-label="聊天列表"] [role="row"]';
+    const wa = !isTelegram();
+    const waLists = '#pane-side,#side,[data-testid="drawer-left"],[data-testid="chat-list"],[aria-label="Chat list"],[aria-label="聊天列表"],[data-testid*="archiv" i],[aria-label*="Archived" i],[aria-label*="归档"]';
+    const waRow = '[role="row"],[role="listitem"],[data-testid="chat-list-item"],[data-testid="cell-frame-container"]';
+    // Archived chats can be a separate drawer, alongside the still-mounted inbox.
+    // Its chat cells may be identifiable even if the drawer has no accessible name.
+    const rows = wa ? ':is('+waLists+') :is('+waRow+'),[data-testid="cell-frame-container"],[data-testid="chat-list-item"]'
+        : '.chatlist .chatlist-chat,.chatlist-chat,.chatlist a[href],[class*="chatlist-chat"],#LeftColumn .ListItem.Chat,#LeftColumn .chat-item-clickable,.chatlist [data-peer-id]';
+    function rowAt(el){
+        const item=el?.closest?.(rows);if(!item||!wa||!item.matches)return item;
+        if(item.closest('#main,[data-testid="conversation-panel-wrapper"]'))return null;
+        return item.closest('[role="row"],[role="listitem"]')||item;
+    }
     const cache = new Map(), pending = new Map(), nativeTitles = new Map();
     let active, snapshot, timer, popup, sequence = 0, observer;
     const textOf = node => {
@@ -2014,7 +2023,7 @@ function haituoInstallChatHoverPreview({ document, window, translate, delayMs = 
         const match = labels.match(/(?:unread|未读)[^\d]{0,16}(\d{1,4})/iu) || labels.match(/(\d{1,4})[^\d]{0,16}(?:unread|未读)/iu);
         if (match && Number(match[1]) > 0) return Number(match[1]);
         let seen = false;
-        for (const el of row.querySelectorAll('[data-testid="icon-unread-count"],[data-icon="unread-count"],[aria-label*="unread" i],[aria-label*="未读" i]')) {
+        for (const el of row.querySelectorAll('[data-testid="icon-unread-count"],[data-icon="unread-count"],[aria-label*="unread" i],[aria-label*="未读" i],[data-testid="unread-count"],[data-testid="unread-badge"],[data-testid="cell-frame-unread-count"]')) {
             const text = String(el.textContent || '').trim().replace(/[^\d]/gu, '');
             seen = true;
             const count = Number(text);
@@ -2045,6 +2054,34 @@ function haituoInstallChatHoverPreview({ document, window, translate, delayMs = 
         return { texts: texts.filter(Boolean), unread, missing: unread > texts.length ? unread - texts.length : 0 };
     }
     let observedList, listObserver, rootObserver, scanTimer;
+    function collect(row) {
+        const data=read(row);if(!data)return;
+        const unread=unreadCount(row);
+        if(unread>0)remember(row,data,unread);
+        else if(history.delete(chatKey(row,data.name)))saveHistory();
+    }
+    if(wa && document.documentElement){
+        // Process each DOM delivery before the next message replaces its snippet.
+        // Only walk added subtrees; a translation or a change in the open chat
+        // must not trigger a scan of every conversation.
+        const processChanges=records=>{
+            const changed=new Set();
+            const add=el=>{const r=rowAt(el);if(r?.isConnected)changed.add(r)};
+            for(const rec of records){
+                const el=rec.target.nodeType===1?rec.target:rec.target.parentElement;
+                const row=rowAt(el);if(row?.isConnected){changed.add(row);continue}
+                if(el?.closest?.('#main,#haituo-whatsapp-chat-preview,[data-testid="conversation-panel-wrapper"]'))continue;
+                for(const n of rec.addedNodes||[]){
+                    if(n.nodeType!==1||!n.isConnected||n.id==='haituo-whatsapp-chat-preview')continue;
+                    add(n);for(const r of n.querySelectorAll(rows))add(r);
+                }
+            }
+            for(const r of changed)collect(r);
+        };
+        rootObserver=new window.MutationObserver(processChanges);
+        rootObserver.observe(document.documentElement,{childList:true,characterData:true,subtree:true,attributes:true,attributeFilter:['aria-label','title','data-id','data-testid','data-chat-id','data-peer-id']});
+        for(const r of new Set([...document.querySelectorAll(rows)].map(rowAt).filter(Boolean)))collect(r);
+    } else {
     function scanList() {
         const list = document.querySelector(isTelegram() ? '.chatlist,#LeftColumn' : '#pane-side,[data-testid="chat-list"],[aria-label="Chat list"],[aria-label="聊天列表"]');
         if (!list) return;
@@ -2070,6 +2107,8 @@ function haituoInstallChatHoverPreview({ document, window, translate, delayMs = 
         });
         rootObserver.observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['aria-label'] });
         scheduleScan();
+    }
+
     }
 
     function position() {
@@ -2175,16 +2214,17 @@ function haituoInstallChatHoverPreview({ document, window, translate, delayMs = 
     }
     function start(row) {
         const data=read(row); if(!data){hide();return;}
-        if(active===row && snapshot?.key===data.key)return;
-        hide();active=row;snapshot=data;const id=sequence;
+        const count=wa?unreadCount(row):0;
+        if(active===row && snapshot?.key===data.key && snapshot.count===count)return;
+        hide();active=row;snapshot={...data,count};const id=sequence;
         observer=new window.MutationObserver(() => {
             if(!row.isConnected){hide();return;}
-            if(read(row)?.key!==snapshot?.key)start(row);
+            if(read(row)?.key!==snapshot?.key || (wa && unreadCount(row)!==snapshot?.count))start(row);
         });
         observer.observe(row,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['title','aria-label','data-id']});
         timer=setTimeout(() => load(row,data,id),delayMs);
     }
-    const over=e=>{const row=e.target?.closest?.(rows);if(row)start(row);};
+    const over=e=>{const row=rowAt(e.target);if(row)start(row);};
     const out=e=>{if(active && !active.contains(e.relatedTarget) && !popup?.contains(e.relatedTarget))hide();};
     const close=e=>{if(!popup?.contains(e.target))hide();};
     const key=e=>{if(e.key==='Escape')hide();};
