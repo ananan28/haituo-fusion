@@ -1,0 +1,40 @@
+"""Port the 1.6.9 SignalContext boundary verbatim into the signed-off 8.36 renderer input.
+This intermediate preload is never a standalone installable or connected to guest webviews.
+"""
+import hashlib
+import pathlib
+import subprocess
+import tempfile
+import sys
+import json
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+LOCK = json.loads((pathlib.Path(__file__).with_name('lock.json')).read_bytes())
+REL = 'bundles/preload/main.js'
+BASE = 'acba10a49ebf7039f22a631a29417d5ff8862da8'
+OLD = subprocess.check_output(['git', 'show', BASE + ':src/app/' + REL], cwd=ROOT)
+src = (ROOT / '.build/core-port' / LOCK['signal'] / REL).read_bytes()
+size, digest = LOCK['upstream'][REL]
+if len(src) != size or hashlib.sha256(src).hexdigest() != digest:
+    sys.exit('Unexpected upstream Signal preload')
+begin = b'            caishengIsChildProfile:'
+end = b'            async getLocalizedEmojiList(e)'
+anchor = b'timers:new Te,Emojify:be,async getLocalizedEmojiList(e)'
+if any(OLD.count(m) != 1 for m in (begin, end)) or src.count(anchor) != 1 or b'caishengIsChildProfile:' in src:
+    sys.exit('Non-unique or changed renderer entry point')
+api = OLD[OLD.index(begin):OLD.index(end)]
+if b'u=require(`electron`)' not in src or b'setIsCallActive(e){u.ipcRenderer.send(' not in src:
+    sys.exit('8.36 Electron binding changed')
+out = ROOT / '.build/core-port/candidate' / REL
+out.parent.mkdir(parents=True, exist_ok=True)
+with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
+    tmp = pathlib.Path(tmp)
+    transformed = src.replace(anchor,anchor.replace(b'async getLocalized',api+b'async getLocalized'))
+    testfile = tmp/'main.js'
+    testfile.write_bytes(transformed)
+    subprocess.run(['node','--check',str(testfile)],check=True)
+    bridge = tmp/'bridge.cjs'
+    bridge.write_bytes(b'module.exports=(u,process)=>({'+api+b'});')
+    subprocess.run(['node',str(ROOT/'scripts/core836/check-bridge.cjs'),str(bridge)],check=True)
+    testfile.replace(out)
+print('8.36 candidate native SignalContext port validated; native host and UI not certified.')
