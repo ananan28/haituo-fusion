@@ -2206,8 +2206,12 @@ function haituoMessageContext(event) {
     const bubble=target.closest('[data-id],.message-in,.message-out');
     const protectedMedia='[data-testid*="view-once" i],[data-icon*="view-once" i],[data-testid*="viewonce" i],[data-icon*="viewonce" i]';
     if(target.closest(protectedMedia)||(bubble||where).querySelector(protectedMedia))return;
-    const selection=window.getSelection(), inSelection=selection?.rangeCount&&!selection.isCollapsed&&selection.containsNode(target,true);
-    const selected=inSelection?selection.toString():'';
+    const before=haituoRightPress;haituoRightPress=null;
+    // Chromium can collapse a partial selection during its native right-button handling.
+    // Only reuse this physical press in the same bubble and at the same point.
+    const held=before && before.bubble===bubble && before.area===where && before.doc===target.ownerDocument &&
+        performance.now()-before.at<1800 && Math.abs(before.x-event.clientX)<=3 && Math.abs(before.y-event.clientY)<=3;
+    const selected=haituoSelectionAt(event)||(held?before.text:'');
     const img=target.closest('img'),photo=!selected&&img && img.naturalWidth>32 && (bubble || where.matches('[data-testid*="media-viewer"]') || where.querySelector('[data-testid*="media-viewer"]')) && !img.closest('[data-testid*="avatar"],[data-testid*="sticker"],[data-testid*="emoji"]');
     const selector='[data-testid="msg-text"],[data-testid="selectable-text"],.copyable-text .selectable-text,.selectable-text';
     const source=bubble?.querySelector(selector);
@@ -2230,6 +2234,27 @@ function haituoMessageContext(event) {
         ipcRenderer.send('haituo:wa-copy-image',{x,y});
     }).catch(()=>{});
 }
+let haituoRightPress=null;
+function haituoSelectionAt(e){
+    const s=window.getSelection();if(!s||s.isCollapsed||!s.rangeCount)return '';
+    for(let i=0;i<s.rangeCount;i++){
+        const r=s.getRangeAt(i);
+        if(!r.intersectsNode(e.target))continue;
+        for(const rect of r.getClientRects())
+            if(e.clientX>=rect.left && e.clientX<rect.right && e.clientY>=rect.top && e.clientY<rect.bottom)
+                return s.toString();
+    }
+    return '';
+}
+window.addEventListener('pointerdown',e=>{
+    haituoRightPress=null;
+    if(!e.isTrusted||e.button!==2||!isWhatsApp())return;
+    const area=e.target.closest?.('#main,[data-testid="conversation-panel-wrapper"],[data-testid="media-viewer"],[data-testid="media-viewer-modal"],[role="dialog"]');
+    if(!area)return;
+    const text=haituoSelectionAt(e);
+    if(text && text.length<=200000)haituoRightPress={text,area,bubble:e.target.closest('[data-id],.message-in,.message-out'),doc:e.target.ownerDocument,x:e.clientX,y:e.clientY,at:performance.now()};
+},true);
+window.addEventListener('blur',()=>{haituoRightPress=null});
 window.addEventListener('contextmenu',haituoMessageContext,true);
 
 function haituoChatPreviewWanted() {
