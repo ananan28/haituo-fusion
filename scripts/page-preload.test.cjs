@@ -121,6 +121,14 @@ function loadPreload({inprocess = false, profile = 'signal-1', bridge = 'availab
   return {calls, exposed, signalPreload, state: exported && exported.state, thrown, page: pageWindow};
 }
 
+/* Step 2c gives the page two ipc requests of its own — the direct subscribe and the one pull of the saved
+ * appearance — so every "the door made exactly this call" assertion below has to name which channel it means
+ * instead of counting everything the fake recorded. */
+const APPEARANCE_PULL = 'caisheng:get-translation-config';
+const APPEARANCE_PUSH = 'caisheng:translation-config-changed';
+const bridgeCalls = calls => calls.filter(call => call.channel === 'caisheng:bridge');
+const appearanceCalls = calls => calls.filter(call => call.channel === APPEARANCE_PULL || call.channel === APPEARANCE_PUSH);
+
 test('the preload exists and is the file the boot layer and the embedded view point at', () => {
   assert.ok(fs.existsSync(PRELOAD), 'src/app/js/haituo-page-preload.js must ship, or every window keeps a CSP-blocked bridge');
   const source = fs.readFileSync(PRELOAD, 'utf8');
@@ -142,12 +150,11 @@ test('the page door calls the caisheng:bridge channel the main process already a
   const door = loaded.exposed.haituoPageBridge;
   assert.equal(typeof door.call, 'function', 'window.haituoPageBridge.call is the only entry point the page needs');
   const answer = await door.call('boot-info', {probe: 1});
-  assert.deepEqual(
-    loaded.calls,
-    [{kind: 'invoke', channel: 'caisheng:bridge', args: [{name: 'boot-info', payload: {probe: 1}}]}],
-    'one invoke, the bridge channel, the {name,payload} envelope haituo-bridge.js unpacks',
-  );
-  assert.deepEqual(answer, {ok: true, channel: 'caisheng:bridge', seq: 1}, 'whatever the route returns reaches the page untouched');
+  assert.deepEqual(bridgeCalls(loaded.calls), [
+    {kind: 'invoke', channel: 'caisheng:bridge', args: [{name: 'boot-info', payload: {probe: 1}}]},
+  ], 'one invoke, the bridge channel, the {name,payload} envelope haituo-bridge.js unpacks');
+  assert.equal(answer.ok, true, 'whatever the route returns reaches the page untouched');
+  assert.equal(answer.channel, 'caisheng:bridge');
   assert.equal(loaded.state.profile, '', 'a shell window was not given an account id');
 });
 
@@ -165,10 +172,18 @@ test('an in-process account relays Signal ipc calls but keeps its bridge door di
   const subscriptions = loaded.calls.filter(call => call.kind === 'on');
   assert.deepEqual(
     subscriptions.map(call => call.channel),
-    ['haituo-child-push:set-window-focus'],
-    'the focus witness subscribes through the relay, so it hears haituo-inprocess-view-security.js instead of a channel nothing writes',
+    ['haituo-child-push:set-window-focus', APPEARANCE_PUSH],
+    'the focus witness subscribes through the relay, so it hears haituo-inprocess-view-security.js instead of a channel nothing writes, while the appearance listener stays on the direct name main actually broadcasts',
   );
-  const rest = () => loaded.calls.filter(call => call.kind !== 'on').map(call => [call.kind, call.channel, call.args]);
+  const rest = () => loaded.calls
+    .filter(call => call.kind !== 'on' && call.channel !== APPEARANCE_PULL)
+    .map(call => [call.kind, call.channel, call.args]);
+
+  assert.deepEqual(
+    loaded.calls.filter(call => call.channel === APPEARANCE_PULL).map(call => call.kind),
+    ['invoke'],
+    'step 2c pulls the saved appearance with the raw invoke, so it reaches main rather than looping through the account relay',
+  );
 
   // Signal's preload captured ipcRenderer.invoke before the wrap — that capture is what must be relayed.
   await loaded.signalPreload.invoke('caisheng:get-translation-config', 5);
@@ -189,7 +204,7 @@ test('a missing publisher preload is reported and does not take the door with it
   assert.match(loaded.state.signalPreloadError, /Cannot find module bundles\/preload\/wrapper\.js/u, 'the reason is the sentence the packaged regression prints');
   assert.equal(loaded.state.door, 'contextBridge', 'the door is published regardless');
   await loaded.exposed.haituoPageBridge.call('boot-info');
-  assert.deepEqual(loaded.calls, [{kind: 'invoke', channel: 'caisheng:bridge', args: [{name: 'boot-info', payload: null}]}]);
+  assert.deepEqual(bridgeCalls(loaded.calls), [{kind: 'invoke', channel: 'caisheng:bridge', args: [{name: 'boot-info', payload: null}]}]);
 });
 
 test('without a working contextBridge the same door is reachable on window', async () => {
@@ -198,7 +213,7 @@ test('without a working contextBridge the same door is reachable on window', asy
   const door = loaded.page.haituoPageBridge;
   assert.equal(typeof door.call, 'function', 'the page still has one function to call');
   await door.call('caisheng.get-translation-config');
-  assert.deepEqual(loaded.calls, [
+  assert.deepEqual(bridgeCalls(loaded.calls), [
     {kind: 'invoke', channel: 'caisheng:bridge', args: [{name: 'caisheng.get-translation-config', payload: null}]},
   ]);
   assert.equal(loaded.page.haituoPagePreload.signalPreload, 'loaded', 'the status object travels with the door');
@@ -234,8 +249,8 @@ test('an in-process pane records the focus verdicts the shell publishes', () => 
   const subscriptions = loaded.calls.filter(entry => entry.kind === 'on');
   assert.deepEqual(
     subscriptions.map(entry => entry.channel),
-    ['haituo-child-push:set-window-focus'],
-    'the pane subscribes on the relayed channel, which is exactly what step 2 makes "set-window-focus" mean — the same name Signal\'s own preload uses, not a new protocol',
+    ['haituo-child-push:set-window-focus', APPEARANCE_PUSH],
+    'the relayed focus witness is still the first subscription and the direct appearance listener the second',
   );
   const published = subscriptions[0].fn;
   published(null, {args: [true]});
@@ -257,9 +272,10 @@ test('a shell window takes no focus witness, and a page with no document still k
   const shell = loadPreload();
   assert.deepEqual(
     shell.calls.filter(entry => entry.kind === 'on').map(entry => entry.channel),
-    [],
-    'the relay only exists for an in-process account; subscribing by name in the shell would listen on a channel nothing writes',
+    [APPEARANCE_PUSH],
+    'the relay only exists for an in-process account, so no focus witness here — but the shell renders Signal messages of its own, so the bubble layer subscribes in it too',
   );
+  assert.equal(shell.state.appearance, 'installed', 'and it reports having installed, not silently skipped');
   assert.equal(shell.state.focusPushes, 0);
   const blind = loadPreload({inprocess: true, document: undefined});
   assert.equal(blind.thrown, undefined, 'no writable <html> may take the preload down');
@@ -268,4 +284,47 @@ test('a shell window takes no focus witness, and a page with no document still k
   assert.ok(subscription, 'and the listener is still installed');
   assert.doesNotThrow(() => subscription.fn(null, {args: [true]}), 'so a push without a document must not throw into the ipc emitter');
   assert.equal(blind.state.focusActive, true, 'the count and value survive even when the marker cannot be painted');
+});
+
+/* The wiring, not the layer: a push that arrives through the listener this preload installed has to reach a real
+ * <style> in the real document. This is the assertion that would have caught the upgrade dropping 1.6.9's page-side
+ * bubble function along with the spliced preload it lived in.
+ */
+test('a config push through the preload own listener paints the page it was installed in', () => {
+  const dataset = {};
+  const doc = {
+    documentElement: {dataset, append: node => doc.styles.push(node)},
+    styles: [],
+    createElement: tag => ({tagName: tag, id: '', textContent: ''}),
+    getElementById: id => doc.styles.find(style => style.id === id) || null,
+    querySelectorAll: selector => (selector.includes('--incoming') ? [] : doc.bubbles),
+    addEventListener: () => {},
+    bubbles: [{props: {}, dataset: {}, style: {setProperty: (n, v, p) => (doc.bubbles[0].props[n] = {value: v, priority: p || ''}), removeProperty: n => delete doc.bubbles[0].props[n]}}],
+  };
+  const previousDocument = 'document' in globalThis ? {value: globalThis.document} : null;
+  let loaded;
+  globalThis.document = doc;
+  try {
+    loaded = loadPreload({document: doc});
+  } finally {
+    if (previousDocument) globalThis.document = previousDocument.value;
+    else delete globalThis.document;
+  }
+  assert.equal(loaded.state.appearance, 'installed', 'step 2c ran, and its status is readable from the page');
+  assert.equal(loaded.state.appearanceError, '');
+  const listener = loaded.calls.find(call => call.kind === 'on' && call.channel === APPEARANCE_PUSH);
+  assert.ok(listener, 'on the direct channel main broadcasts, not a relayed name');
+  globalThis.document = doc;
+  try {
+    listener.fn(null, {incomingBubbleColor: '#ff00aa', outgoingBubbleColor: '#00cc88', chatFontSize: 17});
+    assert.equal(doc.styles.length, 1, 'the push produced the style element');
+    assert.equal(doc.styles[0].id, 'haituo-signal-incoming-appearance', 'under the name the splice used');
+    assert.match(doc.styles[0].textContent, /html body \.module-message--outgoing \.module-message__container\{background:#00cc88!important/u);
+    assert.deepEqual(doc.bubbles[0].props.background, {value: '#00cc88', priority: 'important'}, 'and the bubble itself was painted, which is the half the class rule cannot do');
+    assert.deepEqual(loaded.exposed.haituoPageBridge.appearance(), {pushes: 1, pulls: 1, applied: 1, bubbles: 1}, 'the door reports what the layer did, so a packaged regression can tell a missed push from an empty conversation');
+    globalThis.window?.__haituoIncomingColorTimer?.close?.();
+  } finally {
+    if (previousDocument) globalThis.document = previousDocument.value;
+    else delete globalThis.document;
+  }
 });

@@ -30,6 +30,8 @@ Order inside this file is the load-bearing part, and test it is (scripts/page-pr
   2b. subscribe to the relayed `set-window-focus` channel, so the shell's verdict about this pane is visible from
       inside the pane (state.focusPushes/focusActive and <html data-haituo-focus>) — this step is only meaningful
       because it comes after step 2, which is what turns that channel name into the relayed one;
+  2c. start js/haituo-page-appearance.js, the page-side bubble layer 1.6.9 ran from inside its spliced preload and
+      which a frozen core has no room for. It uses the raw bindings from step 1, not the relayed ones;
   3. require the publisher's wrapper.js, because that is where window.SignalContext and activeWindowService come
      from — and it has to run after step 2: a preload binds ipcRenderer methods at load time (ipc.invoke.bind(ipc)),
      so a wrapper applied later would be invisible to whatever Signal already captured;
@@ -48,6 +50,7 @@ const message = error => String((error && error.message) || error);
 
 // Step 1. Bound now, while ipcRenderer.invoke is still Electron's own: steps below replace that property.
 const rawInvoke = ipcRenderer.invoke.bind(ipcRenderer);
+const rawOn = ipcRenderer.on.bind(ipcRenderer);
 
 const state = {
   // What this page was asked to be, readable from the page and therefore from the packaged regression: a view
@@ -64,6 +67,9 @@ const state = {
   // Step 2b. How many focus verdicts the shell has published to this pane, and the last one.
   focusPushes: 0,
   focusActive: null,
+  // Step 2c. Whether the page-side bubble layer installed; its counters come from haituoPageBridge.appearance().
+  appearance: "not-attempted",
+  appearanceError: "",
 };
 
 const profileArg = process.argv.find(arg => arg.startsWith(PROFILE_PREFIX));
@@ -112,6 +118,24 @@ if (state.inprocess) {
   }
 }
 
+/* Step 2c. Paint the account's bubbles with the colours the settings panel saved.
+ *
+ * 1.6.9 did this from inside bundles/preload/main.js, which this build cannot touch (scripts/check-signal-frozen.py
+ * pins those bytes), so the layer lives in js/haituo-page-appearance.js and is started here. It subscribes with
+ * `rawOn` on purpose: main broadcasts `caisheng:translation-config-changed` straight to every webContents
+ * (js/haituo-settings.js:215), while step 2 turns a bare `ipcRenderer.on` into the relayed name — which nothing
+ * writes for this channel. The counts are readable through the door so a packaged regression can tell a pane that
+ * received the config from one that never did.
+ */
+let appearanceLayer;
+try {
+  appearanceLayer = require("./haituo-page-appearance.js").install({on: rawOn, invoke: rawInvoke});
+  state.appearance = "installed";
+} catch (error) {
+  state.appearance = "failed";
+  state.appearanceError = message(error);
+}
+
 // Step 3.
 try {
   require(path.join(__dirname, PUBLISHER_PRELOAD));
@@ -128,7 +152,8 @@ const door = {
   call: (name, payload) => rawInvoke(BRIDGE_CHANNEL, {name, payload: payload === undefined ? null : payload}),
   // The page asks before it decides a route is missing: no door is a different failure from no answer.
   available: () => true,
-  state: () => ({...state}),
+  state: () => ({...state, appearanceCounts: appearanceLayer?.state?.() ?? null}),
+  appearance: () => appearanceLayer?.state?.() ?? null,
 };
 
 function publish(api) {
