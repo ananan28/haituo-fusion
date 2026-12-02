@@ -60,6 +60,20 @@ jobs:
           node scripts/core836/check-desktop-tools.cjs .build/desktop-check.cjs
       - name: Build candidate, extract installer, verify shipped bytes and source snapshot
         run: python scripts/core836/package-candidate.py --source
+      - name: Save byte-verified installer and matching source for manual testing (not a release)
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Haituo-1.7.7-MANUAL-TEST-${{ runner.os }}-${{ github.sha }}
+          path: |
+            .build/core836-final/*.dmg
+            .build/core836-final/*.exe
+            .build/core836-final/*.zip
+            .build/core836-final/candidate.json
+          include-hidden-files: true
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
       - name: Start shipped app and verify original shell, live WhatsApp and Signal panes
         run: node scripts/core836/boot-smoke.cjs
       - name: Save native verification evidence
