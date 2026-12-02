@@ -81,6 +81,7 @@ async function inspect(id,stage,saveImage=false){
   if(!state)throw Error('Selected child never answered CDP within 6s: '+id+' | reads that failed: '+JSON.stringify(readFailures.slice(-6)).slice(0,400));
   if(bad.length){
    const witness=await api('child-panes').catch(error=>({error:String(error&&error.message||error).slice(0,120)}));
+   fs.writeFileSync(path.join(out,"selected-pane-stack.json"),JSON.stringify({stage,attachedViews:witness?.attachedViews,frame:witness?.frame},null,2));
    const page=await evaluate(c,`(()=>{let s=null;try{s=typeof window.haituoPageBridge?.state==='function'?window.haituoPageBridge.state():null}catch{}return{focusFlag:document.documentElement?.dataset?.haituoFocus??null,focusPushes:s?.focusPushes??null,focusActive:s?.focusActive??null,door:typeof window.Haituo?.call}})()`).catch(error=>({error:String(error&&error.message||error).slice(0,120)}));
    /* A throw used to be the last thing this step said, and run 46494328177 proved that is not enough: the sentence
     * named the field (visibility) and the witness (declared true, widget shown, rail rectangle, painted text) but

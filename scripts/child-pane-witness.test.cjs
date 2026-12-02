@@ -51,7 +51,7 @@ test('the witness names which pane the main process declared visible and the geo
  assert.deepEqual(out.panes[1].bounds,{x:280,y:64,width:784,height:419},'the painted rectangle is the evidence the rail geometry arrived');
  assert.equal(out.paneCount,2);
  assert.deepEqual(out.panes.map(p=>p.overlap),[1,0],'the hidden full-window pane has the shown pane on its rectangle; the shown pane has nothing on its own');
- assert.equal(out.attachedViews,'unsupported','a window that cannot say how many views it holds is not reported as holding none');
+ assert.equal(out.attachedViews,'unreadable','a window that cannot say how many views it holds is not reported as holding none');
 });
 test('a pane standing on another rectangle is named as the cover, and a parked one is not',()=>{
  // Run 46494328177, Windows: pane 2 was declared visible, Electron said shown, and its own page said hidden while
@@ -72,9 +72,11 @@ test('a pane standing on another rectangle is named as the cover, and a parked o
  const parked=run({views,selectedAccount:{id:'signal-ci-multi-2',...GEOMETRY},root:ROOT});
  assert.deepEqual(parked.panes.map(p=>p.overlap),[0,0],'a hidden pane parked outside the content box stands on nothing, and says so');
  assert.equal(parked.visiblePanes,1,'and the steady state the rail must reach is exactly one visible pane on the rail');
- const root={...ROOT,contentView:{getChildViews:()=>[{},{}]}};
- assert.equal(run({views,selectedAccount:{id:'signal-ci-multi-2',...GEOMETRY},root}).attachedViews,2,
-  'the number of views actually attached is the difference between two accounts and two accounts plus a corpse');
+ const root={...ROOT,contentView:{get children(){return [...views.values()]}}};
+ const attached=run({views,selectedAccount:{id:'signal-ci-multi-2',...GEOMETRY},root}).attachedViews;
+ assert.equal(attached.count,2);
+ assert.deepEqual(attached.order.map(x=>[x.index,x.visible,x.isTarget]),[[0,false,false],[1,true,true]]);
+ assert.deepEqual(attached.order[1].bounds,views.get('signal-ci-multi-2').getBounds());
 });
 test('a pane the main process never showed is separated from a window that cannot paint',()=>{
  const views=new Map([['signal-ci-multi-2',view('signal-ci-multi-2',{declared:false,visible:false})]]);

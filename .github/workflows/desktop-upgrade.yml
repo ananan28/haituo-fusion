@@ -1,0 +1,52 @@
+name: Verify Signal Desktop upgrade on Windows
+on:
+  push:
+    branches: ['repair/desktop-8.36-expiry']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.2'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.10'
+      - run: node --test scripts/*.test.cjs
+      - run: node scripts/check-desktop-lifetime.cjs
+      - run: python scripts/build.py --target windows
+      - name: Check shipped application's core version and expiry
+        shell: pwsh
+        run: |
+          $env:ELECTRON_RUN_AS_NODE='1'
+          & './windows/out/win-unpacked/海拓.exe' -p 'JSON.stringify(process.versions)'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & './windows/out/win-unpacked/海拓.exe' scripts/check-desktop-lifetime.cjs windows/out/win-unpacked/resources/app.asar
+          exit $LASTEXITCODE
+      - name: Five simultaneous Windows Signal accounts and rapid switching
+        run: node scripts/windows-multi-signal-check.cjs
+      - run: python scripts/run-capture-ui.py
+      - run: node scripts/local-chat-native-check.cjs
+      - run: node scripts/inprocess-native-check.cjs
+      - run: node scripts/wa-guest-native-check.cjs
+      - run: node scripts/native-attachments-check.cjs
+      - run: python scripts/build.py --target windows --runtime-tests-only
+      - run: python scripts/package-source.py --target windows
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: Haituo-1.7.5-Windows-8.36.0-${{ github.sha }}
+          if-no-files-found: error
+          path: |
+            windows/out/*Setup.exe
+            source-packages/*.zip
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: desktop-8.36-diagnostics
+          path: audit-results/

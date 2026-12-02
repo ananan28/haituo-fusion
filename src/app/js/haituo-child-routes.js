@@ -2224,8 +2224,7 @@ function installMain(ctx) {
    * Electron's widget decides what the page actually sees, and the shell window decides whether any of it can paint.
    * Returning all three turns "Selected child not usable" into a named cause instead of a fourth guess. It is
    * read-only on purpose — a witness that could show a pane would let a test pass without the product working.
-   * `attachedViews` stays "unsupported" because Electron 44 gives this process no public way to list a View's
-   * children; the frame truth the repair ladder reads (readPageFrameTruth) is the remaining fact that can be carried.
+   * Electron exposes the child stack through the View.children property. Widget visibility alone does not prove paint.
    * `frame` is emitted before `panes`: the repair ladder writes this witness one line per pane rather than as one
    * JSON blob, because the boot logger cuts a message at 912 characters and a five-account step has more panes than
    * fit in a sentence — but a reader who wants the whole witness as data still gets the fields in this order, with the
@@ -2260,11 +2259,6 @@ function installMain(ctx) {
       panes.push({ id, declared: !!view.__haituoVisible, widget, bounds, page: url.includes("background.html") ? "background" : url.slice(0, 60) || "(none)", repair: (view.__haituoRepairTrail || []).join(" > ") || null, born: view.__haituoParkedBehind === true ? "behind" : view.__haituoBornVisible === true ? "warm" : "hidden",
         forced: view.__haituoForcedShow ? 1 : undefined, overlap: 0 });
     }
-    /* `overlap` is what a pane that every flag calls visible and its own page calls hidden still needs answered:
-     * how many OTHER panes Electron still reports shown on a rectangle that intersects this one. It measures the
-     * geometry only — this process cannot read the child-window stack — so it names a candidate occluder rather
-     * than proving one, which is more than run 46494328177 could say.
-     */
     for (const [ i, pane ] of panes.entries()) {
       const own = rects[i].bounds;
       let overlap = 0;
@@ -2275,11 +2269,14 @@ function installMain(ctx) {
       }
       pane.overlap = overlap;
     }
-    let attachedViews = "unsupported";
-    try {
-      if (typeof root?.contentView?.getChildViews === "function") attachedViews = root.contentView.getChildViews().length;
-    } catch { attachedViews = "unreadable" }
     const selectedView = selectedAccount ? views.get(selectedAccount.id) : null;
+    let attachedViews = "unreadable";
+    try {
+      const children = root?.contentView?.children;
+      if (Array.isArray(children)) attachedViews = {count: children.length, order: children.map((v,index) => ({
+        index, bounds:v.getBounds(), visible:v.getVisible(), isTarget:v===selectedView
+      }))};
+    } catch {}
     return {
       selected: selectedAccount?.id ?? null,
       geometry: selectedAccount ? {
