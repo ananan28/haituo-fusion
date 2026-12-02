@@ -37,10 +37,12 @@ async function run(evaluate,{temporaryProfile,activePort,appPid}){
   }else{
    phase='mac-restore-workspace';
    // The Mac picker is an OS menu. Test the second supported path: startup with an existing legacy tab.
-   // Seed before the React mount in the local host only. A passive effect from a previous mount can otherwise overwrite lastWorkspace.
-   const seed=await host.call('Page.addScriptToEvaluateOnNewDocument',{source:`if(location.protocol==='file:'&&location.pathname.endsWith('/background.html')){localStorage.setItem('caisheng.workspaces.v3',JSON.stringify([{id:'whatsapp-fixture',platformId:'whatsapp',label:'fixture',createdAt:1}]));localStorage.setItem('caisheng.lastWorkspace','whatsapp-fixture')}`});
-   try{await host.call('Page.reload',{ignoreCache:false});for(let i=0;i<80;i++){await delay(260);try{state=await evaluate('('+inspectShell.toString()+')()');if(state.tabs===1){openFixture=true;break}}catch{}}}
-   finally{await host.call('Page.removeScriptToEvaluateOnNewDocument',{identifier:seed.identifier})}
+   // Model a returning workspace: write to THIS local app origin before reload.
+   // No document-start injector or post-mount repair: the shell must restore it itself.
+   const seeded=await evaluate(`(()=>{if(location.protocol!=='file:'||!location.pathname.endsWith('/background.html'))return false;const k='caisheng.workspaces.v3',id='whatsapp-fixture';const prior=JSON.parse(localStorage.getItem(k)||'[]');if(!Array.isArray(prior)||prior.some(x=>x.id!=='signal-main'))return false;localStorage.setItem(k,JSON.stringify([...prior,{id,platformId:'whatsapp',label:'fixture',createdAt:1}]));localStorage.setItem('caisheng.lastWorkspace',id);return JSON.parse(localStorage.getItem(k)).some(x=>x.id===id)&&localStorage.getItem('caisheng.lastWorkspace')===id})()`);
+   if(!seeded)throw Error('Unable to seed and read back test workspace on the packaged app origin');
+   await host.call('Page.enable',{});await host.call('Page.reload',{ignoreCache:false});
+   for(let i=0;i<80;i++){await delay(260);try{state=await evaluate('('+inspectShell.toString()+')()');if(state.tabs===1&&state.stored){openFixture=true;break}}catch{}}
    if(!openFixture)throw Error('Old workspace did not produce a WhatsApp tab');
   }
   await host.call('Page.bringToFront');phase='select-visible-tab';let lastLog='';let clicked=false;
