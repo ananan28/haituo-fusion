@@ -1,4 +1,4 @@
-name: Verify Signal Desktop upgrade on Windows
+name: Verify Signal Desktop upgrade on Windows and macOS
 on:
   push:
     branches: ['repair/desktop-8.36-expiry']
@@ -6,8 +6,14 @@ on:
 permissions:
   contents: read
 jobs:
-  windows:
-    runs-on: windows-2022
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: windows, os: windows-2022}
+          - {target: macos, os: macos-15}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
@@ -18,9 +24,16 @@ jobs:
         with:
           python-version: '3.12.10'
       - run: node --test scripts/*.test.cjs
+      - run: python scripts/check-signal-frozen.py
+      - shell: bash
+        run: npm install --prefix "$RUNNER_TEMP/haituo-qa" --ignore-scripts --package-lock=false jsdom@26.1.0 react@19.1.0 react-dom@19.1.0
+      - run: node --test scripts/wa-rollback.dom.cjs scripts/signal-attachments.dom.cjs scripts/context-menu.dom.cjs
+        env:
+          HAITUO_QA_NODE_MODULES: ${{ runner.temp }}/haituo-qa/node_modules
       - run: node scripts/check-desktop-lifetime.cjs
-      - run: python scripts/build.py --target windows
+      - run: python scripts/build.py --target ${{ matrix.target }}
       - name: Check shipped application's core version and expiry
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $env:ELECTRON_RUN_AS_NODE='1'
@@ -28,25 +41,37 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & './windows/out/win-unpacked/海拓.exe' scripts/check-desktop-lifetime.cjs windows/out/win-unpacked/resources/app.asar
           exit $LASTEXITCODE
+      - name: Check packaged macOS core version and expiry
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          app="macos/out/海拓-darwin-arm64/海拓.app/Contents"
+          ELECTRON_RUN_AS_NODE=1 "$app/MacOS/海拓" -p 'JSON.stringify(process.versions)'
+          ELECTRON_RUN_AS_NODE=1 "$app/MacOS/海拓" scripts/check-desktop-lifetime.cjs "$app/Resources/app.asar"
       - name: Five simultaneous Windows Signal accounts and rapid switching
+        if: runner.os == 'Windows'
         run: node scripts/windows-multi-signal-check.cjs
+      - name: Five simultaneous macOS Signal accounts and rapid switching
+        if: runner.os == 'macOS'
+        run: node scripts/macos-multi-signal-check.cjs
       - run: python scripts/run-capture-ui.py
       - run: node scripts/local-chat-native-check.cjs
       - run: node scripts/inprocess-native-check.cjs
       - run: node scripts/wa-guest-native-check.cjs
       - run: node scripts/native-attachments-check.cjs
-      - run: python scripts/build.py --target windows --runtime-tests-only
-      - run: python scripts/package-source.py --target windows
+      - run: python scripts/build.py --target ${{ matrix.target }} --runtime-tests-only
+      - run: python scripts/package-source.py --target ${{ matrix.target }}
       - uses: actions/upload-artifact@v4
         if: success()
         with:
-          name: Haituo-1.7.5-Windows-8.36.0-${{ github.sha }}
+          name: Haituo-1.7.6-${{ matrix.target }}-8.36.0-${{ github.sha }}
           if-no-files-found: error
           path: |
+            macos/out/*.dmg
             windows/out/*Setup.exe
             source-packages/*.zip
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: desktop-8.36-diagnostics
+          name: desktop-8.36-diagnostics-${{ matrix.target }}
           path: audit-results/
