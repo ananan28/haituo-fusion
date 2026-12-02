@@ -1,7 +1,7 @@
 name: Haituo 1.8.1 on Signal Desktop 8.36
 on:
   push:
-    branches: ['repair/1.8.1-escape-language']
+    branches: ['repair/1.8.1-toolbar-spacing']
   workflow_dispatch:
 permissions:
   contents: read
@@ -49,6 +49,8 @@ jobs:
           if-no-files-found: error
       - name: Prepare full 8.36 application with original desktop shell
         run: python scripts/core836/assemble-smoke.py
+      - name: Verify Signal toolbar at wide and narrow widths with shipped styles
+        run: node -e "const c=require('node:child_process').spawnSync(require('./.build/probe/node_modules/electron'),['scripts/core836/check-toolbar-layout.cjs'],{stdio:'inherit'});if(c.error)throw c.error;process.exit(c.status??1)"
       - name: Verify translated routes and settings before packaging
         run: |
           python scripts/core836/translation_port.py .build/translation-check.cjs
