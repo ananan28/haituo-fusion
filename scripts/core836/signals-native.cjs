@@ -16,10 +16,10 @@ async function connect(target){
  function rpc(method,params={},ms=7000){const id=++k;return new Promise((r,j)=>{const timer=setTimeout(()=>{pending.delete(id);j(Error('CDP timed out '+method))},ms);pending.set(id,m=>{clearTimeout(timer);pending.delete(id);m.error?j(Error('CDP failed '+method)):r(m.result)});ws.send(JSON.stringify({id,method,params}))})}
  async function ev(expression,ms){const r=await rpc('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true},ms);if(r.exceptionDetails)throw Error('Native Signal renderer evaluation failed');return r.result?.value}
  await rpc('Runtime.enable');
- async function childMatches(id){
+ async function childContext(id){
   for(const c of contexts.values()){
    if(c.auxData?.isDefault)continue;
-   try{const r=await rpc('Runtime.evaluate',{contextId:c.id,expression:"window.SignalContext?.caishengIsChildProfile===true && JSON.parse(window.SignalContext.config.argv).includes("+JSON.stringify('--caisheng-profile='+id)+")",returnByValue:true});if(r.result?.value===true)return true}catch{}
+   try{const r=await rpc('Runtime.evaluate',{contextId:c.id,expression:"window.SignalContext?.caishengIsChildProfile===true && JSON.parse(window.SignalContext.config.argv).includes("+JSON.stringify('--caisheng-profile='+id)+")",returnByValue:true});if(r.result?.value===true)return c.id}catch{}
   }return false
  }
  async function ownContext(){
@@ -33,11 +33,12 @@ async function connect(target){
   const expr="(async()=>{const s=window.SignalContext; const id="+JSON.stringify(id)+"; await s.caishengLaunchSignalProfile(id); await s.caishengSyncSignalProfile({id,x:0,y:150,width:innerWidth,height:innerHeight-150});return true})()";
   const r=await rpc('Runtime.evaluate',{contextId:ctx,expression:expr,awaitPromise:true,returnByValue:true});if(r.exceptionDetails)throw Error('Host child selection failed');return r.result?.value===true;
  }
- return {ev,rpc,childMatches,selectChild};
+ return {ev,rpc,childMatches:childContext,childContext,ownContext,selectChild};
 }
 async function until(action,ms,label){const deadline=Date.now()+ms;while(Date.now()<deadline){try{const v=await action();if(v)return v}catch{}await delay(260)}throw Error(label)}
+module.exports={listing,connect,until,close:()=>{for(const ws of sockets)ws.close()}};
 const frame=`(async()=>{if(document.visibilityState!=='visible'||!document.body?.innerText?.trim()||document.querySelector('.CaishengPlatformShell,.app-loading-screen'))return null;const p=performance.now();const n=await new Promise(resolve=>{let n=0;const t=setTimeout(()=>resolve(n),550);requestAnimationFrame(function f(){if(++n<2){requestAnimationFrame(f)}else{clearTimeout(t);resolve(n)}})});return {painted:n,visible:document.visibilityState==='visible',width:innerWidth,height:innerHeight,screenX,screenY,ms:Math.round(performance.now()-p)}})()`;
-(async()=>{
+if(require.main===module)(async()=>{
  const targets=await listing();assert.equal(targets.length,1,'Fresh runner required');const main=await connect(targets[0]);const maps=new Map([[targets[0].id,main]]);
  const attached=new Map(),phases=[];
  async function choose(id){assert.equal(await main.selectChild(id),true,'Cannot select a child on this host')}

@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26, windows-2022]
+        os: [macos-15, windows-2022]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 55
     steps:
@@ -55,6 +55,7 @@ jobs:
         run: |
           python scripts/core836/translation_port.py .build/translation-check.cjs
           node scripts/core836/check-translation.cjs .build/translation-check.cjs
+          node scripts/core836/check-child-translation.cjs .build/translation-check.cjs
           node --test scripts/core836/translation-input.test.cjs scripts/core836/existing-profile-key.test.cjs scripts/core836/signal-accounts.test.cjs
           node scripts/core836/check-escape-language.cjs .build/core-port/candidate/bundles/preload/main.js
           node --test scripts/backtranslation-switches.test.cjs scripts/startup-keyboard.test.cjs scripts/translation-queue.test.cjs scripts/translate-core.test.cjs
@@ -66,6 +67,10 @@ jobs:
       - name: Build candidate, extract installer, verify shipped bytes and source snapshot
         id: packaged
         run: python scripts/core836/package-candidate.py --source
+      - name: Exercise child translations through the installed app before delivery
+        env:
+          HAITUO_NATIVE_GATE: child-translation
+        run: node scripts/core836/boot-smoke.cjs
       - name: Save byte-verified installer and matching source for manual testing (not a release)
         if: success()
         uses: actions/upload-artifact@v4
@@ -117,7 +122,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26, windows-2022]
+        os: [macos-15, windows-2022]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 18
     steps:

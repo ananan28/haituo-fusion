@@ -5,6 +5,12 @@ module.exports=function accounts(E,dependencies,makePanes){
  if(backend&&typeof process.send!=='function')throw Error('Embedded Signal backend must have a parent');
  const syncChannels=new Set(['get-config','get-user-data-path','locale-data','country-display-names','OS.getClassName','native-theme:init']);
  const send=(p,m)=>new Promise((resolve,reject)=>{if(!p.connected)return reject(Error('Signal backend disconnected'));p.send(m,e=>e?reject(e):resolve())});
+ // Only locally verified account frames may delegate these original application routes.
+ const translated=new Set(['caisheng:get-translation-config','caisheng:set-translation-config','caisheng:translate','caisheng:webview-translate','caisheng:get-translation-shortcut']);
+ const messages={AUTH:'翻译服务拒绝认证，请检查当前服务的密钥或项目权限',RATE:'翻译服务限流，请稍后重试',CONFIG:'翻译服务配置不完整，请检查所选服务',NETWORK:'翻译服务连接失败或超时，请重试',SOURCE:'翻译请求来源未通过校验，请重开该账号标签',STORE:'未能读取或写入本机译文记录',ROUTE:'当前账号的翻译接口没有就绪',PROVIDER:'翻译服务未返回可用译文',STOP:'Signal 子账号连接已断开，请重新打开标签'};
+ function reason(e){const m=String(e?.message||''),n=Number(e?.status);if(n===401||n===403||/HTTP (401|403)\b|Unauthorized|Forbidden/i.test(m))return 'AUTH';
+ if(n===429||/HTTP 429|限流/i.test(m))return 'RATE';if(/Invalid translation sender|不允许的翻译请求来源|Unregistered translation guest/.test(m))return 'SOURCE';
+ if(/Unknown inprocess IPC channel/.test(m))return 'ROUTE';if(/密钥|未配置|未填写/.test(m))return 'CONFIG';if(/timed out|timeout|超时|网络|fetch failed|ERR_(CONNECTION|INTERNET|NETWORK)/i.test(m))return 'NETWORK';if(/database|sqlite|decrypt|加密|解密/i.test(m))return 'STORE';return 'PROVIDER'}
  const delegatedTranslation=new WeakSet();
  const sessions=new Map(), byContents=new WeakMap(), childReady=new Set(), childMessage=new Set(),voiceSurface=new Map(),refreshing=new Map();
  const panes=makePanes(getRoot,(view,active)=>secureView.publishFocus(view.webContents,active));
@@ -18,8 +24,8 @@ module.exports=function accounts(E,dependencies,makePanes){
   if(request&&voiceSurface.has(data.channel))return voiceSurface.get(data.channel)(event,...data.args);
   const id=++count;const packet={type:'ht836:invoke',id,channel:data.channel,args:data.args,request};
   if(!request)return send(rec.child,packet);
-  return new Promise((resolve,reject)=>{const timeout=setTimeout(()=>{rec.wait.delete(id);reject(Error('Signal backend request timed out'))},60000);
-   const finish=(ok,value)=>{clearTimeout(timeout);rec.wait.delete(id);ok?resolve(value):reject(Error('Signal account request failed'))};
+  return new Promise((resolve,reject)=>{const timeout=setTimeout(()=>{rec.wait.delete(id);reject(Error(translated.has(data.channel)?messages.NETWORK:'Signal backend request timed out'))},60000);
+   const finish=(ok,value,code='STOP')=>{clearTimeout(timeout);rec.wait.delete(id);ok?resolve(value):reject(Error(translated.has(data.channel)?messages[Object.hasOwn(messages,code)?code:'PROVIDER']:'Signal account request failed'))};
    rec.wait.set(id,finish);send(rec.child,packet).catch(()=>finish(false))});
  }
  const guardedSync=(event,channel,otherwise)=>{if(!byContents.has(event.sender))return otherwise();const rec=route(event);
@@ -47,7 +53,7 @@ module.exports=function accounts(E,dependencies,makePanes){
     rec.sync=m.sync;rec.ready=true;rec.media=media.install(v.webContents.session,child);mediaFiles(v.webContents.session,expected);
     for(const fn of childReady)fn(id,child);await v.webContents.loadURL(src);panes.sync();
    }catch{fail()}return}
-   if(m?.type==='ht836:result'){rec.wait.get(m.id)?.(m.ok===true,m.value);return}
+   if(m?.type==='ht836:result'){rec.wait.get(m.id)?.(m.ok===true,m.value,m.reason);return}
    if(typeof m?.type==='string'&&!m.type.startsWith('ht836:')){for(const fn of childMessage)fn(id,child,m);return}
    if(m?.type==='ht836:push'&&typeof m.channel==='string'&&Array.isArray(m.args)&&rec.ready&&!v.webContents.isDestroyed())v.webContents.send('haituo-child-push:'+m.channel,{args:m.args});
   });return {ok:true};
@@ -67,9 +73,9 @@ module.exports=function accounts(E,dependencies,makePanes){
   process.on('message',async m=>{if(m?.type==='ht836:stop'){await close();return}if(m?.type!=='ht836:invoke'||typeof m.channel!=='string'||!Array.isArray(m.args))return;
    const wc=getRoot()?.webContents;if(!wc||wc.isDestroyed())return;
    const ev={sender:wc,senderFrame:wc.mainFrame,reply:(c,...args)=>wc.send(c,...args)};
-   if(['caisheng:get-translation-config','caisheng:set-translation-config','caisheng:translate','caisheng:webview-translate','caisheng:get-refresh-shortcut'].includes(m.channel))delegatedTranslation.add(ev);
+   if(translated.has(m.channel))delegatedTranslation.add(ev);
    try{if(m.channel==='signal-app-loaded')attached=true;const value=await dispatch(m.channel,m.args,ev);if(m.request)await send(process,{type:'ht836:result',id:m.id,ok:true,value})}
-   catch{if(m.request)await send(process,{type:'ht836:result',id:m.id,ok:false}).catch(()=>{})}
+   catch(e){if(m.request)await send(process,{type:'ht836:result',id:m.id,ok:false,reason:translated.has(m.channel)?reason(e):undefined}).catch(()=>{})}
   });
  }
  return {backend,guardedSync,translationOrigin:ev=>backend&&delegatedTranslation.has(ev)?entry():null,
