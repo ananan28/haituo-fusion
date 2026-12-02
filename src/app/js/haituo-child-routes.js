@@ -1081,10 +1081,27 @@ function installChildSide(deps) {
     return true;
   };
 
+  const windowGlue = require("./haituo-window-glue.js").installChildGlue({
+    electron: ctx.electron,
+    platform: process.platform,
+    ownWindow: () => current().mainWindow(),
+    applyAppearance: (win, frame) => applyNativeAppearance(
+      { webContents: win?.webContents, isDestroyed: () => !!win?.isDestroyed?.() }, frame, log),
+    /* old-main.js:28640 — the geometry frame also carries the appearance, and 1.6.9 merged it into the child's
+     * settings object before broadcasting. Same here: merge, then reuse the push path that already knows how to
+     * redact and reach every webContents. */
+    broadcastConfig: frame => acceptPushedSettings({
+      config: { ...state.snapshot, ...frame, __v: state.version },
+    }),
+    log,
+  });
+  state.windowGlue = windowGlue;
+
   proc.on("message", value => {
     if (!value || typeof value != "object") return;
     const electron = current().electron;
     const Z = current().mainWindow();
+    if (windowGlue.onMessage(value)) { state.heartbeat = Date.now(); return; }
     if (process.env.HAITUO_INPROCESS === "1" && value.type === `haituo-bridge-stop`) {
       state.heartbeat = Date.now();
       electron.app.quit();
@@ -1214,6 +1231,10 @@ function installChildSide(deps) {
       fail(`inprocess backend is ready but its frame cannot reach the main process: ${pipeBlocked(proc) || "the send threw"}`);
       return false;
     }
+    /* A legacy-mode account IS its own window, and the parent only sends it a geometry frame once the account is
+     * in readyAccounts — which in 1.6.9 was the splice's own `caisheng-ready` (old-main.js:29825). Nothing in the
+     * un-spliced child sent it, so a legacy account sat unready forever and the glue would have hidden it.
+     */
     log.info(`inprocess backend SQL ready; renderer config prepared for ${ctx.profile} (${trigger})`);
     return true;
   }
@@ -1430,6 +1451,27 @@ function installMain(ctx) {
 
   const mainWindow = () => ctx.mainWindow();
   const currentSettings = () => ctx.settings.read();
+  /* ------------------------------------------------ the 1.6.9 window glue, for a legacy-mode account
+   * In-process panes cannot detach because they are not windows. A legacy account IS a window, so it needs the
+   * three things 1.6.9 used to weld it to the shell (tmpsyn/old-main.js:28380/28476/28494/29125): the
+   * caisheng-window geometry frame, the native owner/follower binding on Windows, and the macOS moveAbove plus the
+   * 16 ms drag sync. Without this block a legacy account is a plain top-level window with no glue at all, which is
+   * the "signal 全分离" the 1.7.6 macOS build showed.
+   */
+  const windowGlue = inprocess ? null : require("./haituo-window-glue.js").attachParent({
+    electron,
+    spawn: require("node:child_process").spawn,
+    execFile: require("node:child_process").execFile,
+    join: require("node:path").join,
+    platform: process.platform,
+    shellWindow: mainWindow,
+    selectedAccount: () => selectedAccount,
+    children: () => children,
+    isReady: id => readyAccounts.has(id),
+    settings: () => currentSettings(),
+    sendToChild,
+    log,
+  });
   // The stamp the guard compares against is this process' own counter; when haituo-settings.js exposes a setter
   // for its private snapshot (ctx.installConfigVersion), every accepted save advances it too, so the two
   // __v sources can never drift apart.
@@ -2089,19 +2131,28 @@ function installMain(ctx) {
       }
     }
     children.set(id, child);
+    // The listeners go on the shell window at the first account, which is the moment a frame exists to send.
+    windowGlue && windowGlue.installShellListeners();
     inprocess && readyAccounts.add(id);
     child.on("error", error => {
       log.error(`Haituo Signal profile failed to start (${id}): ${error?.message ?? error}`);
       children.get(id) === child && (children.delete(id), readyAccounts.delete(id), lastWindowPayload.delete(id));
+      windowGlue && windowGlue.tick();
     });
     child.on("message", message => {
       if (inprocess && children.get(id) === child && message?.type === `haituo-bridge-renderer-ready`) { bridge.rendererReady(id); return; }
-      if (inprocess && children.get(id) === child && message?.type === `haituo-bridge-ready`) {
+      if (children.get(id) === child && message?.type === `haituo-bridge-ready`) {
         log.info(`inprocess backend ready (${id}); SQL initialized`);
+        /* 1.6.9's Xg (old-main.js:29825) held "this account's backend is up", and the window glue may only send a
+         * visible frame for an account in it. In-process mode got that marking from the view creation; a legacy
+         * account has no view, so nothing marked it and the glue would have hidden every account window.
+         */
+        readyAccounts.add(id);
+        windowGlue && windowGlue.tick();
         // The hidden backend may never emit ready-to-show, so seed its trusted snapshot before the embedded
         // renderer loads — it cannot read the encrypted settings file itself.
         seedChild(child);
-        bridge.ready(id, message.config, message.sync);
+        inprocess && bridge.ready(id, message.config, message.sync);
         return;
       }
       if (inprocess && children.get(id) === child && message?.type === `haituo-bridge-result`) {
@@ -2215,6 +2266,7 @@ function installMain(ctx) {
     lastWindowPayload.set(String(next.id), next);
     next.keepVisible && setImmediate(keepMainShellVisible);
     bridge.syncVisibility(next.id);
+    windowGlue && windowGlue.tick();
     return { ok: true };
   }
 
