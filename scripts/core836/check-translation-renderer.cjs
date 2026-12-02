@@ -15,6 +15,11 @@ const react={createContext:v=>({value:v}),useState:v=>[typeof v==='function'?v()
 const {message,composer}=f.exports({o:v=>v,n:fn=>{let done=false;return()=>{if(!done){done=true;fn()}}}},{A:()=>react,k:()=>runtime,i:()=>({flushSync:f=>f()})});
 function display(){return message({text:'Mock incoming text',messageId:'fixture'});}
 assert.equal(display().props.children[0].props.children,'已有译文');
+// Previously Han-dominant received text selected the old English cache entry even with myLanguage=zh.
+const sample='明日开会 at ten', langs={en:'Wrong cached English', 'zh-CN':'明日十点开会',fr:'Réunion demain'};
+const previousCache=window.MessageCache;window.MessageCache={getById:()=>({get:k=>({type:'incoming',conversationId:'fixture',haituoLocalTranslations:{version:1,entries:Object.fromEntries(Object.entries(langs).map(([l,text])=>[l,{source:sample,text}]))}}[k])})};
+for(const [lang,expected] of [['zh',langs['zh-CN']],['fr',langs.fr]]){data.myLanguage=lang;data.targetLanguage='en';assert.equal(message({text:sample,messageId:'fixture2'}).props.children[0].props.children,expected)}
+delete data.myLanguage;window.MessageCache=previousCache;
 data.autoTranslateIncoming=false;assert.equal(display().props.style.display,'none');
 kind='outgoing';assert.equal(display().props.children[0].props.children,'已有译文');
 data.backTranslationEnabled=false;assert.equal(display().props.style.display,'none');

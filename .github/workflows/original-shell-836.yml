@@ -55,6 +55,7 @@ jobs:
           node scripts/core836/check-translation.cjs .build/translation-check.cjs
           node --test scripts/core836/translation-input.test.cjs scripts/core836/existing-profile-key.test.cjs scripts/core836/signal-accounts.test.cjs
           node scripts/core836/check-escape-language.cjs .build/core-port/candidate/bundles/preload/main.js
+          node --test scripts/backtranslation-switches.test.cjs scripts/startup-keyboard.test.cjs scripts/translation-queue.test.cjs scripts/translate-core.test.cjs
           python scripts/core836/test_package_candidate.py
           python scripts/core836/check-baseline-routes.py
           node scripts/core836/check-translation-renderer.cjs .build/core-port/candidate/bundles/preload/main.js

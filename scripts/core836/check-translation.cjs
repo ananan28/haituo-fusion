@@ -30,6 +30,8 @@ function event(url,acct) {const session={},frame={url};if(acct)ss.set(session,ac
  assert.equal((await invoke('translate',a,payload)).text,'原文的译文');assert.equal(calls.length,1);
  assert.equal((await invoke('translate',b,payload)).text,'原文的译文');assert.equal(calls.length,2);
  assert.equal((await invoke('webview-translate',a,'Synthetic input','en',{purpose:'input',provider:'google-free'})).text,'原文的译文');
+ assert.equal(new URL(calls[0]).searchParams.get('tl'),'zh');
+ assert.equal(new URL(calls.at(-1)).searchParams.get('tl'),'en');
  for (const ev of [event('https://web.whatsapp.com/'),event('https://evil.invalid','fixture-a'),event('about:blank')])await assert.rejects(async()=>invoke('get-translation-config',ev));
  const fake=event('https://web.whatsapp.com/','fixture-a');fake.senderFrame={url:'https://web.whatsapp.com/frame'};await assert.rejects(async()=>invoke('translate',fake,payload));
  const childMessages=[],child={connected:true,killed:false,exitCode:null,send:m=>childMessages.push(m)};children.set('synthetic-child',child);ready[0]('synthetic-child',child);
