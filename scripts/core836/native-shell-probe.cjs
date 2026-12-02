@@ -32,6 +32,15 @@ app.whenReady().then(async()=>{
  while(Date.now()<until){await new Promise(r=>setTimeout(r,200));if(!guest||guest.isDestroyed()||!guest.getURL().startsWith('https://web.whatsapp.com/'))continue;
  try{shown=await guest.executeJavaScript('document.visibilityState==="visible" && document.body.innerText.includes("Offline WhatsApp guest")');}catch{}if(shown)break}
  assert.ok(shown,'visible guest never loaded');assert.strictEqual(guest.session,s);
- let pixels=false;for(let i=0;i<20&&!pixels;i++){const image=await win.webContents.capturePage();const b=image.toBitmap();let count=0;for(let i=0;i<b.length;i+=4)if(b[i]===57&&b[i+1]===102&&b[i+2]===19)count++;pixels=count>12000;if(pixels)fs.writeFileSync(path.join(out,'shell-guest.png'),image.toPNG());else await new Promise(r=>setTimeout(r,150))}
+ let pixels=false;for(let i=0;i<20&&!pixels;i++){let image;
+  try { image=await win.webContents.capturePage(); }
+  catch(e) {
+   // The compositor can have no readable surface on its first capture. Keep the
+   // existing sample budget and require a later real screenshot to pass.
+   if(String(e?.message??e)!=='UnknownVizError')throw e;
+   console.warn('Host capture has no surface yet, sample '+(i+1)+'/20');
+   await new Promise(r=>setTimeout(r,150));continue;
+  }
+  const b=image.toBitmap();let count=0;for(let i=0;i<b.length;i+=4)if(b[i]===57&&b[i+1]===102&&b[i+2]===19)count++;pixels=count>12000;if(pixels)fs.writeFileSync(path.join(out,'shell-guest.png'),image.toPNG());else await new Promise(r=>setTimeout(r,150))}
  assert.ok(pixels,'guest content exists but not painted on host');console.log('Original shell guest verified in host screenshot. Real WhatsApp network and Signal native child not tested.');clearTimeout(fail);app.exit(0)
 }).catch(e=>{console.error(live?'Live guest harness failed ('+(e.code||e.name||'error')+')':e);clearTimeout(fail);app.exit(1)});

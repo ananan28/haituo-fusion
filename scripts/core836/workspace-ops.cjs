@@ -37,7 +37,7 @@ module.exports=function workspace({electron:E,accounts,getRoot,entry,workspaceFo
   if(p.kind!=='image'&&!p.text.trim())return '';imageGrant.delete(g);
   return new Promise(resolve=>{const actions=[];const item=(label,fn)=>actions.push({label,click:()=>{if(!validGuest(g)||!live(root))return resolve('');resolve(fn())}});
    if(p.kind==='image')item('复制图片',()=>{imageGrant.set(g,{x:p.x,y:p.y,until:Date.now()+2000});return 'image'});
-   else item(p.kind==='selection'?'复制选中文字':'复制消息原文',()=>{E.clipboard.writeText(p.text);return 'copied'});
+   else item(p.kind==='selection'?'复制选中文字':'复制消息原文',async()=>{await E.clipboard.writeText(p.text);return 'copied'});
    if(p.more===true)item('更多消息操作',()=>'more');
    E.Menu.buildFromTemplate(actions).popup({window:root,callback:()=>resolve('')});
   });
