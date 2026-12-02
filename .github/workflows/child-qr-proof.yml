@@ -1,0 +1,57 @@
+name: Verify pairing QR in the delivered Signal2Fix installers
+on:
+  push:
+    branches: [qa/pairing-qr-a7617cb]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  proof:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: macos
+            label: macOS
+            digest: 536ab47de2a8828a70982d36224145ea8413a9ecfc8633c024379863d41cc3e5
+          - os: windows-2022
+            target: windows
+            label: Windows
+            digest: feb0dbb18f281c4664c4e362cec0f34e35fdee2e8461b9e9c3066a387b60ec5e
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.19.0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46952559586
+          name: Haituo-1.7.7-MANUAL-TEST-${{ matrix.label }}-a7617cbea6bc704407abfcd8e53cb9931ac3035c
+          path: input
+          merge-multiple: true
+      - name: Verify exact installer and extract
+        shell: python
+        env:
+          TARGET: ${{ matrix.target }}
+          SHA: ${{ matrix.digest }}
+        run: |
+          import json,os,hashlib,pathlib,runpy
+          p=pathlib.Path('input')
+          m=json.loads((p/'candidate.json').read_bytes())
+          assert m['target']==os.environ['TARGET'] and m['commit']=='a7617cbea6bc704407abfcd8e53cb9931ac3035c' and m['sha256']==os.environ['SHA']
+          f=p/m['installer']
+          with f.open('rb') as fp: assert hashlib.file_digest(fp,'sha256').hexdigest()==m['sha256']
+          out=pathlib.Path('.build/core836-final/payload').resolve()
+          out.mkdir(parents=True)
+          runpy.run_path('scripts/core836/package-candidate.py')['extract'](f.resolve(),out,m['target'])
+      - name: Require visible pairing QR for three unpaired accounts and a return visit
+        env:
+          HAITUO_NATIVE_GATE: signal
+        run: node scripts/core836/boot-smoke.cjs

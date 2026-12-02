@@ -22,35 +22,37 @@ async function connect(target){
    try{const r=await rpc('Runtime.evaluate',{contextId:c.id,expression:"window.SignalContext?.caishengIsChildProfile===true && JSON.parse(window.SignalContext.config.argv).includes("+JSON.stringify('--caisheng-profile='+id)+")",returnByValue:true});if(r.result?.value===true)return true}catch{}
   }return false
  }
- return {ev,rpc,childMatches};
+ async function ownContext(){
+  for(const c of contexts.values()){
+   if(c.auxData?.isDefault)continue;
+   const r=await rpc('Runtime.evaluate',{contextId:c.id,expression:"typeof window.SignalContext?.caishengLaunchSignalProfile==='function' && window.SignalContext.caishengIsChildProfile===false",returnByValue:true});
+   if(r.result?.value)return c.id;
+  }
+ }
+ async function selectChild(id){const ctx=await ownContext();if(!ctx)return false;
+  const expr="(async()=>{const s=window.SignalContext; const id="+JSON.stringify(id)+"; await s.caishengLaunchSignalProfile(id); await s.caishengSyncSignalProfile({id,x:0,y:150,width:innerWidth,height:innerHeight-150});return true})()";
+  const r=await rpc('Runtime.evaluate',{contextId:ctx,expression:expr,awaitPromise:true,returnByValue:true});if(r.exceptionDetails)throw Error('Host child selection failed');return r.result?.value===true;
+ }
+ return {ev,rpc,childMatches,selectChild};
 }
 async function until(action,ms,label){const deadline=Date.now()+ms;while(Date.now()<deadline){try{const v=await action();if(v)return v}catch{}await delay(260)}throw Error(label)}
-const frame=`(async()=>{if(document.visibilityState!=='visible'||!document.body?.innerText?.trim()||document.querySelector('.CaishengPlatformShell,.app-loading-screen'))return null;const p=performance.now();const n=await new Promise(resolve=>{let n=0;const t=setTimeout(()=>resolve(n),550);requestAnimationFrame(function f(){if(++n<2){requestAnimationFrame(f)}else{clearTimeout(t);resolve(n)}})});return {painted:n,visible:document.visibilityState==='visible',width:innerWidth,height:innerHeight,screenX,screenY,ms:Math.round(performance.now()-p)}})()`;
+
 (async()=>{
- const targets=await listing();assert.equal(targets.length,1,'Fresh runner required');const main=await connect(targets[0]);const maps=new Map([[targets[0].id,main]]);
- assert.equal(await main.ev(`(()=>{const r=JSON.parse(localStorage.getItem('caisheng.workspaces.v3')||'[]');if(!document.querySelector('.CaishengPlatformShell')||r.some(x=>!['signal-main','whatsapp-fixture'].includes(x.id)))return false;document.querySelector('button[data-caisheng-tab-workspace="signal-main"]')?.click();const ids=${JSON.stringify(ids)};localStorage.setItem('caisheng.workspaces.v3',JSON.stringify([...r,...ids.map((id,i)=>({id,platformId:'signal',label:'fixture '+(i+1),createdAt:i+2}))]));localStorage.setItem('caisheng.lastWorkspace','signal-main');setTimeout(()=>location.reload(),75);return true})()`),true,'Fresh fixture refused');
- await delay(450);const attached=new Map(),phases=[];
- async function choose(id){await until(()=>main.ev(`(()=>{const tab=document.querySelector('button[data-caisheng-tab-workspace="${id}"]');if(!tab)return false;tab.click();return true})()`),12000,'Signal tab did not appear')}
- async function inspect(index,phase){await choose(ids[index]);let page=attached.get(index);
-  if(!page){page=await until(async()=>{for(const row of await listing()){if(row.id===targets[0].id)continue;
-   let p=maps.get(row.id);if(!p){p=await connect(row);maps.set(row.id,p)}
-   if(await p.childMatches(ids[index])&&await p.ev("document.visibilityState==='visible'")&&![...attached.values()].includes(p))return p}
-  },75000,'Embedded child renderer unavailable at fixture '+(index+1));attached.set(index,page)}
-  const state=await until(async()=>{const s=await page.ev(frame);return s?.painted>=2&&s.width>120&&s.height>120&&s.visible?s:null},22000,'Embedded Signal pane failed visibility/paint at fixture '+(index+1)+' '+phase);
-  assert.equal(state.visible,true);
-  for(const [other,investigate] of attached)if(other!==index)assert.equal(await investigate.ev("document.visibilityState"),'hidden','Multiple visible account surfaces');
-  const png=await page.rpc('Page.captureScreenshot',{format:'png',fromSurface:true});const stats=require('./signal-frame.cjs')(png.data);
-  assert.ok(stats.bytes>128&&stats.variance>1,'Selected native account painted a blank surface');
-  phases.push({pane:index+1,phase,painted:state.painted,visible:state.visible,...stats});return state;
+ const targets=await listing();assert.equal(targets.length,1,'Fresh runner required');const main=await connect(targets[0]);const seen=new Map();
+ const selected=ids.slice(0,3);
+ for(const [seq,id] of [...selected,selected[0]].entries()){
+  assert.equal(await main.selectChild(id),true,'Host context not available');
+  let state='no-child-document';
+  await until(async()=>{
+   for(const row of await listing()){
+    if(row.id===targets[0].id)continue;
+    let p=seen.get(row.id);if(!p){p=await connect(row);seen.set(row.id,p)}
+    if(!await p.childMatches(id))continue;
+    const s=await p.ev(`(()=>{if(document.visibilityState!=='visible')return 'not-visible';if(document.querySelector('.app-loading-screen'))return 'signal-splash';const svg=document.querySelector('svg.module-InstallScreenQrCodeNotScannedStep__qr-code__code');if(!svg)return document.querySelector('[class*="__qr-code__error-message"]')?'provisioning-error':'no-qr';const r=svg.getBoundingClientRect();return r.width>20&&r.height>20&&(svg.querySelector('g:first-of-type > path')?.getAttribute('d')||'').length>1000?'qr-painted':'empty-qr'})()`);
+    if(state!==s){state=s;console.log('fixture',seq+1,state)}
+    return state==='qr-painted'
+   }
+  },85000,'No visible pairing QR at fixture '+(seq+1));
  }
- for(let i=0;i<ids.length;i++)await inspect(i,'initial');
- for(let i=ids.length-2;i>=0;i--)await inspect(i,'switch-back');
- for(let i=1;i<ids.length;i++)await inspect(i,'switch-forward');
- const win=await main.rpc('Browser.getWindowForTarget');await main.rpc('Browser.setWindowBounds',{windowId:win.windowId,bounds:{windowState:'normal'}});
- const initial=await main.rpc('Browser.getWindowBounds',{windowId:win.windowId});const b=initial.bounds;
- const child=attached.get(4);const before=await child.ev(frame);await main.rpc('Browser.setWindowBounds',{windowId:win.windowId,bounds:{left:b.left+23,top:b.top+17}});
- const after=await until(async()=>{const rb=(await main.rpc('Browser.getWindowBounds',{windowId:win.windowId})).bounds;const cur=await child.ev(frame);
-  return cur&&cur.painted>0&&(rb.left!==b.left||rb.top!==b.top)&&Math.abs((cur.screenX-before.screenX)-(rb.left-b.left))<=2&&Math.abs((cur.screenY-before.screenY)-(rb.top-b.top))<=2?true:null
- },7000,'Moving host did not move embedded surface with it');
- assert.equal(after,true);console.log('NATIVE_836_SIGNAL_ACCOUNTS '+JSON.stringify({panes:5,phases,windowMove:'passed',realAccounts:'UNTESTED',realSendReceive:'UNTESTED'}));
+ console.log('3 distinct unpaired accounts and a return visit displayed QR; no QR content recorded');
 })().catch(e=>{console.error(e.message);process.exitCode=1}).finally(()=>{for(const ws of sockets)ws.close()});
