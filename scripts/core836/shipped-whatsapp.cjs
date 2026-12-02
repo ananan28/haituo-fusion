@@ -45,7 +45,12 @@ async function run(evaluate,{temporaryProfile,activePort,appPid}){
    for(let i=0;i<80;i++){await delay(260);try{state=await evaluate('('+inspectShell.toString()+')()');if(state.tabs===1&&state.stored){openFixture=true;break}}catch{}}
    if(!openFixture)throw Error('Old workspace did not produce a WhatsApp tab');
   }
-  await host.call('Page.bringToFront');phase='select-visible-tab';let lastLog='';let clicked=false;
+  await host.call('Page.bringToFront');
+  if(process.platform==='win32'){
+   // Two physical fiducials in the host's chrome, outside the WhatsApp view.
+   await evaluate(`(()=>{for(const [id,color,left,top] of [['ht-a','#ed15c7','12px','8px'],['ht-b','#13e9ab','calc(100% - 28px)','62px']]){const a=document.createElement('div');a.id=id;a.style.cssText='position:fixed;pointer-events:none;z-index:2147483647;width:12px;height:12px;left:'+left+';top:'+top+';background:'+color;document.body.append(a)}return true})()`);
+  }
+  phase='select-visible-tab';let lastLog='';let clicked=false;
   const end=Date.now()+110000;
   while(Date.now()<end){await delay(400);state=await evaluate('('+inspectShell.toString()+')()');
    if(state.tabs===1&&!clicked){clicked=await evaluate(`(()=>{const b=document.querySelector('button[data-caisheng-tab-workspace^="whatsapp-"]');if(!b)return false;b.click();return true})()`);continue}
