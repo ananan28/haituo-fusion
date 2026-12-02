@@ -1,0 +1,59 @@
+name: Verify Windows physical surfaces in the exact 1.8.0 installer
+on:
+  push:
+    branches: [qa/physical-1.8.0]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  proof:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            target: windows
+            label: Windows
+            digest: 1edad8859c3a438d311164a845b297e755eac6acd142204cf4b1f02fe3829051
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.19.0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46955151245
+          name: Haituo-1.8.0-packaged-${{ matrix.label }}-227b76bc7ee17ae55c5325a22d980fc5006bfb1c
+          path: input
+          merge-multiple: true
+      - id: unpack
+        name: Verify exact installer and extract
+        shell: python
+        env:
+          TARGET: ${{ matrix.target }}
+          SHA: ${{ matrix.digest }}
+        run: |
+          import json,os,hashlib,pathlib,runpy
+          p=pathlib.Path('input')
+          m=json.loads((p/'candidate.json').read_bytes())
+          assert m['target']==os.environ['TARGET'] and m['commit']=='227b76bc7ee17ae55c5325a22d980fc5006bfb1c' and m['sha256']==os.environ['SHA']
+          f=p/m['installer']
+          with f.open('rb') as fp: assert hashlib.file_digest(fp,'sha256').hexdigest()==m['sha256']
+          out=pathlib.Path('.build/core836-final/payload').resolve()
+          out.mkdir(parents=True)
+          runpy.run_path('scripts/core836/package-candidate.py')['extract'](f.resolve(),out,m['target'])
+      - name: Five painted Signal QR surfaces, switching and OS window move
+        env:
+          HAITUO_NATIVE_GATE: signal
+        run: node scripts/core836/boot-smoke.cjs
+      - name: Verify actual Windows desktop pixels against the WhatsApp guest
+        if: ${{ !cancelled() && steps.unpack.outcome == 'success' }}
+        env:
+          HAITUO_NATIVE_GATE: whatsapp
+        run: node scripts/core836/boot-smoke.cjs

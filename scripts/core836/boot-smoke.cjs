@@ -53,11 +53,11 @@ async function waitForTarget(read,proc,diagnoses,checkLaunch){
  }
  throw Error('Packaged Signal background page missing: '+JSON.stringify({cdp,packagedPage,diagnoses:[...diagnoses]}));
 }
-async function runSignalPanes(port){
+async function runSignalPanes(port,appPid){
  const script=path.join(__dirname,'signals-native.cjs');
  if(!fs.existsSync(script))throw Error('Packaged Signal pane gate missing');
  await new Promise((resolve,reject)=>{
-  const p=cp.spawn(process.execPath,[script,'http://127.0.0.1:'+port],{stdio:['ignore','inherit','inherit']});
+  const p=cp.spawn(process.execPath,[script,'http://127.0.0.1:'+port],{stdio:['ignore','inherit','inherit'],env:{...process.env,HAITUO_QA_APP_PID:String(appPid)}});
   const timer=setTimeout(()=>{p.kill();reject(Error('Packaged Signal pane gate exceeded 6 minutes'))},360000);
   p.once('error',()=>{clearTimeout(timer);reject(Error('Packaged Signal pane gate could not launch'))});
   p.once('exit',(code)=>{clearTimeout(timer);if(code===0)resolve();else reject(Error('Packaged Signal pane gate failed'))});
@@ -101,7 +101,7 @@ async function run(){
     if(process.env.GITHUB_ACTIONS!=='true'||process.env.RUNNER_ENVIRONMENT!=='github-hosted')throw Error('Interaction gates require a disposable GitHub-hosted runner');
     if(process.env.HAITUO_NATIVE_GATE!=='signal')await require('./shipped-whatsapp.cjs').run(evaluate,{temporaryProfile:true,activePort,appPid:proc.pid});
     // The second gate must observe this same product, not a substitute local UI.
-    if(process.env.HAITUO_NATIVE_GATE!=='whatsapp')await runSignalPanes(activePort);
+    if(process.env.HAITUO_NATIVE_GATE!=='whatsapp')await runSignalPanes(activePort,proc.pid);
     return;
    }
    await delay(350);
