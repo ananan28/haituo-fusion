@@ -1,0 +1,92 @@
+[
+  {
+    "key": "HaituoIncomingTarget",
+    "start": 931427,
+    "end": 931748,
+    "kind": null
+  },
+  {
+    "key": "haituoRedactedSecretV",
+    "start": 953305,
+    "end": 953350,
+    "kind": "const"
+  },
+  {
+    "key": "haituoSecretFieldNames",
+    "start": 953362,
+    "end": 953542,
+    "kind": "const"
+  },
+  {
+    "key": "haituoRedactConfigSecrets",
+    "start": 953891,
+    "end": 955174,
+    "kind": null
+  },
+  {
+    "key": "haituoNotifyTranslationPolicy",
+    "start": 957092,
+    "end": 957584,
+    "kind": null
+  },
+  {
+    "key": "x_",
+    "start": 957589,
+    "end": 959744,
+    "kind": null
+  },
+  {
+    "key": "Mve",
+    "start": 968498,
+    "end": 968501,
+    "kind": "var"
+  },
+  {
+    "key": "Pve",
+    "start": 968512,
+    "end": 968515,
+    "kind": "var"
+  },
+  {
+    "key": "HaituoFormatMessageParagraphs",
+    "start": 981251,
+    "end": 983379,
+    "kind": null
+  },
+  {
+    "key": "haituoTranslationScroller",
+    "start": 983467,
+    "end": 983744,
+    "kind": null
+  },
+  {
+    "key": "haituoKeepTranslationPosition",
+    "start": 983745,
+    "end": 985543,
+    "kind": null
+  },
+  {
+    "key": "haituoSignalTranslationFrame",
+    "start": 985548,
+    "end": 985578,
+    "kind": "let"
+  },
+  {
+    "key": "haituoSignalTranslationUpdates",
+    "start": 985586,
+    "end": 985626,
+    "kind": "const"
+  },
+  {
+    "key": "haituoQueueSignalTranslation",
+    "start": 985654,
+    "end": 986592,
+    "kind": null
+  },
+  {
+    "key": "Ive",
+    "start": 987010,
+    "end": 993286,
+    "kind": null
+  }
+]

@@ -45,7 +45,7 @@ def link_accounts(raw):
       secureView:require('../js/haituo-inprocess-view-security.js'),menu:require('../js/haituo-context-menu.js'),
       dispatch:(ch,args,ev)=>htProfileCapture.dispatch(ch,args,ev),
       readyConfig:async()=>({'get-config':await htProfileConfig(),'get-user-data-path':f.app.getPath('userData'),'locale-data':Wv().messages,'country-display-names':Wv().countryDisplayNames,'OS.getClassName':n.It.getClassName(),'native-theme:init':Vg()}),
-      closeDB:async()=>{if(Ry){await Ry;await Ev.close()}}
+      closeDB:async alive=>{if(Ry){await Ry;if(alive)await Ky();ip();await Ev.close()}}
     }'''
     injected=b"""const htIsBackend=process.argv.some(x=>x.startsWith('--caisheng-profile=')&&x!=='--caisheng-profile=signal-main'),
     htProfileMedia=require('../js/haituo-signal-media.js'),htMediaRegistry=htProfileMedia.createRegistry(),

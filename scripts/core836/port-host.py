@@ -6,6 +6,10 @@ import subprocess
 import shutil
 from profile_port import attach as attach_profiles
 from translation_port import module as translation_factory
+from desktop_tools_port import extend as desktop_tools, restore_host
+from voice_port import extend as voice_tools
+from profile_compat import attach as attach_existing_profiles
+from workspace_port import factory as workspace_factory
 from port_shell import between, ROOT, BASE, HERE
 rel='bundles/main.js'
 old=subprocess.check_output(['git','show',BASE+':src/app/'+rel],cwd=ROOT)
@@ -30,13 +34,13 @@ guard=b't.on(`will-attach-webview`,e=>{e.preventDefault()}),t.setWindowOpenHandl
 # Keep the publisher's global deny. Only the active main contents, on its exact local document,
 # can ask for the baseline platform allowlist; the baseline handles web preferences and preload.
 local=b'(()=>{try{const u=new URL(t.getURL());u.search="";u.hash="";return u.href===require("node:url").pathToFileURL(s.join($,"background.html")).href}catch{return false}})()'
-raw=swap(raw,guard,b'const isHost=()=>t===Q?.webContents&&'+local+b';let h;t.on(`will-attach-webview`,(ev,prefs,params)=>{try{const endpoint=new URL(params.src);if(!isHost()||endpoint.protocol!=="https:"||endpoint.username||endpoint.password||endpoint.port)return ev.preventDefault();h??='+host+b'(f,s,$,Z,htGuestSessions);h.attach(ev,prefs,params)}catch{ev.preventDefault()}});t.on(`did-attach-webview`,(ev,g)=>{if(isHost()&&h)h.track(ev,g)});t.setWindowOpenHandler')
-raw=attach_profiles(raw)
+raw=swap(raw,guard,b'const isHost=()=>t===Q?.webContents&&'+local+b';let h;t.on(`will-attach-webview`,(ev,prefs,params)=>{try{const endpoint=new URL(params.src);if(!isHost()||endpoint.protocol!=="https:"||endpoint.username||endpoint.password||endpoint.port)return ev.preventDefault();h??='+host+b'(f,s,$,Z,htGuestSessions);h.attach(ev,prefs,params)}catch{ev.preventDefault()}});t.on(`did-attach-webview`,(ev,g)=>{if(isHost()&&h){h.track(ev,g);htWorkspaces.track(t,g)}});t.setWindowOpenHandler')
+raw=restore_host(attach_existing_profiles(attach_profiles(raw)))
 # The 8.36 logger, per-profile config and backend IPC capture exist at this point.
 # The host and translation router must resolve a guest session using the same map.
 anchor=b'async function htProfileConfig(){'
-raw=swap(raw,anchor,b'const htGuestSessions=new WeakMap();const htTranslation='+translation_factory()+
-         b'({electron:f,log:Z,profile:htId,accounts:htAccounts,workspaceForSession:s=>htGuestSessions.get(s),setTheme:Vh});'+anchor)
+raw=swap(raw,anchor,b'const htGuestSessions=new WeakMap();const htWorkspaces='+workspace_factory()+b'({electron:f,accounts:htAccounts,getRoot:()=>Q,entry:()=>Kv([$,`background.html`]),workspaceForSession:s=>htGuestSessions.get(s)});const htTranslation='+desktop_tools(voice_tools(translation_factory()))+
+         b'({electron:f,log:Z,profile:htId,accounts:htAccounts,workspaceForSession:s=>htGuestSessions.get(s),setTheme:Vh,getRoot:()=>Q});'+anchor)
 out=ROOT/'.build/core-port/candidate'/rel;out.parent.mkdir(parents=True,exist_ok=True);out.write_bytes(raw)
 subprocess.run(['node','--check',str(out)],check=True)
 # Use this same handler in the isolated native paint probe.

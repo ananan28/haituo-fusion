@@ -29,7 +29,9 @@ const frame=`(async()=>{if(document.visibilityState!=='visible'||!document.body?
   const state=await until(async()=>{const s=await page.ev(frame);return s?.painted>=2&&s.width>120&&s.height>120&&s.visible?s:null},22000,'Embedded Signal pane failed visibility/paint at fixture '+(index+1)+' '+phase);
   assert.equal(state.visible,true);
   for(const [other,investigate] of attached)if(other!==index)assert.equal(await investigate.ev("document.visibilityState"),'hidden','Multiple visible account surfaces');
-  phases.push({pane:index+1,phase,painted:state.painted,visible:state.visible});return state;
+  const png=await page.rpc('Page.captureScreenshot',{format:'png',fromSurface:true});const stats=require('./signal-frame.cjs')(png.data);
+  assert.ok(stats.bytes>128&&stats.variance>1,'Selected native account painted a blank surface');
+  phases.push({pane:index+1,phase,painted:state.painted,visible:state.visible,...stats});return state;
  }
  for(let i=0;i<ids.length;i++)await inspect(i,'initial');
  for(let i=ids.length-2;i>=0;i--)await inspect(i,'switch-back');

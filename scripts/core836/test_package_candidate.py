@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 from source_snapshot import create
 
@@ -16,6 +17,36 @@ pack=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(pack)
 
 class Packages(unittest.TestCase):
+ def test_lipo_checks_compiled_input_before_arch_list(self):
+    with tempfile.TemporaryDirectory() as d:
+        helper=P(d)/'haituo-ocr'
+        with patch.object(pack.subprocess,'run') as proc:
+            with self.assertRaisesRegex(ValueError,'Missing compiled'): pack.verify_arm64(helper)
+            proc.assert_not_called()
+            helper.touch()
+            proc.side_effect=subprocess.CalledProcessError(1,'lipo')
+            with self.assertRaises(subprocess.CalledProcessError): pack.verify_arm64(helper)
+            proc.assert_called_once_with(['lipo',helper,'-verify_arch','arm64'],check=True)
+
+ def test_stale_visible_badges_are_stamped_and_no_other_bytes_change(self):
+    oldroot,oldcand,oldlock=pack.ROOT,pack.CAND,pack.LOCK
+    with tempfile.TemporaryDirectory() as t:
+        root=P(t); app=root/'app'; pack.ROOT=root; pack.CAND=root/'cand'; pack.LOCK={'sealed':{}}
+        try:
+            for rel,labels in pack.BADGES.items():
+                raw=('keep\r\n'+'\r\n'.join(labels)+'\nkeep').encode()
+                source=(pack.CAND if rel.startswith('bundles/') else root/'src/app')/rel
+                source.parent.mkdir(parents=True);source.write_bytes(raw)
+                dest=app/rel;dest.parent.mkdir(parents=True);dest.write_bytes(raw)
+                if rel.startswith('js/'): pack.LOCK['sealed'][rel]=pack.digest(source)
+            expected=pack.stamp_badges(app)
+            self.assertEqual(expected,pack.stamp_badges(app))
+            for rel in expected:
+                self.assertNotIn(b'1.5.0',(app/rel).read_bytes());self.assertIn(b'keep\r\n',(app/rel).read_bytes())
+            dest.write_bytes(dest.read_bytes()+b'//unexpected')
+            with self.assertRaisesRegex(ValueError,'input'): pack.stamp_badges(app)
+        finally: pack.ROOT,pack.CAND,pack.LOCK=oldroot,oldcand,oldlock
+
  def test_asar_offset_and_unpacked(self):
     with tempfile.TemporaryDirectory() as t:
         root=P(t); a=root/'app.asar'

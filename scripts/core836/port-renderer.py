@@ -8,6 +8,8 @@ import tempfile
 import sys
 import json
 from port_shell import link
+from translation_port import render
+from voice_port import render as voice_controls
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 LOCK = json.loads((pathlib.Path(__file__).with_name('lock.json')).read_bytes())
@@ -31,7 +33,7 @@ out.parent.mkdir(parents=True, exist_ok=True)
 with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
     tmp = pathlib.Path(tmp)
     transformed = src.replace(anchor,anchor.replace(b'async getLocalized',api+b'async getLocalized'))
-    transformed = link(transformed, OLD, tmp)
+    transformed = voice_controls(render(link(transformed, OLD, tmp)))
     testfile = tmp/'main.js'
     testfile.write_bytes(transformed)
     subprocess.run(['node','--check',str(testfile)],check=True)

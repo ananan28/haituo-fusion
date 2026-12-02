@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import os
 import pathlib
 import platform
 import plistlib
@@ -27,6 +28,28 @@ LOCK = json.loads((HERE/'lock.json').read_bytes())
 PATCHED = {'bundles/main.js', 'bundles/preload/main.js', 'bundles/preload/wrapper.js'}
 META = {'main':'bundles/main.js','version':CORE,'signalProtocolVersion':CORE,'haituoVersion':VERSION}
 HOOK = b'HAITUO_WINDOWS_RUNTIME'
+BADGES = {
+    'bundles/preload/main.js': ('当前版本 1.5.0`','海拓 1.5.0`'),
+    'js/caisheng-webview-preload.js': ('海拓 1.5.0 翻译设置',)
+}
+
+def stamp_badges(app):
+    out = {}
+    for rel, labels in BADGES.items():
+        source = ((ROOT/'src/app') if rel.startswith('js/') else CAND)/rel
+        raw = source.read_bytes()
+        if rel in LOCK['sealed']:
+            require(hashlib.sha256(raw).hexdigest()==LOCK['sealed'][rel],'Bad sealed source: '+rel)
+        new = raw
+        for label in labels:
+            old = label.encode()
+            require(raw.count(old)==1,'Ambiguous or missing release label: '+rel)
+            new = new.replace(old,label.replace('1.5.0',VERSION).encode())
+        require((app/rel).read_bytes() in (raw,new),'Unexpected staged release-label input: '+rel)
+        (app/rel).write_bytes(new)
+        out[rel]=hashlib.sha256(new).hexdigest()
+    return out
+
 def require(ok, why):
     if not ok:
         raise ValueError(why)
@@ -38,23 +61,34 @@ def digest(path):
 def git(path, *args):
     return subprocess.check_output(['git','-C',path,*args]).decode().strip()
 
+def verify_arm64(binary):
+    require(binary.is_file(), 'Missing compiled helper: '+str(binary))
+    # Xcode lipo consumes all tokens after -verify_arch as architecture names.
+    subprocess.run(['lipo',binary,'-verify_arch','arm64'],check=True)
+
 def expected(app, target):
     expected = {}
     for rel, (_, h) in LOCK['upstream'].items():
         expected[rel] = digest(CAND/rel) if rel in PATCHED else h
     expected.update(LOCK['sealed'])
+    expected.update(stamp_badges(app))
     if target=='windows':
         expected.pop('native/WindowHelper.cs')
         expected['native/HaituoWindowHelper.exe'] = digest(app/'native/HaituoWindowHelper.exe')
     else:
         for name in ('haituo-ocr','haituo-screen-capture'):
             binary = app/'native'/name
-            subprocess.run(['lipo','-verify_arch','arm64',binary],check=True)
+            verify_arm64(binary)
             expected['native/'+name]=digest(binary)
     for rel in ('background.html','stylesheets/manifest.css'):
         expected[rel]=digest(app/rel)
-    for path in (app/'node_modules/@signalapp/libsignal-client/dist').rglob('*.js'):
-        expected[path.relative_to(app).as_posix()]=digest(path)
+    # Do not use the just-unpacked tarball to define its own expected bindings.
+    # All these production files have independently tracked counterparts in the pinned 8.36 donor.
+    lib='node_modules/@signalapp/libsignal-client/dist'
+    reference=INPUT/'src/app'
+    refs={p.relative_to(reference).as_posix():digest(p) for p in (reference/lib).rglob('*.js')}
+    require(set(refs)=={p.relative_to(app).as_posix() for p in (app/lib).rglob('*.js')},'Libsignal binding set differs from pin')
+    expected.update(refs)
     for path in (app/'node_modules').rglob('*.node'):
         expected[path.relative_to(app).as_posix()]=digest(path)
     require(any(k.startswith('node_modules/@signalapp/libsignal-client/dist/') for k in expected),'libsignal bindings missing')
@@ -101,6 +135,20 @@ class Asar:
                 data=f.read(size)
         require(len(data)==node['size'],'ASAR size mismatch: '+key)
         return data
+
+def shipped_runtime(payload,target):
+    if target=='macos':
+        bundle=payload/'海拓.app/Contents'
+        info=plistlib.loads((bundle/'Info.plist').read_bytes())
+        exe=bundle/'MacOS'/info['CFBundleExecutable']
+    else:
+        exe=payload/'海拓.exe'
+    raw=subprocess.check_output([exe,'-p',"JSON.stringify({electron:process.versions.electron,platform:process.platform,arch:process.arch})"],
+                                env={**os.environ,'ELECTRON_RUN_AS_NODE':'1'},timeout=45,text=True)
+    versions=json.loads(raw)
+    expected={'electron':ELEC,'platform':'darwin' if target=='macos' else 'win32','arch':'arm64' if target=='macos' else 'x64'}
+    require(versions==expected, 'Wrong shipped runtime: '+repr(versions))
+    return versions
 
 def inspect(archive, expected_files):
     require({k for k in archive.nodes if k.startswith('js/')} ==
@@ -178,6 +226,7 @@ def build(source):
         payload=work/'payload'
         payload.mkdir()
         archive=extract(installer,payload,target)
+        runtime=shipped_runtime(payload,target)
         api['check_asar_contents'](archive,APP,target)
         rows=inspect(Asar(archive),exp)
         name='Haituo-'+VERSION+'-'+('macOS-arm64' if target=='macos' else 'Windows-x64-Setup')+'-'+commit[:8]+installer.suffix
@@ -185,7 +234,7 @@ def build(source):
         shutil.copy2(installer,final)
         require(digest(final)==digest(installer),'Candidate copy mismatch')
         record={'status':'bytes-verified-only','releaseApproval':False,'commit':commit,'baseline':LOCK['base'],
-                'donor':DONOR,'version':VERSION,'core':CORE,'electron':ELEC,'target':target,
+                'donor':DONOR,'version':VERSION,'core':CORE,'electron':ELEC,'target':target,'shippedRuntime':runtime,
                 'installer':name,'sha256':digest(final),'asar':digest(archive),'files':rows,
                 'nativeAccountAcceptance':'UNTESTED_BY_PACKAGING'}
         if source:
@@ -198,6 +247,7 @@ def build(source):
     print(f'Verified installer payload only: {name} {record["sha256"]}')
 
 if __name__=='__main__':
+    sys.stdout.reconfigure(encoding='utf-8',errors='backslashreplace')
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--source',action='store_true',help='Also archive an offline checkout of the exact three source inputs')
     build(p.parse_args().source)

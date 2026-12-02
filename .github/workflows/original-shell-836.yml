@@ -52,6 +52,12 @@ jobs:
         run: |
           python scripts/core836/translation_port.py .build/translation-check.cjs
           node scripts/core836/check-translation.cjs .build/translation-check.cjs
+          node --test scripts/core836/translation-input.test.cjs scripts/core836/existing-profile-key.test.cjs scripts/core836/signal-accounts.test.cjs
+          python scripts/core836/test_package_candidate.py
+          python scripts/core836/check-baseline-routes.py
+          node scripts/core836/check-translation-renderer.cjs .build/core-port/candidate/bundles/preload/main.js
+          python scripts/core836/desktop_tools_port.py .build/desktop-check.cjs
+          node scripts/core836/check-desktop-tools.cjs .build/desktop-check.cjs
       - name: Build candidate, extract installer, verify shipped bytes and source snapshot
         run: python scripts/core836/package-candidate.py --source
       - name: Start shipped app and verify original shell, live WhatsApp and Signal panes

@@ -5,7 +5,7 @@ module.exports=function accounts(E,dependencies,makePanes){
  if(backend&&typeof process.send!=='function')throw Error('Embedded Signal backend must have a parent');
  const syncChannels=new Set(['get-config','get-user-data-path','locale-data','country-display-names','OS.getClassName','native-theme:init']);
  const send=(p,m)=>new Promise((resolve,reject)=>{if(!p.connected)return reject(Error('Signal backend disconnected'));p.send(m,e=>e?reject(e):resolve())});
- const sessions=new Map(), byContents=new WeakMap(), childReady=new Set(), childMessage=new Set();
+ const sessions=new Map(), byContents=new WeakMap(), childReady=new Set(), childMessage=new Set(),voiceSurface=new Map(),refreshing=new Map();
  const panes=makePanes(getRoot,(view,active)=>secureView.publishFocus(view.webContents,active));
  const entry=()=>getEntry();let count=0,boundRoot,stopping=false;
  function verified(event){return !!event?.senderFrame&&event.senderFrame===event.sender?.mainFrame&&event.senderFrame.url===entry()}
@@ -14,6 +14,7 @@ module.exports=function accounts(E,dependencies,makePanes){
  function route(event){const rec=byContents.get(event.sender);if(!rec||!verified(event)||!rec.ready)throw Error('Untrusted Signal renderer');return rec}
  function relayed(event,data,request){
   const rec=route(event);if(!data||typeof data.channel!=='string'||!data.channel||!Array.isArray(data.args)||data.channel.startsWith('haituo-child-')||['caisheng:launch-signal-profile','caisheng:sync-signal-profile','caisheng:stop-signal-profile'].includes(data.channel))throw Error('Invalid Signal account route');
+  if(request&&voiceSurface.has(data.channel))return voiceSurface.get(data.channel)(event,...data.args);
   const id=++count;const packet={type:'ht836:invoke',id,channel:data.channel,args:data.args,request};
   if(!request)return send(rec.child,packet);
   return new Promise((resolve,reject)=>{const timeout=setTimeout(()=>{rec.wait.delete(id);reject(Error('Signal backend request timed out'))},60000);
@@ -50,7 +51,7 @@ module.exports=function accounts(E,dependencies,makePanes){
    if(m?.type==='ht836:push'&&typeof m.channel==='string'&&Array.isArray(m.args)&&rec.ready&&!v.webContents.isDestroyed())v.webContents.send('haituo-child-push:'+m.channel,{args:m.args});
   });return {ok:true};
  }
- function stop(rec){if(rec.stopped)return rec.stopped;rec.stopped=new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('Signal database shutdown timed out')),15000);
+ function stop(rec){if(rec.stopped)return rec.stopped;rec.stopped=new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('Signal database shutdown timed out')),135000);
   rec.child.once('exit',(code)=>{clearTimeout(timer);code===0?resolve(true):reject(Error('Signal account shutdown failed'))});
   send(rec.child,{type:'ht836:stop'}).catch(e=>{clearTimeout(timer);reject(e)})});return rec.stopped}
  if(!backend){
@@ -60,16 +61,22 @@ module.exports=function accounts(E,dependencies,makePanes){
   E.ipcMain.handle('haituo-child-invoke',(e,d)=>relayed(e,d,true));E.ipcMain.on('haituo-child-send',(e,d)=>{try{relayed(e,d,false).catch(()=>{})}catch{}});
   E.app.on('before-quit',e=>{if(!sessions.size||stopping)return;e.preventDefault();stopping=true;Promise.allSettled([...sessions.values()].map(stop)).then(()=>E.app.quit())});
  }else{
-  const close=async()=>{if(stopping)return;stopping=true;try{await closeDB();E.app.exit(0)}catch{E.app.exit(1)}};
+  let attached=false;const close=async()=>{if(stopping)return;stopping=true;try{await closeDB(attached&&process.connected);E.app.exit(0)}catch{E.app.exit(1)}};
   process.once('disconnect',close);
   process.on('message',async m=>{if(m?.type==='ht836:stop'){await close();return}if(m?.type!=='ht836:invoke'||typeof m.channel!=='string'||!Array.isArray(m.args))return;
    const wc=getRoot()?.webContents;if(!wc||wc.isDestroyed())return;
    const ev={sender:wc,senderFrame:wc.mainFrame,reply:(c,...args)=>wc.send(c,...args)};
-   try{const value=await dispatch(m.channel,m.args,ev);if(m.request)await send(process,{type:'ht836:result',id:m.id,ok:true,value})}
+   try{if(m.channel==='signal-app-loaded')attached=true;const value=await dispatch(m.channel,m.args,ev);if(m.request)await send(process,{type:'ht836:result',id:m.id,ok:true,value})}
    catch{if(m.request)await send(process,{type:'ht836:result',id:m.id,ok:false}).catch(()=>{})}
   });
  }
  return {backend,guardedSync,
+  onVoiceSurface(channel,handler){if(!['caisheng:activate-voice-control','caisheng:capture-voice-media'].includes(channel)||typeof handler!=='function'||voiceSurface.has(channel))throw Error('Invalid local media control');voiceSurface.set(channel,handler)},
+  order(event){host(event);panes.sync()},
+  async refresh(event,id){host(event);if(id==='signal-main'){getRoot().webContents.reload();return {ok:true}}validated(id);
+   if(refreshing.has(id))return refreshing.get(id);const rec=sessions.get(id);if(!rec)return {ok:false};
+   const op=(async()=>{await stop(rec);return launch(event,id)})();refreshing.set(id,op);try{return await op}finally{refreshing.delete(id)}},
+
   workspaceFor:event=>{const rec=event?.sender&&byContents.get(event.sender);return rec&&verified(event)?rec.id:null},
   forEachChild:fn=>{for(const rec of sessions.values())fn(rec.id,rec.child)},
   forEachView:fn=>{for(const rec of sessions.values())fn(rec.id,rec.v)},

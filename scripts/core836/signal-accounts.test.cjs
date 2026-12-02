@@ -22,3 +22,40 @@ test('IPC rejects non-host launch, iframe launch, unavailable route, and invalid
  assert.throws(()=>invokes.get('haituo-child-invoke')(own,{channel:'database-ready',args:[]}),/Untrusted/);
  assert.equal(accounts.workspaceFor(own),null);
 });
+test('two account backends: partition, config, media and request/reply stay with authenticated sender',async t=>{
+ const cp=require('node:child_process'),path=require('node:path'),children=[],views=[],media=[];
+ const spawn=t.mock.method(cp,'spawn',()=>{const p=new EventEmitter();p.connected=true;p.send=(packet,cb)=>{p.last=packet;cb?.()};p.disconnect=()=>{p.connected=false;p.emit('disconnect')};children.push(p);return p});
+ const E={ipcMain:new EventEmitter(),app:new EventEmitter(),WebContentsView:class{
+  constructor(options){this.opts=options;this.webContents=Object.assign(new EventEmitter(),{session:{},mainFrame:{url:''},isDestroyed:()=>false,loadURL:async u=>{this.webContents.mainFrame.url=u},close(){},send(){},focus(){}});views.push(this)}getVisible(){return this.visible}setVisible(v){this.visible=v}
+ }};
+ E.app.getPath=()=>'/fixture';const invokes=new Map();E.ipcMain.handle=(c,fn)=>invokes.set(c,fn);
+ const url='file:///fixture/background.html',root=Object.assign(new EventEmitter(),{webContents:{mainFrame:{url}},contentView:{children:[],addChildView(){},removeChildView(){}},isVisible:()=>true,isMinimized:()=>false,isDestroyed:()=>false,getContentBounds:()=>({width:900,height:650})});
+ const sim=makeAccounts(E,{getRoot:()=>root,getEntry:()=>url,getPath:()=>'/fixture',media:{install:(s,c)=>{media.push([s,c]);return {dispose(){}}}},mediaFiles(){},secureView:{install(){},publishFocus(){}},menu:{install(){}}},makePanes);
+ const host={sender:root.webContents,senderFrame:root.webContents.mainFrame},ev=i=>({sender:views[i].webContents,senderFrame:views[i].webContents.mainFrame});
+ const ids=['signal-fixture-a','signal-fixture-b'];
+ function sync(id){const pathFor=path.join('/fixture','Haituo','SignalProfiles',id);return {'get-config':{userDataPath:pathFor},'get-user-data-path':pathFor,'locale-data':{},'country-display-names':{},'OS.getClassName':'test','native-theme:init':{}}}
+ for(const [i,id] of ids.entries()){
+  invokes.get('caisheng:launch-signal-profile')(host,id);const own=sync(id);
+  children[i].emit('message',{type:'ht836:ready',sync:own});await new Promise(setImmediate);
+  assert.equal(sim.guardedSync(ev(i),'get-user-data-path',()=>{throw Error('fell through to main account')}),own['get-user-data-path']);
+  assert.equal(sim.workspaceFor(ev(i)),id);assert.equal(views[i].opts.webPreferences.partition,'persist:haituo-signal-'+id);
+  assert.deepEqual(media[i],[views[i].webContents.session,children[i]]);
+ }
+ assert.notEqual(views[0].webContents.session,views[1].webContents.session);
+ assert.throws(()=>sim.onVoiceSurface('database-ready',()=>{}),/Invalid/);
+ let voiceEvent;sim.onVoiceSurface('caisheng:activate-voice-control',e=>{voiceEvent=e;return 'activated'});
+ assert.equal(invokes.get('haituo-child-invoke')(ev(1),{channel:'caisheng:activate-voice-control',args:[]}), 'activated');assert.strictEqual(voiceEvent.sender,views[1].webContents);
+ const p=invokes.get('haituo-child-invoke')(ev(0),{channel:'database-ready',args:[]});const req=children[0].last.id;
+ children[1].emit('message',{type:'ht836:result',id:req,ok:true,value:'wrong account'});
+ children[0].emit('message',{type:'ht836:result',id:req,ok:true,value:42});assert.equal(await p,42);
+ const id='signal-fixture-c';invokes.get('caisheng:launch-signal-profile')(host,id);children[2].emit('message',{type:'ht836:ready',sync:sync(ids[0])});await new Promise(setImmediate);
+ assert.equal(children[2].connected,false);assert.equal(spawn.mock.callCount(),3);
+});
+test('capture gate differentiates a blank mask from a patterned native image using actual pixel values',()=>{
+ const pixels=require('./signal-frame.cjs'),zlib=require('node:zlib');
+ const chunk=(name,d)=>{const x=Buffer.alloc(d.length+12);x.writeUInt32BE(d.length);x.write(name,4);d.copy(x,8);return x};
+ function image(pattern){const width=64,height=40,header=Buffer.alloc(13);header.writeUInt32BE(width);header.writeUInt32BE(height,4);header[8]=8;header[9]=2;
+  const raw=Buffer.alloc((width*3+1)*height);for(let y=0;y<height;y++)for(let x=0;x<width;x++)for(let c=0;c<3;c++)raw[y*(width*3+1)+x*3+1+c]=pattern&&(x>>>3)%2===0?220:12;
+  return Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),chunk('IHDR',header),chunk('IDAT',zlib.deflateSync(raw)),chunk('IEND',Buffer.alloc(0))]).toString('base64')}
+ assert.equal(pixels(image(false)).variance,0);assert.ok(pixels(image(true)).variance>100);
+});

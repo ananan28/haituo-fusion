@@ -1,0 +1,51 @@
+"""Carry over 1.6.9 voice callbacks, retaining the actual originating webContents."""
+import subprocess
+from port_shell import BASE, ROOT
+
+def src(rel):
+    return subprocess.check_output(['git','show',BASE+':src/app/bundles/'+rel],cwd=ROOT)
+
+def once(blob,at,new):
+    if blob.count(at)!=1:raise ValueError('Non-unique voice integration anchor '+repr(at[:90]))
+    return blob.replace(at,new)
+
+def extend(factory):
+    old=src('main.js')
+    safe=old[old.index(b'function haituoIsLoopbackHost('):old.index(b'function haituoBroadcastTranslationConfig(')]
+    names=['activate-voice-control','capture-voice-media','transcribe-audio']
+    output=b"""
+{
+ const f=require('node:crypto');
+ const accountOf=e=>{
+   if(e.senderFrame!==e.sender?.mainFrame)throw Error('Voice requires the selected application frame');
+   const url=new URL(e.senderFrame.url);
+   if(url.protocol==='file:'&&(e.sender===deps.getRoot?.()?.webContents||accounts.workspaceFor(e)))return accounts.workspaceFor(e)||$u;
+   const account=workspaceForSession(e.sender.session);
+   if(url.protocol==='https:'&&url.origin==='https://web.whatsapp.com'&&typeof account==='string'&&account)return account;
+   if(url.protocol==='https:'&&url.origin==='https://web.telegram.org'&&typeof account==='string'&&account)return account;
+   throw Error('Unregistered voice sender');
+ };
+"""+safe
+    for index,name in enumerate(names):
+        start=b'p.ipcMain.handle(`caisheng:'+name.encode()+b'`, '
+        if old.count(start)!=1:raise ValueError('Unexpected voice route')
+        begin=old.index(start)+len(start)
+        end=b'), p.ipcMain.removeHandler(' if index<2 else b');\n}\n\na.n();'
+        callback=old[begin:old.index(end,begin)]
+        if not callback.startswith(b'async (e, t) => {') or not callback.endswith(b'}'):raise ValueError('Incomplete voice callback')
+        callback=once(callback,b'Jp(e.senderFrame?.url ?? ``);',b'const voiceAccount=accountOf(e);Jp(e.senderFrame.url);')
+        if name=='transcribe-audio':
+            callback=once(callback,b'i = `voice\\0',b'i = `voice169\\0${voiceAccount}\\0')
+        output+=b'{const channel="caisheng:'+name.encode()+b'";const handle='+callback+b'; install(channel,handle);'
+        if index<2:output+=b'if(!accounts.backend)accounts.onVoiceSurface(channel,handle);'
+        output+=b'}\n'
+    return once(factory,b'const seed=(id,child)=>{',output+b'}\nconst seed=(id,child)=>{')
+
+def render(ported):
+    old=src('preload/main.js')
+    fragment=old[old.index(b'    function HaituoInstallSignalVoiceTranscription()'):old.index(b'    function HaituoFormatMessageParagraphs(')]
+    lang=old[old.index(b'    function Ove(e) {'):old.index(b'    function HaituoIncomingTarget(e) {')]
+    # Do not start playback if the native mute lease cannot be acquired.
+    fragment=once(fragment,b'await voiceMute({ muteOnly: !0 }).catch(() => {});\n                    try {',b'let acquired=false;\n                    try { await voiceMute({muteOnly:true});acquired=true;')
+    fragment=once(fragment,b'await voiceMute({ muteOnly: !1 }).catch(() => {});',b'if(acquired)await voiceMute({muteOnly:false}).catch(()=>{});')
+    return once(ported,b'htRenderMessage169=Ive;',b'(function(){'+lang+fragment+b'})();htRenderMessage169=Ive;')
