@@ -1,6 +1,6 @@
 // Drive the installed shell, not a stand-in. Only permitted with an empty CI test profile.
 'use strict';
-const {markers}=require('./live-whatsapp.cjs'),pixels=require('./signal-frame.cjs');
+const {markers}=require('./live-whatsapp.cjs'),{grid,compare}=require('./wa-raster.cjs');
 const delay=n=>new Promise(r=>setTimeout(r,n));
 async function cdp(url){
  const u=new URL(url);if(u.hostname!=='127.0.0.1'||u.protocol!=='ws:')throw Error('Invalid inspector target');
@@ -15,12 +15,19 @@ function inspectShell(){
  let stored=false,selected=false;try{stored=JSON.parse(localStorage.getItem('caisheng.workspaces.v3')||'[]').some(e=>e.platformId==='whatsapp');selected=id&&localStorage.getItem('caisheng.lastWorkspace')===id}catch{}
  return {shell:!!shell,stored,selected:!!selected,tabs:tabs.length,guest:!!w,active:w?.getAttribute('data-haituo-active')==='true',partition:!!w&&w.getAttribute('partition')==='persist:caisheng-'+id,visible:!!w&&w.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}),width:Math.round(r?.width||0),height:Math.round(r?.height||0),x:r?.x||0,y:r?.y||0};
 }
-async function run(evaluate,{temporaryProfile,activePort}){
+async function physical(pid,r,v){
+ if(!Number.isSafeInteger(pid)||pid<=0)throw Error('Main process identity unavailable');
+ const script=require('node:path').join(__dirname,'wa-screen.ps1'),num=n=>{if(!Number.isFinite(n))throw Error('Invalid capture geometry');return String(n)};
+ const {stdout}=await require('node:util').promisify(require('node:child_process').execFile)('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','RemoteSigned','-File',script,'-AppId',String(pid),'-CssX',num(r.x),'-CssY',num(r.y),'-CssW',num(r.width),'-CssH',num(r.height),'-ViewportW',num(v.w),'-ViewportH',num(v.h)],{windowsHide:true,timeout:12000,maxBuffer:16384}).catch(()=>{throw Error('Native desktop read unavailable')});
+ const miss=/^ERR:(NO_HWND|HIDDEN|MINIMIZED|NO_CLIENT_BOUNDS|BAD_SCALE)$/.exec(stdout.trim());if(miss)return {reason:miss[1]};const m=/^([01]) ([A-Za-z0-9+/=]+)$/.exec(stdout.trim());if(!m)throw Error('Invalid framebuffer witness');
+ return {owner:m[1]==='1',samples:Array.from(Buffer.from(m[2],'base64'))};
+}
+async function run(evaluate,{temporaryProfile,activePort,appPid}){
  if(!temporaryProfile||process.env.GITHUB_ACTIONS!=='true'||!Number.isInteger(activePort)||activePort<1||activePort>65535)throw Error('A disposable CI inspector is required');
  const list=async()=>(await (await fetch('http://127.0.0.1:'+activePort+'/json/list',{signal:AbortSignal.timeout(2500)})).json());
  const hostRow=(await list()).find(x=>x.type==='page'&&/^file:/.test(x.url)&&/\/app\.asar\/background\.html(?:[?#]|$)/i.test(x.url));if(!hostRow)throw Error('Shipped host target absent');
- const host=await cdp(hostRow.webSocketDebuggerUrl);let g,guestId;let phase='initial',state={},kind=null,variance=0,openFixture=false;
- const safe=(outcome)=>console.log('SHIPPED_WA_LIVE '+JSON.stringify({outcome,phase,...state,x:undefined,y:undefined,guestTarget:!!g,kind,variance,realAccount:'UNTESTED'}));
+ const host=await cdp(hostRow.webSocketDebuggerUrl);let g,guestId;let phase='initial',state={},kind=null,variance=0,openFixture=false,paint={};
+ const safe=(outcome)=>console.log('SHIPPED_WA_LIVE '+JSON.stringify({outcome,phase,...state,x:undefined,y:undefined,guestTarget:!!g,kind,variance,paint,realAccount:'UNTESTED'}));
  try{
   const clean=await evaluate(`(()=>{const v=JSON.parse(localStorage.getItem('caisheng.workspaces.v3')||'[]');return Array.isArray(v)&&v.every(x=>x.id==='signal-main')&&!!document.querySelector('.CaishengPlatformShell__add')})()`);if(!clean)throw Error('Expected clean shell workspace');
   if(process.platform==='win32'){
@@ -36,7 +43,7 @@ async function run(evaluate,{temporaryProfile,activePort}){
    finally{await host.call('Page.removeScriptToEvaluateOnNewDocument',{identifier:seed.identifier})}
    if(!openFixture)throw Error('Old workspace did not produce a WhatsApp tab');
   }
-  phase='select-visible-tab';let lastLog='';let clicked=false;
+  await host.call('Page.bringToFront');phase='select-visible-tab';let lastLog='';let clicked=false;
   const end=Date.now()+110000;
   while(Date.now()<end){await delay(400);state=await evaluate('('+inspectShell.toString()+')()');
    if(state.tabs===1&&!clicked){clicked=await evaluate(`(()=>{const b=document.querySelector('button[data-caisheng-tab-workspace^="whatsapp-"]');if(!b)return false;b.click();return true})()`);continue}
@@ -46,12 +53,22 @@ async function run(evaluate,{temporaryProfile,activePort}){
    phase='real-whatsapp-qr-or-chat';
    let hit;try{const rows=(await list()).filter(x=>['webview','page'].includes(x.type)&&new URL(x.url||'about:blank').origin==='https://web.whatsapp.com');if(rows.length!==1)continue;
     if(guestId!==rows[0].id){g?.close();g=await cdp(rows[0].webSocketDebuggerUrl);guestId=rows[0].id}
-    const v=await g.call('Runtime.evaluate',{expression:'('+markers.toString()+')()',returnByValue:true});hit=v.result?.value;
+    const v=await g.call('Runtime.evaluate',{expression:'(()=>{const hit=('+markers.toString()+')();return hit?{...hit,vw:innerWidth,vh:innerHeight}:null})()',returnByValue:true});hit=v.result?.value;
    }catch{g?.close();g=null;guestId=null;continue}if(!hit)continue;
    kind=hit.kind;if(!['qr','chat'].includes(kind))continue;
-   phase='host-composited-site';const png=await host.call('Page.captureScreenshot',{format:'png',fromSurface:true,clip:{x:state.x+hit.x,y:state.y+hit.y,width:Math.floor(hit.width),height:Math.floor(hit.height),scale:1}});
-   variance=pixels(png.data).variance; // Never persist or log screenshots of the QR code.
-   if(variance<(kind==='qr'?1200:64))continue;
+   phase='host-composited-site';const r={x:state.x+hit.x,y:state.y+hit.y,width:hit.width,height:hit.height};
+   const hostView=await evaluate(`(()=>{const n=document.elementFromPoint(${r.x+r.width*.5},${r.y+r.height*.5});return {w:innerWidth,h:innerHeight,hit:n?.tagName==='WEBVIEW',overlay:n?.closest('.app-loading-screen')?'loading':n?.closest('[role=dialog]')?'dialog':n?.closest('.CaishengPlatformShell__signal')?'signal':n?.closest('.CaishengPlatformShell__settings')?'settings':n?.closest('.CaishengPlatformShell__content')?'workspace':'outside-workspace',tag:n?.tagName?.replace(/[^A-Z-]/g,'').slice(0,30)||'none',pageX:Math.round(scrollX),pageY:Math.round(scrollY)}})()`);
+   // Capture the full viewport without a clip: clipping with default captureBeyondViewport
+   // can temporarily re-layout embedded surfaces. Crop in RAM, mapping CSS to actual PNG dimensions.
+   const opts={format:'png',fromSurface:true,captureBeyondViewport:false};
+   const ref=grid((await g.call('Page.captureScreenshot',opts)).data,hit,{w:hit.vw,h:hit.vh});
+   const comp=compare(ref,grid((await host.call('Page.captureScreenshot',opts)).data,r,hostView));
+   paint={...comp,hit:hostView.hit,topTag:hostView.tag,overlay:hostView.overlay,cssRegion:{x:Math.round(r.x),y:Math.round(r.y),w:Math.round(r.width),h:Math.round(r.height)},viewport:{w:hostView.w,h:hostView.h}};
+   variance=comp.variance;let accepted=false;
+   const match=m=>m.referenceVariance>120&&m.variance>100&&m.correlation>=0.70;
+   if(process.platform==='win32'){phase='physical-desktop';try{const screen=await physical(appPid,r,hostView);if(screen.reason){paint.screen={unavailable:screen.reason}}else{const real=compare(ref,screen.samples);paint.screen={...real,owner:screen.owner};accepted=screen.owner&&match(real)}}catch{paint.screen={unavailable:true}}}
+   else accepted=match(comp);
+   if(!accepted||!hostView.hit){safe('PIXEL_MISMATCH');await delay(1200);continue}
    safe('PASS');return;
   }
   throw Error('Did not see a painted WhatsApp login/chat surface');

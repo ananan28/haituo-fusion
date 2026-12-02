@@ -99,7 +99,7 @@ async function run(){
     // Both interaction checks run only on a disposable hosted runner. An ordinary
     // user's computer may already have linked profiles outside --user-data-dir.
     if(process.env.GITHUB_ACTIONS!=='true'||process.env.RUNNER_ENVIRONMENT!=='github-hosted')throw Error('Interaction gates require a disposable GitHub-hosted runner');
-    await require('./shipped-whatsapp.cjs').run(evaluate,{temporaryProfile:true,activePort});
+    await require('./shipped-whatsapp.cjs').run(evaluate,{temporaryProfile:true,activePort,appPid:proc.pid});
     // The second gate must observe this same product, not a substitute local UI.
     await runSignalPanes(activePort);
     return;
