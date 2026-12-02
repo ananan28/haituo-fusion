@@ -1,0 +1,113 @@
+name: macOS 15 Apple Silicon build of pinned Haituo 1.8.1
+on:
+  push:
+    branches: ['ci/1.8.1-macos15']
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  MACOSX_DEPLOYMENT_TARGET: '13.0'
+  GIT_CONFIG_COUNT: '1'
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: 'false'
+jobs:
+  shell:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 5f132b70ac2909421791e6dd458604e3eee160db
+          fetch-depth: 0
+      - uses: actions/checkout@v4
+        with:
+          ref: 9915aa5b18c20661e57eaa914b3f0bbda5064879
+          path: .upstream-inputs
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.19.0
+      - run: python scripts/core836/stage.py .upstream-inputs/src/app
+      - run: python scripts/core836/port-renderer.py
+      - run: python scripts/core836/port-host.py
+      - name: Paint the original shell's real Electron guest (offline content)
+        shell: bash
+        run: |
+          npm install --prefix .build/probe electron@44.1.0 react@19.1.0 react-dom@19.1.0 --no-audit --no-fund
+          node -e "const cp=require('node:child_process'),p=require('node:path');const r=cp.spawnSync(require('./.build/probe/node_modules/electron'),['scripts/core836/native-shell-probe.cjs'],{stdio:'inherit',env:{...process.env,PROBE_MODULES:p.resolve('.build/probe/node_modules')}});if(r.error)throw r.error;process.exit(r.status??1)"
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: shell-rendering-evidence-${{ runner.os }}
+          path: .build/core-port/shell-guest.png
+          include-hidden-files: true
+          if-no-files-found: error
+      - name: Prepare full 8.36 application with original desktop shell
+        run: python scripts/core836/assemble-smoke.py
+      - name: Verify translated routes and settings before packaging
+        run: |
+          python scripts/core836/translation_port.py .build/translation-check.cjs
+          node scripts/core836/check-translation.cjs .build/translation-check.cjs
+          node --test scripts/core836/translation-input.test.cjs scripts/core836/existing-profile-key.test.cjs scripts/core836/signal-accounts.test.cjs
+          node scripts/core836/check-escape-language.cjs .build/core-port/candidate/bundles/preload/main.js
+          node --test scripts/backtranslation-switches.test.cjs scripts/startup-keyboard.test.cjs scripts/translation-queue.test.cjs scripts/translate-core.test.cjs
+          python scripts/core836/test_package_candidate.py
+          python scripts/core836/check-baseline-routes.py
+          node scripts/core836/check-translation-renderer.cjs .build/core-port/candidate/bundles/preload/main.js
+          python scripts/core836/desktop_tools_port.py .build/desktop-check.cjs
+          node scripts/core836/check-desktop-tools.cjs .build/desktop-check.cjs
+      - name: Build candidate, extract installer, verify shipped bytes and source snapshot
+        id: packaged
+        run: python scripts/core836/package-candidate.py --source
+      - name: Save byte-verified installer and matching source for manual testing (not a release)
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Haituo-1.8.1-packaged-${{ runner.os }}-5f132b70ac2909421791e6dd458604e3eee160db
+          path: |
+            .build/core836-final/*.dmg
+            .build/core836-final/*.exe
+            .build/core836-final/*.zip
+            .build/core836-final/candidate.json
+          include-hidden-files: true
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - name: Start shipped app and open five fresh embedded Signal accounts
+        env:
+          HAITUO_NATIVE_GATE: signal
+        run: node scripts/core836/boot-smoke.cjs
+      - name: Verify shipped WhatsApp independently
+        if: ${{ !cancelled() && steps.packaged.outcome == 'success' }}
+        env:
+          HAITUO_NATIVE_GATE: whatsapp
+        run: node scripts/core836/boot-smoke.cjs
+      - name: Save native verification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: 1.8.1-native-verification-${{ runner.os }}-5f132b70ac2909421791e6dd458604e3eee160db
+          path: |
+            .build/core-port/native-boot.json
+            .build/core836-final/candidate.json
+          include-hidden-files: true
+          if-no-files-found: ignore
+      - name: Supply native-tested candidate installer and matching source (no website publication)
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Haituo-1.8.1-candidate-${{ runner.os }}-5f132b70ac2909421791e6dd458604e3eee160db
+          path: |
+            .build/core836-final/*.dmg
+            .build/core836-final/*.exe
+            .build/core836-final/*.zip
+            .build/core836-final/candidate.json
+          include-hidden-files: true
+          if-no-files-found: error
+          compression-level: 0
