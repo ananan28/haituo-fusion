@@ -5,7 +5,7 @@ test('five native-view fixtures: layout and z-order through in-window switching,
  const kids=[];const rect={x:80,y:90,width:800,height:600};let active=true;
  const root={contentView:{get children(){return [...kids]},addChildView(v){const i=kids.indexOf(v);if(i>=0)kids.splice(i,1);kids.push(v)},removeChildView(v){kids.splice(kids.indexOf(v),1)}},getContentBounds:()=>rect,isDestroyed:()=>false,isVisible:()=>true,isMinimized:()=>false,isFocused:()=>active};
  const p=makePanes(()=>root,(v,a)=>v.focusState=a);
- const panes=Array.from({length:5},()=>({v:true,setBounds(b){this.bounds=b},webContents:{focus(){},isDestroyed:()=>false,close(){}},getVisible(){return this.v},setVisible(v){this.v=v}}));
+ const panes=Array.from({length:5},()=>({v:true,setBounds(b){this.bounds=b},webContents:Object.assign(new EventEmitter(),{focus(){},isDestroyed:()=>false,close(){}}),getVisible(){return this.v},setVisible(v){this.v=v}}));
  panes.forEach((v,i)=>p.add('signal-'+i,v));
  function select(i){p.select({id:'signal-'+i,x:0,y:120,width:rect.width,height:rect.height-120});assert.equal(kids.at(-1),panes[i]);assert.deepEqual(panes.filter(v=>v.v),[panes[i]]);assert.equal(panes[i].focusState,active)}
  [0,1,2,3,4,3,2,1,0,2,4].forEach(select);
@@ -58,4 +58,17 @@ test('capture gate differentiates a blank mask from a patterned native image usi
   const raw=Buffer.alloc((width*3+1)*height);for(let y=0;y<height;y++)for(let x=0;x<width;x++)for(let c=0;c<3;c++)raw[y*(width*3+1)+x*3+1+c]=pattern&&(x>>>3)%2===0?220:12;
   return Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),chunk('IHDR',header),chunk('IDAT',zlib.deflateSync(raw)),chunk('IEND',Buffer.alloc(0))]).toString('base64')}
  assert.equal(pixels(image(false)).variance,0);assert.ok(pixels(image(true)).variance>100);
+});
+
+test('fresh embedded account unblocks the upstream activate waiter only for its ready selected document',()=>{
+ const order=[],root={contentView:{children:order,addChildView(v){const i=order.indexOf(v);if(i>=0)order.splice(i,1);order.push(v)},removeChildView(v){order.splice(order.indexOf(v),1)}},getContentBounds:()=>({width:800,height:600}),isVisible:()=>true,isMinimized:()=>false,isDestroyed:()=>false,isFocused:()=>true};
+ const panes=makePanes(()=>root,()=>{}),pick=id=>panes.select({id,x:0,y:80,width:800,height:520});
+ function view(){const wc=new EventEmitter();const events=[];Object.assign(wc,{focus(){},close(){},isDestroyed:()=>false,send(channel,payload){events.push([channel,payload]);wc.emit(channel,{},payload)}});
+  return {events,webContents:wc,setBounds(){},setVisible(v){this.visible=v},getVisible(){return this.visible}}}
+ const a=view(),b=view();panes.add('a',a);panes.add('b',b);pick('a');assert.deepEqual(a.events,[]);
+ const expected=['haituo-child-push:activate',{args:[]}];
+ a.webContents.emit('dom-ready');assert.deepEqual(a.events,[expected]);b.webContents.emit('dom-ready');assert.deepEqual(b.events,[]);
+ pick('b');pick('b');panes.sync();assert.deepEqual(b.events,[expected]);pick('a');assert.deepEqual(a.events,[expected]);
+ b.webContents.emit('dom-ready');pick('b');assert.deepEqual(b.events,[expected,expected]);
+ panes.drop('b');b.webContents.emit('dom-ready');assert.equal(b.events.length,2);
 });

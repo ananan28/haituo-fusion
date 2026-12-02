@@ -8,11 +8,21 @@ const sockets=new Set(),ids=Array.from({length:5},(_,i)=>'signal-native-fixture-
 async function listing(){return (await (await fetch(new URL('/json/list',endpoint),{signal:AbortSignal.timeout(3500)})).json()).filter(r=>r.type==='page'&&String(r.url).split('?')[0].endsWith('/background.html'))}
 async function connect(target){
  const ws=new WebSocket(target.webSocketDebuggerUrl);sockets.add(ws);await new Promise((r,j)=>{ws.onopen=r;ws.onerror=j});
- const pending=new Map();let k=0;
- ws.onmessage=ev=>{const m=JSON.parse(ev.data);pending.get(m.id)?.(m)};
+ const pending=new Map(),contexts=new Map();let k=0;
+ ws.onmessage=ev=>{const m=JSON.parse(ev.data);if(m.method==='Runtime.executionContextCreated')contexts.set(m.params.context.id,m.params.context);
+ if(m.method==='Runtime.executionContextDestroyed')contexts.delete(m.params.executionContextId);
+ if(m.method==='Runtime.executionContextsCleared')contexts.clear();
+ pending.get(m.id)?.(m)};
  function rpc(method,params={},ms=7000){const id=++k;return new Promise((r,j)=>{const timer=setTimeout(()=>{pending.delete(id);j(Error('CDP timed out '+method))},ms);pending.set(id,m=>{clearTimeout(timer);pending.delete(id);m.error?j(Error('CDP failed '+method)):r(m.result)});ws.send(JSON.stringify({id,method,params}))})}
  async function ev(expression,ms){const r=await rpc('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true},ms);if(r.exceptionDetails)throw Error('Native Signal renderer evaluation failed');return r.result?.value}
- return {ev,rpc};
+ await rpc('Runtime.enable');
+ async function childMatches(id){
+  for(const c of contexts.values()){
+   if(c.auxData?.isDefault)continue;
+   try{const r=await rpc('Runtime.evaluate',{contextId:c.id,expression:"window.SignalContext?.caishengIsChildProfile===true && JSON.parse(window.SignalContext.config.argv).includes("+JSON.stringify('--caisheng-profile='+id)+")",returnByValue:true});if(r.result?.value===true)return true}catch{}
+  }return false
+ }
+ return {ev,rpc,childMatches};
 }
 async function until(action,ms,label){const deadline=Date.now()+ms;while(Date.now()<deadline){try{const v=await action();if(v)return v}catch{}await delay(260)}throw Error(label)}
 const frame=`(async()=>{if(document.visibilityState!=='visible'||!document.body?.innerText?.trim()||document.querySelector('.CaishengPlatformShell,.app-loading-screen'))return null;const p=performance.now();const n=await new Promise(resolve=>{let n=0;const t=setTimeout(()=>resolve(n),550);requestAnimationFrame(function f(){if(++n<2){requestAnimationFrame(f)}else{clearTimeout(t);resolve(n)}})});return {painted:n,visible:document.visibilityState==='visible',width:innerWidth,height:innerHeight,screenX,screenY,ms:Math.round(performance.now()-p)}})()`;
@@ -24,7 +34,7 @@ const frame=`(async()=>{if(document.visibilityState!=='visible'||!document.body?
  async function inspect(index,phase){await choose(ids[index]);let page=attached.get(index);
   if(!page){page=await until(async()=>{for(const row of await listing()){if(row.id===targets[0].id)continue;
    let p=maps.get(row.id);if(!p){p=await connect(row);maps.set(row.id,p)}
-   if(await p.ev("window.SignalContext?.caishengIsChildProfile===true&&document.visibilityState==='visible'")&&![...attached.values()].includes(p))return p}
+   if(await p.childMatches(ids[index])&&await p.ev("document.visibilityState==='visible'")&&![...attached.values()].includes(p))return p}
   },75000,'Embedded child renderer unavailable at fixture '+(index+1));attached.set(index,page)}
   const state=await until(async()=>{const s=await page.ev(frame);return s?.painted>=2&&s.width>120&&s.height>120&&s.visible?s:null},22000,'Embedded Signal pane failed visibility/paint at fixture '+(index+1)+' '+phase);
   assert.equal(state.visible,true);

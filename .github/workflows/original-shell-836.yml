@@ -59,6 +59,7 @@ jobs:
           python scripts/core836/desktop_tools_port.py .build/desktop-check.cjs
           node scripts/core836/check-desktop-tools.cjs .build/desktop-check.cjs
       - name: Build candidate, extract installer, verify shipped bytes and source snapshot
+        id: packaged
         run: python scripts/core836/package-candidate.py --source
       - name: Save byte-verified installer and matching source for manual testing (not a release)
         if: success()
@@ -74,7 +75,14 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
-      - name: Start shipped app and verify original shell, live WhatsApp and Signal panes
+      - name: Start shipped app and open five fresh embedded Signal accounts
+        env:
+          HAITUO_NATIVE_GATE: signal
+        run: node scripts/core836/boot-smoke.cjs
+      - name: Verify shipped WhatsApp independently
+        if: ${{ !cancelled() && steps.packaged.outcome == 'success' }}
+        env:
+          HAITUO_NATIVE_GATE: whatsapp
         run: node scripts/core836/boot-smoke.cjs
       - name: Save native verification evidence
         if: always()
