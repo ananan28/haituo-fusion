@@ -455,7 +455,12 @@ function ownedPreload(requested) {
   return OWNED_PRELOAD;
 }
 
+const {backendShellWindow}=require("./haituo-backend-window.js");
+const backendWindows=new WeakSet();
 class HaituoWindow extends NativeWindow {
+  show(...args){if(!backendWindows.has(this))return super.show(...args)}
+  showInactive(...args){if(!backendWindows.has(this))return super.showInactive(...args)}
+  focus(...args){if(!backendWindows.has(this))return super.focus(...args)}
   constructor(options) {
     // WhatsApp and Telegram accounts live in <webview> guests, which is 1.6.9's own hosting model, and a guest
     // tag only upgrades itself in a window that asked for webviewTag. Signal creates its window with the flag
@@ -478,7 +483,10 @@ class HaituoWindow extends NativeWindow {
         note("window options override failed: " + error.message);
       }
     }
+    const backgroundBackend=backendShellWindow(process.platform,profile,typeof process.send==="function",process.env.HAITUO_INPROCESS,options?.webPreferences?.preload);
+    if(backgroundBackend) options={...options,show:false,skipTaskbar:true,focusable:false};
     super(options);
+    if(backgroundBackend) backendWindows.add(this);
     windows.push(this);
     if (!mainWindow) mainWindow = this;
     this.webContents.on("did-finish-load", () => inject(this.webContents));
