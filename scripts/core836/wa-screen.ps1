@@ -40,6 +40,6 @@ public class HtPixelProbe {
  }
 }
 '@
-$p = Get-Process -Id $AppId
-$p.Refresh()
-[Console]::Out.Write([HtPixelProbe]::Read($p.MainWindowHandle,$CssX,$CssY,$CssW,$CssH,$ViewportW,$ViewportH))
+. (Join-Path $PSScriptRoot 'fixture-window.ps1')
+$handle=[GateWindow]::Find($AppId)
+[Console]::Out.Write([HtPixelProbe]::Read($handle,$CssX,$CssY,$CssW,$CssH,$ViewportW,$ViewportH))

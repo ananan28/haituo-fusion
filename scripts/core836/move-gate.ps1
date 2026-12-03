@@ -1,5 +1,7 @@
 param([int]$AppId,[string]$Action)
 $ErrorActionPreference='Stop'
+. (Join-Path $PSScriptRoot 'fixture-window.ps1')
+$handle=[GateWindow]::Find($AppId)
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -13,5 +15,5 @@ public static class GateMove {
  public static bool Move(IntPtr h){SetThreadDpiAwarenessContext(new IntPtr(-4));R r;return h!=IntPtr.Zero && GetWindowRect(h,out r) && SetWindowPos(h,IntPtr.Zero,r.x+23,r.y+17,0,0,0x0015);}
 }
 '@
-if($Action -eq 'point'){if(-not [GateMove]::Point((Get-Process -Id $AppId).MainWindowHandle)){throw 'Cannot position fixture pointer'};exit 0}
-if(-not [GateMove]::Move((Get-Process -Id $AppId).MainWindowHandle)){throw 'Cannot move fixture window'}
+if($Action -eq 'point'){if(-not [GateMove]::Point($handle)){throw 'Cannot position fixture pointer'};exit 0}
+if(-not [GateMove]::Move($handle)){throw 'Cannot move fixture window'}

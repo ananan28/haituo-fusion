@@ -44,6 +44,7 @@ async function run(evaluate,{temporaryProfile,activePort,appPid}){
    privacy=async()=>{try{if(prior)await setting('window.Events.setContentProtection(true)')}finally{sock.close()}};
    if(prior)await setting('window.Events.setContentProtection(false)');if(await setting('window.Events.getContentProtection()')!==false)throw Error('Test profile did not allow screenshots');
    console.log('Disposable screenshot preference, previously protected:',prior);
+   await evaluate('document.title='+JSON.stringify('HaituoGate-'+appPid));
    phase='windows-open-add-menu';await evaluate("document.querySelector('.CaishengPlatformShell__add').click()");
    let clicked=false;for(let i=0;i<24&&!clicked;i++){await delay(200);clicked=await evaluate(`(()=>{const b=[...document.querySelectorAll('.CaishengPlatformShell__picker button')].find(n=>n.textContent.includes('WhatsApp'));if(!b||b.disabled)return false;b.click();return true})()`)}
    if(!clicked)throw Error('Original Add Account menu did not offer WhatsApp');openFixture=true;

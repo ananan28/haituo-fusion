@@ -62,6 +62,7 @@ if(require.main===module)(async()=>{
  const position='({left:screenX,top:screenY})',b=await main.ev(position);
  const child=attached.get(4),before=await child.ev(frame);assert(before?.painted>0);
  const pid=Number(process.env.HAITUO_GATE_HOST_PID);assert(Number.isSafeInteger(pid)&&pid>0);
+ if(process.platform==='win32')await main.ev('document.title='+JSON.stringify('HaituoGate-'+pid));
  const cp=require('node:child_process'),path=require('node:path');
  function native(action){
   const args=process.platform==='win32'?['-NoProfile','-NonInteractive','-ExecutionPolicy','RemoteSigned','-File',path.join(__dirname,'move-gate.ps1'),String(pid),action]:[path.join(__dirname,'move-gate.swift'),String(pid),action];
