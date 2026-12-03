@@ -26,11 +26,24 @@ async function run(evaluate,{temporaryProfile,activePort,appPid}){
  if(!temporaryProfile||process.env.GITHUB_ACTIONS!=='true'||!Number.isInteger(activePort)||activePort<1||activePort>65535)throw Error('A disposable CI inspector is required');
  const list=async()=>(await (await fetch('http://127.0.0.1:'+activePort+'/json/list',{signal:AbortSignal.timeout(2500)})).json());
  const hostRow=(await list()).find(x=>x.type==='page'&&/^file:/.test(x.url)&&/\/app\.asar\/background\.html(?:[?#]|$)/i.test(x.url));if(!hostRow)throw Error('Shipped host target absent');
- const host=await cdp(hostRow.webSocketDebuggerUrl);let g,guestId;let phase='initial',state={},kind=null,variance=0,openFixture=false,paint={};
+ const host=await cdp(hostRow.webSocketDebuggerUrl);let g,guestId;let privacy;let phase='initial',state={},kind=null,variance=0,openFixture=false,paint={};
  const safe=(outcome)=>console.log('SHIPPED_WA_LIVE '+JSON.stringify({outcome,phase,...state,x:undefined,y:undefined,guestTarget:!!g,kind,variance,paint,realAccount:'UNTESTED'}));
  try{
   const clean=await evaluate(`(()=>{const v=JSON.parse(localStorage.getItem('caisheng.workspaces.v3')||'[]');return Array.isArray(v)&&v.every(x=>x.id==='signal-main')&&!!document.querySelector('.CaishengPlatformShell__add')})()`);if(!clean)throw Error('Expected clean shell workspace');
   if(process.platform==='win32'){
+   // Opt in to a desktop capture through Signal's own preference on the
+   // disposable CI profile. Restore the exact prior value even on failure.
+   const ctxs=[];const sock=new WebSocket(hostRow.webSocketDebuggerUrl);await new Promise((ok,fail)=>{sock.onopen=ok;sock.onerror=fail});let seq=0;const waiting=new Map();
+   sock.onmessage=e=>{const m=JSON.parse(e.data);if(m.method==='Runtime.executionContextCreated')ctxs.push(m.params.context.id);waiting.get(m.id)?.(m)};
+   const cmd=(method,params={})=>new Promise((ok,fail)=>{const id=++seq,t=setTimeout(()=>{waiting.delete(id);fail(Error('Test privacy setting timed out'))},4000);waiting.set(id,r=>{clearTimeout(t);waiting.delete(id);r.error?fail(Error('Test privacy setting unavailable')):ok(r.result)});sock.send(JSON.stringify({id,method,params}))});
+   await cmd('Runtime.enable');let settingCtx;
+   for(const contextId of ctxs){const r=await cmd('Runtime.evaluate',{contextId,expression:"typeof window.Events?.getContentProtection==='function' && typeof window.Events?.setContentProtection==='function'",returnByValue:true});if(r.result?.value===true){settingCtx=contextId;break}}
+   if(!settingCtx){sock.close();throw Error('Signal screen privacy setting not ready')}
+   const setting=async(expression)=>{const r=await cmd('Runtime.evaluate',{contextId:settingCtx,expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error('Signal screen privacy preference failed');return r.result.value};
+   const prior=await setting('window.Events.getContentProtection()');if(typeof prior!=='boolean'){sock.close();throw Error('Unreadable screen privacy preference')}
+   privacy=async()=>{try{if(prior)await setting('window.Events.setContentProtection(true)')}finally{sock.close()}};
+   if(prior)await setting('window.Events.setContentProtection(false)');if(await setting('window.Events.getContentProtection()')!==false)throw Error('Test profile did not allow screenshots');
+   console.log('Disposable screenshot preference, previously protected:',prior);
    phase='windows-open-add-menu';await evaluate("document.querySelector('.CaishengPlatformShell__add').click()");
    let clicked=false;for(let i=0;i<24&&!clicked;i++){await delay(200);clicked=await evaluate(`(()=>{const b=[...document.querySelectorAll('.CaishengPlatformShell__picker button')].find(n=>n.textContent.includes('WhatsApp'));if(!b||b.disabled)return false;b.click();return true})()`)}
    if(!clicked)throw Error('Original Add Account menu did not offer WhatsApp');openFixture=true;
@@ -79,7 +92,7 @@ async function run(evaluate,{temporaryProfile,activePort,appPid}){
   throw Error('Did not see a painted WhatsApp login/chat surface');
  }catch(e){safe('FAIL');throw e}
  finally{
-  g?.close();host.close();
+  try{await privacy?.()}finally{g?.close();host.close()}
   // Restore only the single fixture record on the disposable runner for the following five-Signal test.
   if(openFixture){try{await evaluate(`(()=>{const list=JSON.parse(localStorage.getItem('caisheng.workspaces.v3')||'[]'),wa=list.filter(x=>x.platformId==='whatsapp');if(wa.length!==1||list.some(x=>x.id!=='signal-main'&&x!==wa[0]))return;document.querySelector('button[data-caisheng-tab-workspace="signal-main"]')?.click();localStorage.setItem('caisheng.workspaces.v3',JSON.stringify(list.filter(x=>x!==wa[0])));localStorage.setItem('caisheng.lastWorkspace','signal-main')})()`)}catch{}}
  }

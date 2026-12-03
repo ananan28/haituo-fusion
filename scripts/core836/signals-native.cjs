@@ -63,10 +63,19 @@ if(require.main===module)(async()=>{
  const child=attached.get(4),before=await child.ev(frame);assert(before?.painted>0);
  const pid=Number(process.env.HAITUO_GATE_HOST_PID);assert(Number.isSafeInteger(pid)&&pid>0);
  const cp=require('node:child_process'),path=require('node:path');
- const move=process.platform==='win32'?cp.spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-File',path.join(__dirname,'move-gate.ps1'),String(pid)],{timeout:15000}):cp.spawnSync('swift',[path.join(__dirname,'move-gate.swift'),String(pid)],{timeout:60000});
- assert.equal(move.status,0,'Native window move failed: '+String(move.stderr||'').slice(-250));
- const after=await until(async()=>{const rb=await main.ev(position),cur=await child.ev(frame);
-  return cur&&cur.painted>0&&Math.abs(rb.left-b.left)>=8&&Math.abs(rb.top-b.top)>=8&&Math.abs((cur.screenX-before.screenX)-(rb.left-b.left))<=2&&Math.abs((cur.screenY-before.screenY)-(rb.top-b.top))<=2?true:null
- },7000,'Moving host did not move embedded surface with it');
+ function native(action){
+  const args=process.platform==='win32'?['-NoProfile','-NonInteractive','-ExecutionPolicy','RemoteSigned','-File',path.join(__dirname,'move-gate.ps1'),String(pid),action]:[path.join(__dirname,'move-gate.swift'),String(pid),action];
+  const r=cp.spawnSync(process.platform==='win32'?'powershell.exe':'swift',args,{timeout:60000});assert.equal(r.status,0,'Native '+action+' failed: '+String(r.stderr||'').slice(-250));
+ }
+ async function pointer(){
+  await child.ev("window.__gatePoint=null;window.addEventListener('mousemove',function record(e){if(e.isTrusted)window.__gatePoint={x:e.clientX,y:e.clientY,sx:e.screenX,sy:e.screenY}},{capture:true,once:true});true");
+  native('point');
+  return until(()=>child.ev('window.__gatePoint'),5000,'OS pointer did not reach selected Signal pane');
+ }
+ const oldPoint=await pointer();native('move');
+ const rb=await until(async()=>{const v=await main.ev(position);return Math.abs(v.left-b.left)>=8&&Math.abs(v.top-b.top)>=8?v:null},7000,'Native host did not move');
+ const newPoint=await pointer(),cur=await child.ev(frame);
+ const after=!!cur&&cur.painted>0&&Math.abs(newPoint.x-oldPoint.x)<=2&&Math.abs(newPoint.y-oldPoint.y)<=2&&Math.abs((newPoint.sx-oldPoint.sx)-(rb.left-b.left))<=2&&Math.abs((newPoint.sy-oldPoint.sy)-(rb.top-b.top))<=2;
+ console.log('Native motion',JSON.stringify({host:[rb.left-b.left,rb.top-b.top],pointerScreen:[newPoint.sx-oldPoint.sx,newPoint.sy-oldPoint.sy],childLocal:[newPoint.x-oldPoint.x,newPoint.y-oldPoint.y]}));
  assert.equal(after,true);console.log('NATIVE_836_SIGNAL_ACCOUNTS '+JSON.stringify({panes:5,phases,windowMove:'passed',realAccounts:'UNTESTED',realSendReceive:'UNTESTED'}));
 })().catch(e=>{console.error(e.message);process.exitCode=1}).finally(()=>{for(const ws of sockets)ws.close()});
