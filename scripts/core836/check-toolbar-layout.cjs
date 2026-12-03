@@ -15,6 +15,7 @@ const check=async()=>{
   }.toString()+')('+width+')');
   assert(row.display==='flex'&&row.clear&&row.inside&&row.label&&row.gap>=8,JSON.stringify(row));if(width===320)assert(row.lines>=2,JSON.stringify(row));console.log('Signal composer layout:',JSON.stringify(row));
  }
+ await require('./check-chat-font.cjs')(fs.readFileSync(path.resolve('.build/core-port/candidate/bundles/preload/main.js'),'utf8'),s=>win.webContents.executeJavaScript(s));
  win.destroy();
 };
 app.whenReady().then(check).then(()=>app.exit(0),err=>{console.error(err);app.exit(1)}).finally(()=>fs.rmSync(file,{force:true}));process.on('exit',()=>fs.rmSync(file,{force:true}));

@@ -11,8 +11,11 @@ module.exports=function accounts(E,dependencies,makePanes){
  const send=(p,m)=>new Promise((resolve,reject)=>{if(!p.connected)return reject(Error('Signal backend disconnected'));p.send(m,e=>e?reject(e):resolve())});
  // Only locally verified account frames may delegate these original application routes.
  const translated=new Set(['caisheng:get-translation-config','caisheng:set-translation-config','caisheng:translate','caisheng:webview-translate','caisheng:get-translation-shortcut']);
- const messages={AUTH:'翻译服务拒绝认证，请检查当前服务的密钥或项目权限',RATE:'翻译服务限流，请稍后重试',CONFIG:'翻译服务配置不完整，请检查所选服务',NETWORK:'翻译服务连接失败或超时，请重试',SOURCE:'翻译请求来源未通过校验，请重开该账号标签',STORE:'未能读取或写入本机译文记录',ROUTE:'当前账号的翻译接口没有就绪',PROVIDER:'翻译服务未返回可用译文',STOP:'Signal 子账号连接已断开，请重新打开标签'};
- function reason(e){const m=String(e?.message||''),n=Number(e?.status);if(n===401||n===403||/HTTP (401|403)\b|Unauthorized|Forbidden/i.test(m))return 'AUTH';
+ const messages={AUTH401:'翻译服务未接受认证（401），请检查该服务的密钥与 API 地址是否匹配',AUTH403:'翻译服务拒绝访问（403），请检查该项目和所选模型的访问权限',AUTH:'翻译服务拒绝认证，请检查当前服务的密钥或项目权限',RATE:'翻译服务限流，请稍后重试',CONFIG:'翻译服务配置不完整，请检查所选服务',NETWORK:'翻译服务连接失败或超时，请重试',SOURCE:'翻译请求来源未通过校验，请重开该账号标签',STORE:'未能读取或写入本机译文记录',ROUTE:'当前账号的翻译接口没有就绪',PROVIDER:'翻译服务未返回可用译文',STOP:'Signal 子账号连接已断开，请重新打开标签'};
+ function reason(e){const m=String(e?.message||''),n=Number(e?.status);if(n===401||n===403)return 'AUTH'+n;
+ const codes=new Set([...m.matchAll(/\bHTTP\s+(401|403)\b/gi)].map(v=>v[1]));
+ if(codes.size===1)return 'AUTH'+[...codes][0];
+ if(codes.size>1||/\b(?:Unauthorized|Forbidden)\b/i.test(m))return 'AUTH';
  if(n===429||/HTTP 429|限流/i.test(m))return 'RATE';if(/Invalid translation sender|不允许的翻译请求来源|Unregistered translation guest/.test(m))return 'SOURCE';
  if(/Unknown inprocess IPC channel/.test(m))return 'ROUTE';if(/密钥|未配置|未填写/.test(m))return 'CONFIG';if(/timed out|timeout|超时|网络|fetch failed|ERR_(CONNECTION|INTERNET|NETWORK)/i.test(m))return 'NETWORK';if(/database|sqlite|decrypt|加密|解密/i.test(m))return 'STORE';return 'PROVIDER'}
  const delegatedTranslation=new WeakSet();
