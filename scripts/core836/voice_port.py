@@ -34,7 +34,15 @@ def extend(factory):
         callback=old[begin:old.index(end,begin)]
         if not callback.startswith(b'async (e, t) => {') or not callback.endswith(b'}'):raise ValueError('Incomplete voice callback')
         callback=once(callback,b'Jp(e.senderFrame?.url ?? ``);',b'const voiceAccount=accountOf(e);Jp(e.senderFrame.url);')
+        if name=='capture-voice-media':
+            # Media responses may contain encrypted data or a partial range.
+            # Only use a whole, recognizable audio file; otherwise let the player supply it.
+            callback=once(callback,b'if (type === `Media` || mime.startsWith',b'if (params.response?.status !== 200) return; if (type === `Media` || mime.startsWith')
+            callback=once(callback,b'if (bytes.length > 256 && bytes.length <= 104857600)',b"""if(bytes.length<=256||bytes.length>104857600)return; const magic=bytes.subarray(0,4).toString('latin1'), audioFile=['OggS','fLaC'].includes(magic)||(magic==='RIFF'&&bytes.toString('ascii',8,12)==='WAVE')||bytes.toString('ascii',4,8)==='ftyp'||bytes.readUInt32BE(0)===0x1a45dfa3||bytes.toString('ascii',0,3)==='ID3'||(bytes[0]===255&&(bytes[1]&224)===224);
+                if (audioFile)""")
         if name=='transcribe-audio':
+            callback=once(callback,b'AbortSignal.timeout(6e4)',b'AbortSignal.timeout(180000)')
+            callback=once(callback,'；地址：${endpoint}；语音模型：${model}'.encode(),b'')
             callback=once(callback,b'i = `voice\\0',b'i = `voice169\\0${voiceAccount}\\0')
         output+=b'{const channel="caisheng:'+name.encode()+b'";const handle='+callback+b'; install(channel,handle);'
         if index<2:output+=b'if(!accounts.backend)accounts.onVoiceSurface(channel,handle);'
