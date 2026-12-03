@@ -69,7 +69,7 @@ if(require.main===module)(async()=>{
   const r=cp.spawnSync(process.platform==='win32'?'powershell.exe':'swift',args,{timeout:60000});assert.equal(r.status,0,'Native '+action+' failed: '+String(r.stderr||'').slice(-250));
  }
  async function pointer(){
-  await child.ev("window.__gatePoint=null;window.addEventListener('mousemove',function record(e){if(e.isTrusted)window.__gatePoint={x:e.clientX,y:e.clientY,sx:e.screenX,sy:e.screenY}},{capture:true,once:true});true");
+  await child.ev("window.__gatePoint=null;if(!window.__gateTracking){window.__gateTracking=true;window.addEventListener('mousemove',e=>{if(e.isTrusted)window.__gatePoint={x:e.clientX,y:e.clientY,sx:e.screenX,sy:e.screenY}},{capture:true})}true");
   native('point');
   return until(()=>child.ev('window.__gatePoint'),5000,'OS pointer did not reach selected Signal pane');
  }

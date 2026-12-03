@@ -10,3 +10,15 @@ for(const [label,source,lang,result,expected] of [
  ['code and urls','Open https://example.com/help and run `how are you today`.','zh','打开 https://example.com/help，然后运行 `how are you today`。',false],
  ['send in English',s,'en',q+' See you.',false],
  ])test(label,()=>assert.equal(check(source,lang,result),expected));
+const repair=vm.runInNewContext(fs.readFileSync(require.resolve('./chat-coverage.cjs'),'utf8')+';htRepairCopied');
+test('repair only the short middle sentence and preserve translated context and named entities',async()=>{
+ const req={text:'I spoke to Mark. Are you OK? Please reply when you can.',purpose:'chat',targetLanguage:'zh-CN'};
+ const calls=[];assert.equal(await repair(req,'我和 Mark 说过了。Are you OK?有空请回复。',async v=>{calls.push(v.text);return {text:'你还好吗？'}}),'我和 Mark 说过了。你还好吗？有空请回复。');
+ assert.deepEqual(calls,['Are you OK?']);
+});
+test('an echoed repair must fail, not overwrite the message with partial text',async()=>{
+ await assert.rejects(repair({text:s,purpose:'chat',targetLanguage:'zh'},q+'不像昨天那么痛了。',async()=>({text:q})),/未翻译/);
+});
+test('a translated result makes no further provider call',async()=>{
+ const v='今天你的腿感觉如何？没有昨天那么疼了，是吗？';assert.equal(await repair({text:s,purpose:'chat',targetLanguage:'zh'},v,()=>assert.fail()),v);
+});

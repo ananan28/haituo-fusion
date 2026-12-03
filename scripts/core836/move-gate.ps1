@@ -11,7 +11,16 @@ public static class GateMove {
  [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int w,int ht,uint flags);
  [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr v);
  [DllImport("user32.dll")] static extern bool SetCursorPos(int x,int y);
- public static bool Point(IntPtr h){SetThreadDpiAwarenessContext(new IntPtr(-4));R r;return h!=IntPtr.Zero && GetWindowRect(h,out r) && SetCursorPos((r.x+r.r)/2,(r.y+r.b)/2);}
+ [StructLayout(LayoutKind.Sequential)] public struct P { public int x,y; }
+ [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h,out R r);
+ [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr h,ref P p);
+ public static bool Point(IntPtr h){
+  SetThreadDpiAwarenessContext(new IntPtr(-4));R r;P p=new P{x=320,y=260};
+  // Sample the same client location, independent of decorations or resizing.
+  if(h==IntPtr.Zero || !GetClientRect(h,out r)||r.r<=p.x||r.b<=p.y||!ClientToScreen(h,ref p))return false;
+  if(!SetCursorPos(p.x-5,p.y))return false;
+  System.Threading.Thread.Sleep(40);return SetCursorPos(p.x,p.y);
+ }
  public static bool Move(IntPtr h){SetThreadDpiAwarenessContext(new IntPtr(-4));R r;return h!=IntPtr.Zero && GetWindowRect(h,out r) && SetWindowPos(h,IntPtr.Zero,r.x+23,r.y+17,0,0,0x0015);}
 }
 '@

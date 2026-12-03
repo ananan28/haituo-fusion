@@ -25,6 +25,7 @@ def module():
             bit=replace_one(bit,b'() => r[n] && typeof',b'() => !htBadChat(e,r[n]) && r[n] && typeof')
             bit=replace_one(bit,b'r[n] = {',"if(htBadChat(e,a))throw Error('译文中仍有整句未翻译，请重试或切换翻译服务'); r[n] = {".encode())
         if name=='Xp':
+            bit=replace_one(bit,b'if (!o) throw',b'o=await htRepairCopied(e,o,Xp); if (!o) throw')
             bit=replace_one(bit,b'&& existing?.text?.trim()',b'&& !htBadChat(part,existing) && existing?.text?.trim()')
             bit=replace_one(bit,b'cache[key] = {',"if(htBadChat(part,result))throw Error('译文中仍有整句未翻译，请重试或切换翻译服务'); cache[key] = {".encode())
         if name=='haituoExistingChatTranslation':
