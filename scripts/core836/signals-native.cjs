@@ -66,12 +66,19 @@ if(require.main===module)(async()=>{
  const cp=require('node:child_process'),path=require('node:path');
  function native(action){
   const args=process.platform==='win32'?['-NoProfile','-NonInteractive','-ExecutionPolicy','RemoteSigned','-File',path.join(__dirname,'move-gate.ps1'),String(pid),action]:[path.join(__dirname,'move-gate.swift'),String(pid),action];
-  const r=cp.spawnSync(process.platform==='win32'?'powershell.exe':'swift',args,{timeout:60000});assert.equal(r.status,0,'Native '+action+' failed: '+String(r.stderr||'').slice(-250));
+  const r=cp.spawnSync(process.platform==='win32'?'powershell.exe':'swift',args,{timeout:60000});assert.equal(r.status,0,'Native '+action+' failed: '+String(r.stderr||'').slice(-250));return String(r.stdout||'').trim();
  }
  async function pointer(){
   await child.ev("window.__gatePoint=null;if(!window.__gateTracking){window.__gateTracking=true;window.addEventListener('mousemove',e=>{if(e.isTrusted)window.__gatePoint={x:e.clientX,y:e.clientY,sx:e.screenX,sy:e.screenY}},{capture:true})}true");
-  native('point');
-  return until(()=>child.ev('window.__gatePoint'),5000,'OS pointer did not reach selected Signal pane');
+  const reply=native('point');
+  if(process.platform!=='win32')return until(()=>child.ev('window.__gatePoint'),5000,'OS pointer did not reach selected Signal pane');
+  assert.match(reply,/^-?\d+,-?\d+$/,'Expected measured Win32 cursor coordinates');
+  const [px,py]=reply.split(',').map(Number);
+  // Do not mistake the 5px priming move for the final trusted event.
+  // The disposable Windows runner uses one primary display (origin 0,0).
+  return until(async()=>{const p=await child.ev('window.__gatePoint && ({...window.__gatePoint,scale:devicePixelRatio})');
+   return p && p.scale>0 && Math.abs(p.sx*p.scale-px)<=1 && Math.abs(p.sy*p.scale-py)<=1?p:null;
+  },5000,'Final OS cursor location did not reach selected Signal pane');
  }
  const oldPoint=await pointer();native('move');
  const rb=await until(async()=>{const v=await main.ev(position);return Math.abs(v.left-b.left)>=8&&Math.abs(v.top-b.top)>=8?v:null},7000,'Native host did not move');
