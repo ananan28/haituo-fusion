@@ -47,6 +47,8 @@ jobs:
           path: .build/core-port/shell-guest.png
           include-hidden-files: true
           if-no-files-found: error
+      - name: Verify native Signal backend does not present a desktop icon
+        run: node -e "const c=require('node:child_process').spawn(require('./.build/probe/node_modules/electron'),['scripts/core836/native-account-icon.cjs','--caisheng-profile=signal-icon-fixture'],{stdio:['ignore','inherit','inherit','ipc'],timeout:45000});c.on('error',e=>{throw e});c.on('exit',code=>process.exit(code??1))"
       - name: Prepare full 8.36 application with original desktop shell
         run: python scripts/core836/assemble-smoke.py
       - name: Verify Signal toolbar at wide and narrow widths with shipped styles

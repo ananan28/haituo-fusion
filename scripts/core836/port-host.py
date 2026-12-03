@@ -45,6 +45,7 @@ raw=swap(raw,b't.chatFontSize >= 12 && t.chatFontSize <= 24',b't.chatFontSize >=
 raw=swap(raw,b'name="chatFontSize" type="range" min="12" max="24"',b'name="chatFontSize" type="range" min="6" max="24"')
 out=ROOT/'.build/core-port/candidate'/rel;out.parent.mkdir(parents=True,exist_ok=True);out.write_bytes(raw)
 subprocess.run(['node','--check',str(out)],check=True)
+subprocess.run(['node',str(HERE/'check-account-icons.cjs'),str(out)],check=True)
 # Use this same handler in the isolated native paint probe.
 (out.parent/'probe-host.cjs').write_bytes(b'module.exports='+host+b';')
 js=out.parent.parent/'js'

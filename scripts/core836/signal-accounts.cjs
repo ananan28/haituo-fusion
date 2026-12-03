@@ -3,6 +3,10 @@ module.exports=function accounts(E,dependencies,makePanes){
  const {getRoot,getEntry,getPath,media,mediaFiles,secureView,menu,dispatch,readyConfig,closeDB}=dependencies;
  const backend=process.argv.some(v=>v.startsWith('--caisheng-profile=')&&v!=='--caisheng-profile=signal-main');
  if(backend&&typeof process.send!=='function')throw Error('Embedded Signal backend must have a parent');
+ if(backend&&process.platform==='darwin'){
+  const accessory=()=>E.app.setActivationPolicy('accessory');
+  if(E.app.isReady())accessory();else E.app.once('ready',accessory);
+ }
  const syncChannels=new Set(['get-config','get-user-data-path','locale-data','country-display-names','OS.getClassName','native-theme:init']);
  const send=(p,m)=>new Promise((resolve,reject)=>{if(!p.connected)return reject(Error('Signal backend disconnected'));p.send(m,e=>e?reject(e):resolve())});
  // Only locally verified account frames may delegate these original application routes.
@@ -78,7 +82,7 @@ module.exports=function accounts(E,dependencies,makePanes){
    catch(e){if(m.request)await send(process,{type:'ht836:result',id:m.id,ok:false,reason:translated.has(m.channel)?reason(e):undefined}).catch(()=>{})}
   });
  }
- return {backend,guardedSync,translationOrigin:ev=>backend&&delegatedTranslation.has(ev)?entry():null,
+ return {backend,windowOptions:g=>backend?{...g,show:false,skipTaskbar:true,focusable:false,hiddenInMissionControl:true}:g,guardedSync,translationOrigin:ev=>backend&&delegatedTranslation.has(ev)?entry():null,
   onVoiceSurface(channel,handler){if(!['caisheng:activate-voice-control','caisheng:capture-voice-media'].includes(channel)||typeof handler!=='function'||voiceSurface.has(channel))throw Error('Invalid local media control');voiceSurface.set(channel,handler)},
   order(event){host(event);panes.sync()},
   async refresh(event,id){host(event);if(id==='signal-main'){getRoot().webContents.reload();return {ok:true}}validated(id);
@@ -89,5 +93,5 @@ module.exports=function accounts(E,dependencies,makePanes){
   forEachChild:fn=>{for(const rec of sessions.values())fn(rec.id,rec.child)},
   forEachView:fn=>{for(const rec of sessions.values())fn(rec.id,rec.v)},
   onChildReady(fn){childReady.add(fn)},onChildMessage(fn){childMessage.add(fn)},async ready(){await send(process,{type:'ht836:ready',sync:await readyConfig()})},
-  hide(w){w.show=()=>{};w.showInactive=()=>{};w.webContents.send=(channel,...args)=>{if(channel!=='set-window-focus')send(process,{type:'ht836:push',channel,args}).catch(()=>{})};if(process.platform==='darwin')E.app.setActivationPolicy('accessory')}};
+  hide(w){w.show=()=>{};w.showInactive=()=>{};w.webContents.send=(channel,...args)=>{if(channel!=='set-window-focus')send(process,{type:'ht836:push',channel,args}).catch(()=>{})}}};
 }

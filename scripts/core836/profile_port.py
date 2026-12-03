@@ -54,10 +54,15 @@ def link_accounts(raw):
     const htAccounts="""+library+b'(f,'+dep+b','+panes+b');'
     swap(at,b'm=e.o(m);'+injected+b'let g=require(`node:diagnostics_channel`)')
     # The userData is already isolated. Keep the upstream per-directory single-instance lock.
-    swap(b'Q=new f.BrowserWindow(g),Q.webContents.on(',b'Q=new f.BrowserWindow(g),htAccounts.backend&&htAccounts.hide(Q),Q.webContents.on(')
+    swap(b'Q=new f.BrowserWindow(g),Q.webContents.on(',b'Q=new f.BrowserWindow(htAccounts.windowOptions(g)),htAccounts.backend&&htAccounts.hide(Q),Q.webContents.on(')
     swap(b'await ny(Q,a.y()===a.v.Test?',b'!htAccounts.backend&&await ny(Q,a.y()===a.v.Test?')
     swap(b'e===`timeout`&&(Z.info(`sql.initialize is taking more than three seconds;',b'!htAccounts.backend&&e===`timeout`&&(Z.info(`sql.initialize is taking more than three seconds;')
-    swap(b'Uy=!0,Wy(),Pv=new uh',b'htAccounts.backend&&await htAccounts.ready();Uy=!0,Wy(),Pv=new uh')
+    # Match the desktop shell: only the host owns a tray. Leaving Pv undefined
+    # also prevents later settings / unread updates from creating a child icon.
+    tray=b'Pv=new uh({i18n:Wv().i18n}),Pv.setMainWindow(Q),Pv.setEnabled(n.J(await Fv.get()))'
+    swap(b'Uy=!0,Wy(),'+tray,b'htAccounts.backend&&await htAccounts.ready();Uy=!0,Wy(),!htAccounts.backend&&('+tray+b')')
+    swap(b'!m&&zv&&zv.maximized&&Q.maximize(),!m&&zv&&zv.fullscreen&&Q.setFullScreen(!0)',
+         b'!htAccounts.backend&&!m&&zv&&zv.maximized&&Q.maximize(),!htAccounts.backend&&!m&&zv&&zv.fullscreen&&Q.setFullScreen(!0)')
     for scheme in (b'attachment',b'asset',b'emoji'):
         at=b'f.protocol.handle(`'+scheme+b'`,'
         swap(at,b'htMediaRegistry.handle(f.protocol,`'+scheme+b'`,')
