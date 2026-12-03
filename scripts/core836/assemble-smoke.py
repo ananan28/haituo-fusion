@@ -6,6 +6,11 @@ tools=runpy.run_path(str(donor/'scripts/build.py'))
 target='macos' if sys.platform=='darwin' else 'windows'
 if sys.platform not in ('win32','darwin'):raise SystemExit('Native runner required')
 app,_=tools['prepare'](target)
+from update_policy import production
+config_rel='config/production.json'
+pin=json.loads(pathlib.Path(__file__).with_name('lock.json').read_bytes())['upstream'][config_rel][1]
+config=app/config_rel
+config.write_bytes(production(config.read_bytes(),pin))
 base=ROOT/'src/app'
 prepared=ROOT/'.build/core-port/candidate'
 # The versioned donor supplies the official core and native dependency set ONLY.

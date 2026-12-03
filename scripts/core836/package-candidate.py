@@ -12,6 +12,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+from update_policy import production
 
 P = pathlib.Path
 HERE = P(__file__).resolve().parent
@@ -21,7 +22,7 @@ APP = INPUT / 'macos/staging/app'
 CAND = ROOT / '.build/core-port/candidate'
 OUT = ROOT / '.build/core836-final'
 DONOR = '9915aa5b18c20661e57eaa914b3f0bbda5064879'
-VERSION = '1.8.3'
+VERSION = '1.8.4'
 CORE = '8.36.0'
 ELEC = '44.1.0'
 LOCK = json.loads((HERE/'lock.json').read_bytes())
@@ -70,6 +71,9 @@ def expected(app, target):
     expected = {}
     for rel, (_, h) in LOCK['upstream'].items():
         expected[rel] = digest(CAND/rel) if rel in PATCHED else h
+    rel='config/production.json'
+    original=(ROOT/'.build/core-port'/CORE/rel).read_bytes()
+    expected[rel]=hashlib.sha256(production(original,LOCK['upstream'][rel][1])).hexdigest()
     expected.update(LOCK['sealed'])
     expected.update(stamp_badges(app))
     if target=='windows':
@@ -155,6 +159,8 @@ def inspect(archive, expected_files):
             {k for k in expected_files if k.startswith('js/')}, 'Wrong shipped JS modules')
     require({k for k in archive.nodes if k.startswith('bundles/')} ==
             {k for k in LOCK['upstream'] if k.startswith('bundles/')}, 'Wrong shipped bundle set (probe/boot code?)')
+    require(json.loads(archive.read('config/production.json'))['updatesEnabled'] is False,'Upstream updater enabled in installer')
+    require(json.loads(archive.read('config/local-production.json')).get('updatesEnabled',False) is False,'Local override enables upstream updater')
     fields=json.loads(archive.read('package.json'))
     for k,v in META.items():
         require(fields.get(k)==v,'Wrong shipped package.json '+k)

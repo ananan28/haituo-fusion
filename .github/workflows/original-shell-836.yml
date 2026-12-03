@@ -1,7 +1,7 @@
-name: Haituo 1.8.3 on Signal Desktop 8.36
+name: Haituo 1.8.4 on Signal Desktop 8.36
 on:
   push:
-    branches: ['release/1.8.3', 'fix/1.8.3-partial-chat-translation']
+    branches: ['release/1.8.4']
   workflow_dispatch:
 permissions:
   contents: read
@@ -51,6 +51,8 @@ jobs:
         run: node -e "const c=require('node:child_process').spawn(require('./.build/probe/node_modules/electron'),['scripts/core836/native-account-icon.cjs','--caisheng-profile=signal-icon-fixture'],{stdio:['ignore','inherit','inherit','ipc'],timeout:45000});c.on('error',e=>{throw e});c.on('exit',code=>process.exit(code??1))"
       - name: Prepare full 8.36 application with original desktop shell
         run: python scripts/core836/assemble-smoke.py
+      - name: Verify packaged Signal updater policy and main-window manual actions
+        run: node scripts/core836/check-update-policy.cjs .upstream-inputs/macos/staging/app/config/production.json
       - name: Verify Signal toolbar at wide and narrow widths with shipped styles
         run: node -e "const c=require('node:child_process').spawnSync(require('./.build/probe/node_modules/electron'),['scripts/core836/check-toolbar-layout.cjs'],{stdio:'inherit'});if(c.error)throw c.error;process.exit(c.status??1)"
       - name: Check three hover previews, unread preservation, and WhatsApp context actions
@@ -81,7 +83,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: Haituo-1.8.3-packaged-${{ runner.os }}-${{ github.sha }}
+          name: Haituo-1.8.4-packaged-${{ runner.os }}-${{ github.sha }}
           path: |
             .build/core836-final/*.dmg
             .build/core836-final/*.exe
@@ -104,7 +106,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: 1.8.3-native-verification-${{ runner.os }}-${{ github.sha }}
+          name: 1.8.4-native-verification-${{ runner.os }}-${{ github.sha }}
           path: |
             .build/core-port/native-boot.json
             .build/core836-final/candidate.json
@@ -114,7 +116,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: Haituo-1.8.3-candidate-${{ runner.os }}-${{ github.sha }}
+          name: Haituo-1.8.4-candidate-${{ runner.os }}-${{ github.sha }}
           path: |
             .build/core836-final/*.dmg
             .build/core836-final/*.exe
