@@ -71,6 +71,11 @@ async function run(){
  const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'ht-169-core-')),diagnoses=new Set();
  let socket,proc;
  try{
+  if(process.env.HAITUO_NATIVE_GATE==='signal'){
+   const probe=cp.spawnSync(binary,['--user-data-dir='+tmp,'--caisheng-profile=signal-orphan-test'],{stdio:['ignore','pipe','pipe'],encoding:'utf8',timeout:20000});
+   if(probe.error||probe.status!==0||!String(probe.stderr).includes('ignored detached Signal helper'))throw Error('Detached Signal launch did not exit cleanly before profile startup');
+   console.log('Detached child startup: exited cleanly before selecting a Signal database');
+  }
   // Port zero prevents accepting a stale successful process from another probe.
   proc=cp.spawn(binary,['--user-data-dir='+tmp,'--remote-debugging-address=127.0.0.1','--remote-debugging-port=0','--enable-logging=stderr'],{stdio:['ignore','pipe','pipe'],env:{...process.env,NODE_ENV:'production'}});
   let spawnError,announcedPort,activePort;

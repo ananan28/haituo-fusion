@@ -58,6 +58,18 @@ test('two account backends: partition, config, media and request/reply stay with
  await paid(0,false);await paid(1,true);
  const id='signal-fixture-c';invokes.get('caisheng:launch-signal-profile')(host,id);children[2].emit('message',{type:'ht836:ready',sync:sync(ids[0])});await new Promise(setImmediate);
  assert.equal(children[2].connected,false);assert.equal(spawn.mock.callCount(),3);
+ // A renderer restart must pass through the owner; no new DB opener until
+ // the original worker confirms a clean exit. The second account stays live.
+ E.ipcMain.emit('haituo-child-send',ev(0),{channel:'restart',args:[]});
+ assert.equal(children[0].last.type,'ht836:stop');assert.equal(children.length,3);
+ children[0].emit('exit',0);await new Promise(setImmediate);assert.equal(children.length,4);
+ assert.equal(views[3].opts.webPreferences.partition,views[0].opts.webPreferences.partition);
+ assert.equal(spawn.mock.calls[3].arguments[2].stdio.at(-1),'ipc');await paid(1,true);
+ children[3].emit('disconnect');children[3].emit('exit',75);
+ assert.equal(children.length,5);assert.equal(views[4].opts.webPreferences.partition,views[0].opts.webPreferences.partition);
+ const closing=invokes.get('caisheng:stop-signal-profile')(host,ids[0]);children[4].emit('exit',0);await closing;assert.equal(children.length,5);
+ children[1].emit('exit',1);assert.equal(children.length,5,'ordinary crashes must not restart in a loop');
+
 });
 test('capture gate differentiates a blank mask from a patterned native image using actual pixel values',()=>{
  const pixels=require('./signal-frame.cjs'),zlib=require('node:zlib');

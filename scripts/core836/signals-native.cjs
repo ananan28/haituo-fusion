@@ -33,7 +33,7 @@ async function connect(target){
   const expr="(async()=>{const s=window.SignalContext; const id="+JSON.stringify(id)+"; await s.caishengLaunchSignalProfile(id); await s.caishengSyncSignalProfile({id,x:0,y:150,width:innerWidth,height:innerHeight-150});return true})()";
   const r=await rpc('Runtime.evaluate',{contextId:ctx,expression:expr,awaitPromise:true,returnByValue:true});if(r.exceptionDetails)throw Error('Host child selection failed');return r.result?.value===true;
  }
- return {ev,rpc,childMatches:childContext,childContext,ownContext,selectChild};
+ return {dispose(){sockets.delete(ws);ws.close()},ev,rpc,childMatches:childContext,childContext,ownContext,selectChild};
 }
 async function until(action,ms,label){const deadline=Date.now()+ms;while(Date.now()<deadline){try{const v=await action();if(v)return v}catch{}await delay(260)}throw Error(label)}
 module.exports={listing,connect,until,close:()=>{for(const ws of sockets)ws.close()}};
@@ -85,5 +85,20 @@ if(require.main===module)(async()=>{
  const newPoint=await pointer(),cur=await child.ev(frame);
  const after=!!cur&&cur.painted>0&&Math.abs(newPoint.x-oldPoint.x)<=2&&Math.abs(newPoint.y-oldPoint.y)<=2&&Math.abs((newPoint.sx-oldPoint.sx)-(rb.left-b.left))<=2&&Math.abs((newPoint.sy-oldPoint.sy)-(rb.top-b.top))<=2;
  console.log('Native motion',JSON.stringify({host:[rb.left-b.left,rb.top-b.top],pointerScreen:[newPoint.sx-oldPoint.sx,newPoint.sy-oldPoint.sy],childLocal:[newPoint.x-oldPoint.x,newPoint.y-oldPoint.y]}));
- assert.equal(after,true);console.log('NATIVE_836_SIGNAL_ACCOUNTS '+JSON.stringify({panes:5,phases,windowMove:'passed',realAccounts:'UNTESTED',realSendReceive:'UNTESTED'}));
+ assert.equal(after,true);
+ const previousTarget=[...maps].find(([,p])=>p===child)[0], ctx=await child.childContext(ids[4]);assert(ctx);
+ const req=await child.rpc('Runtime.evaluate',{contextId:ctx,expression:"window.SignalContext.restartApp();true",returnByValue:true});
+ assert.equal(req.result?.value,true);
+ // Never click/select/relaunch the tab here: the parent must restore the SAME
+ // child by itself, and remain the same MainWindow/CDP target throughout.
+ const replacement=await until(async()=>{
+  const rows=await listing();if(!rows.some(x=>x.id===targets[0].id)||rows.some(x=>x.id===previousTarget))return null;
+  for(const row of rows){if(maps.has(row.id))continue;const p=await connect(row);
+   if(await p.childMatches(ids[4])&&await p.ev("document.visibilityState==='visible'")){maps.set(row.id,p);return p}
+   // The replacement may appear on CDP before its isolated preload is ready.
+   p.dispose();
+  }
+ },155000,'The host did not restore the same Signal account after its restart request');
+ attached.set(4,replacement);await inspect(4,'after-owned-restart');
+ console.log('NATIVE_836_SIGNAL_ACCOUNTS '+JSON.stringify({panes:5,phases,windowMove:'passed',realAccounts:'UNTESTED',realSendReceive:'UNTESTED'}));
 })().catch(e=>{console.error(e.message);process.exitCode=1}).finally(()=>{for(const ws of sockets)ws.close()});

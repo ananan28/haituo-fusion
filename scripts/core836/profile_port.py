@@ -22,7 +22,11 @@ def attach(raw):
     out=ROOT/'.build/core-port/candidate'/rel
     out.parent.mkdir(parents=True,exist_ok=True)
     out.write_bytes(original)
-    return link_accounts(raw)
+    # OS session restore can start yesterday's helper executable without the
+    # parent IPC descriptor. Exit before requiring Signal, registering IPC,
+    # selecting any profile or opening a database. The host restores its tabs.
+    orphan=b"""if(process.argv.some(v=>v.startsWith('--caisheng-profile=')&&v!=='--caisheng-profile=signal-main')&&(typeof process.send!=='function'||!process.connected)){try{require('node:fs').writeSync(2,'Haituo: ignored detached Signal helper\\n')}catch{}process.exit(0)};"""
+    return orphan+link_accounts(raw)
 
 
 def link_accounts(raw):
@@ -53,6 +57,12 @@ def link_accounts(raw):
     if(htIsBackend)htProfileMedia.serve(process,htMediaRegistry.handlers);
     const htAccounts="""+library+b'(f,'+dep+b','+panes+b');'
     swap(at,b'm=e.o(m);'+injected+b'let g=require(`node:diagnostics_channel`)')
+    # For internal core restarts, retain its existing shutdown semantics and
+    # signal the owner only via a reserved exit status. A normal stop/crash
+    # must never respawn the profile. Normal renderer restarts use refresh().
+    swap(b'function Tm(){if(!n.It.isAppImage()',b'function Tm(){if(htAccounts.backend){htAccounts.noteCoreRestart();return}if(!n.It.isAppImage()')
+    swap(b'f.app.relaunch(),f.app.exit(1);return}let l=t.J',b'htAccounts.backend?(htAccounts.noteCoreRestart(),f.app.exit(htAccounts.coreExitCode(1))):(f.app.relaunch(),f.app.exit(1));return}let l=t.J')
+    swap(b'onDatabaseInitializationError: Quitting application`),f.app.exit(1)',b'onDatabaseInitializationError: Quitting application`),f.app.exit(htAccounts.coreExitCode(1))')
     # The userData is already isolated. Keep the upstream per-directory single-instance lock.
     swap(b'Q=new f.BrowserWindow(g),Q.webContents.on(',b'Q=new f.BrowserWindow(htAccounts.windowOptions(g)),htAccounts.backend&&htAccounts.hide(Q),Q.webContents.on(')
     swap(b'await ny(Q,a.y()===a.v.Test?',b'!htAccounts.backend&&await ny(Q,a.y()===a.v.Test?')
