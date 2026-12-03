@@ -8,11 +8,31 @@ import subprocess
 from pathlib import Path
 from port_shell import BASE, ROOT, HERE
 
+def coverage():
+    return (HERE/'chat-coverage.cjs').read_bytes()
+
+def replace_one(text, old, new):
+    if text.count(old)!=1: raise ValueError('Changed translation coverage boundary: '+repr(old))
+    return text.replace(old,new)
+
 def module():
     src = subprocess.check_output(['git','show',BASE+':src/app/bundles/main.js'],cwd=ROOT)
     pieces, routes = [], []
     for name,start,end,kind in json.loads((HERE/'translation-spans.json').read_bytes()):
         bit=src[start:end]
+        if name=='cachedHaituoTranslate':
+            bit=replace_one(bit,b'if (!t && r[n]',b'if (!t && !htBadChat(e,r[n]) && r[n]')
+            bit=replace_one(bit,b'() => r[n] && typeof',b'() => !htBadChat(e,r[n]) && r[n] && typeof')
+            bit=replace_one(bit,b'r[n] = {',"if(htBadChat(e,a))throw Error('译文中仍有整句未翻译，请重试或切换翻译服务'); r[n] = {".encode())
+        if name=='Xp':
+            bit=replace_one(bit,b'&& existing?.text?.trim()',b'&& !htBadChat(part,existing) && existing?.text?.trim()')
+            bit=replace_one(bit,b'cache[key] = {',"if(htBadChat(part,result))throw Error('译文中仍有整句未翻译，请重试或切换翻译服务'); cache[key] = {".encode())
+        if name=='haituoExistingChatTranslation':
+            bit=replace_one(bit,b'if (shared?.text',b'if (!htBadChat(e,shared) && shared?.text')
+            bit=replace_one(bit,b'if (!value?.text',b'if (htBadChat(e,value) || !value?.text')
+        if name=='haituoTranslateAttached':
+            bit=replace_one(bit,b'return existing ||',b'return (!htBadChat(request,existing) && existing) ||')
+            bit=replace_one(bit,b'return HaituoMessageAttachments.translate(',b'const stored=HaituoMessageAttachments.get({platform,account,messageId:request.messageId},request); if(htBadChat(request,stored)){if(request.attachmentOnly)return {text:"",notFound:true};request={...request,forceRefresh:true}} return HaituoMessageAttachments.translate(')
         if name.startswith('route:'):
             ch=name.split(':',1)[1]
             if ch=='translate':
@@ -59,7 +79,7 @@ const install=(channel,cb)=>p.ipcMain.handle(channel,(event,...args)=>{
  if(url.protocol==='https:'&&(!HaituoWorkspaceBySession.get(event.sender?.session)||!['web.whatsapp.com','web.telegram.org'].includes(url.hostname)||event.senderFrame!==event.sender.mainFrame))throw Error('Unregistered translation guest');
  if(url.protocol!=='file:'&&url.protocol!=='https:')throw Error('Invalid translation sender');
  return cb(event,...args);
-});""",*pieces,*routes,"""
+});""",coverage(),*pieces,*routes,"""
 const seed=(id,child)=>{
  if(!latestSettings){const cfg=$p();latestSettings={...cfg,__v:Math.max(HaituoConfigVersion,Number(cfg.__v)||0)}}
  caishengSendChild(child,{type:'haituo-global-settings-update',config:latestSettings});
@@ -113,7 +133,7 @@ def render(linked):
     """
     src=subprocess.check_output(['git','show',BASE+':src/app/bundles/preload/main.js'],cwd=ROOT)
     shared={row['key'] for row in json.loads((HERE/'shell-spans.json').read_bytes())}
-    pieces=[]
+    pieces=[coverage()]
     for rec in [*json.loads((HERE/'translation-message-spans.json').read_bytes()),*json.loads((HERE/'translation-composer-spans.json').read_bytes())]:
         name=rec['key']
         if name in shared:continue
@@ -125,6 +145,9 @@ def render(linked):
             assert part.count(before)==1
             part=part.replace(before,b'function HaituoIncomingTarget(e,outgoing=false) {if(!outgoing)return "zh-CN";')
         if name=='Ive':
+            part=replace_one(part,b'const saved = quote',b'const stored = quote')
+            part=replace_one(part,b'const identity =',b'const partial=!!stored && htCopiedSentence(e,targetLanguage,stored.text), saved=partial?null:stored; const identity =')
+            part=replace_one(part,b'e,target,force,()=>',b'e,target,force||partial,()=>')
             assert part.count(b'function Ive({text: e, messageId,')==1
             part=part.replace(b'function Ive({text: e, messageId,',b'function Ive({text: e, messageId, direction,')
             part=part.replace(b'targetLanguage = HaituoIncomingTarget(e)',b'targetLanguage = HaituoIncomingTarget(e,(direction || window.MessageCache?.getById(messageId)?.get("type")) === "outgoing")')

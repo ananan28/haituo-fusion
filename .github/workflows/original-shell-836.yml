@@ -1,7 +1,7 @@
 name: Haituo 1.8.3 on Signal Desktop 8.36
 on:
   push:
-    branches: ['release/1.8.3']
+    branches: ['release/1.8.3', 'fix/1.8.3-partial-chat-translation']
   workflow_dispatch:
 permissions:
   contents: read
@@ -62,7 +62,7 @@ jobs:
           python scripts/core836/translation_port.py .build/translation-check.cjs
           node scripts/core836/check-translation.cjs .build/translation-check.cjs
           node scripts/core836/check-child-translation.cjs .build/translation-check.cjs
-          node --test scripts/core836/translation-input.test.cjs scripts/core836/existing-profile-key.test.cjs scripts/core836/signal-accounts.test.cjs
+          node --test scripts/core836/chat-coverage.test.cjs scripts/core836/translation-input.test.cjs scripts/core836/existing-profile-key.test.cjs scripts/core836/signal-accounts.test.cjs
           node scripts/core836/check-escape-language.cjs .build/core-port/candidate/bundles/preload/main.js
           node --test scripts/backtranslation-switches.test.cjs scripts/startup-keyboard.test.cjs scripts/translation-queue.test.cjs scripts/translate-core.test.cjs
           python scripts/core836/test_package_candidate.py
