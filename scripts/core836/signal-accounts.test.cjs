@@ -48,6 +48,14 @@ test('two account backends: partition, config, media and request/reply stay with
  const p=invokes.get('haituo-child-invoke')(ev(0),{channel:'database-ready',args:[]});const req=children[0].last.id;
  children[1].emit('message',{type:'ht836:result',id:req,ok:true,value:'wrong account'});
  children[0].emit('message',{type:'ht836:result',id:req,ok:true,value:42});assert.equal(await p,42);
+ let snapshot={__v:10,apiKey:'fixture-only'};sim.setTranslationSync({current:()=>snapshot});
+ const paid=async(i,expectSnapshot)=>{const pending=invokes.get('haituo-child-invoke')(ev(i),{channel:'caisheng:translate',args:[{purpose:'chat'}],configVersion:77,configSnapshot:{__v:77}});
+  const pkt=children[i].last;assert.equal(pkt.configVersion,snapshot.__v);assert.deepEqual(pkt.configSnapshot,expectSnapshot?snapshot:undefined);
+  children[i].emit('message',{type:'ht836:result',id:pkt.id,ok:true,value:'result'});assert.equal(await pending,'result')};
+ await paid(0,true);children[0].emit('message',{type:'ht836:config-applied',version:10});
+ await paid(0,false);await paid(1,true);
+ snapshot={__v:11,apiKey:'changed-fixture'};children[0].emit('message',{type:'ht836:config-applied',version:11});
+ await paid(0,false);await paid(1,true);
  const id='signal-fixture-c';invokes.get('caisheng:launch-signal-profile')(host,id);children[2].emit('message',{type:'ht836:ready',sync:sync(ids[0])});await new Promise(setImmediate);
  assert.equal(children[2].connected,false);assert.equal(spawn.mock.callCount(),3);
 });

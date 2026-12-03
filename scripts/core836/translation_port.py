@@ -15,6 +15,17 @@ def module():
         bit=src[start:end]
         if name.startswith('route:'):
             ch=name.split(':',1)[1]
+            if ch=='translate':
+                anchor=b'let n = $p(), r = haituoUnredactConfigPatch(t ?? {}), selectedProvider = r.provider;'
+                if bit.count(anchor)!=1:raise ValueError('unexpected native message route')
+                bit=bit.replace(anchor,anchor+b"""
+        if(e.senderFrame.url.startsWith('file:') && r.purpose==='chat' && r.localMessageRecord===true){
+            // The message renderer owns the source, target and retry intent. It
+            // does not own API configuration (its localStorage can be stale).
+            const msg={};for(const k of ['text','targetLanguage','purpose','messageId','localMessageRecord','context','forceRefresh','attachmentOnly'])msg[k]=r[k];
+            selectedProvider=msg.forceRefresh===true?'smart-retranslate':n.chatTranslationProvider;
+            r=msg;
+        }""")
             routes.append(b'install("caisheng:'+ch.encode()+b'",'+bit+b');')
             continue
         if kind:
@@ -26,6 +37,10 @@ def module():
             anchor=b'function haituoApplyTranslationConfig(t) {'
             if bit.count(anchor)!=1:raise ValueError('changed settings entry')
             bit=bit.replace(anchor,anchor+b'\n const haituoScreenshotController=deps.screenshotController?.(),caishengSettingsWindow=deps.settingsWindow?.();')
+        if name=='haituoPublishGlobalSettings':
+            anchor=b'if ($u !== `signal-main`) return;'
+            if bit.count(anchor)!=1:raise ValueError('unexpected settings publication')
+            bit=bit.replace(anchor,anchor+b' latestSettings=config;')
         pieces.append(bit)
     return b'\n'.join([b"""(function(deps){
 'use strict';
@@ -33,6 +48,7 @@ const {electron:p, log:X, profile:$u, accounts, workspaceForSession, setTheme:Pm
 if(typeof workspaceForSession!=='function'||typeof Pm!=='function'||typeof accounts?.forEachChild!=='function'||typeof accounts?.onChildReady!=='function'||typeof accounts?.onChildMessage!=='function')throw Error('Unexpected 8.36 translation host contract');
 const s=require('node:path'),m=require('node:fs');
 const HaituoWorkspaceBySession={get:workspaceForSession};
+let latestSettings=null, appliedVersion=-1;
 const childPairs=()=>{const result=[];accounts.forEachChild((id,child)=>result.push([id,child]));return result;};
 const Yg={values:()=>childPairs().map(([,child])=>child),[Symbol.iterator]:()=>childPairs()[Symbol.iterator]()};
 const $g=(id,child)=>deps.syncPaneAppearance?.(id,child);
@@ -45,10 +61,11 @@ const install=(channel,cb)=>p.ipcMain.handle(channel,(event,...args)=>{
  return cb(event,...args);
 });""",*pieces,*routes,"""
 const seed=(id,child)=>{
- const cfg=$p();
- caishengSendChild(child,{type:'haituo-global-settings-update',config:{...cfg,__v:Math.max(HaituoConfigVersion,Number(cfg.__v)||0)}});
+ if(!latestSettings){const cfg=$p();latestSettings={...cfg,__v:Math.max(HaituoConfigVersion,Number(cfg.__v)||0)}}
+ caishengSendChild(child,{type:'haituo-global-settings-update',config:latestSettings});
 };
 if($u==='signal-main'){
+ accounts.setTranslationSync?.({current:()=>latestSettings});
  accounts.onChildReady(seed);
  accounts.onChildMessage((id,child,msg)=>{
   if(msg?.type!=='haituo-global-settings-request')return;
@@ -60,6 +77,15 @@ if($u==='signal-main'){
   }catch(err){caishengSendChild(child,{type:'haituo-global-settings-ack',requestId:msg.requestId,ok:false,error:String(err.message||err)});}
  });
 }else{
+ const apply=cfg=>{
+  if(!cfg||!Number.isSafeInteger(cfg.__v)||cfg.__v<=appliedVersion)return;
+  Zp={...cfg};appliedVersion=HaituoConfigVersion=cfg.__v;
+  if(process.connected)process.send({type:'ht836:config-applied',version:cfg.__v},()=>{});
+  p.nativeTheme.themeSource=Zp.nativeTheme==='light'?'light':'dark';
+  Pm('theme-setting',p.nativeTheme.themeSource);
+  haituoBroadcastTranslationConfig(Zp);
+ };
+ accounts.setTranslationSync?.({apply,version:()=>appliedVersion});
  process.on('message',msg=>{
   if(msg?.type==='haituo-global-settings-ack'){
    const item=haituoPendingGlobalSettings.get(msg.requestId);if(!item)return;
@@ -67,12 +93,7 @@ if($u==='signal-main'){
    msg.ok?item.resolve({ok:true}):item.reject(Error(msg.error||'设置同步失败'));return;
   }
   if(msg?.type!=='haituo-global-settings-update'||!msg.config||typeof msg.config!=='object')return;
-  if(typeof msg.config.__v==='number'&&msg.config.__v<HaituoConfigVersion)return;
-  if(typeof msg.config.__v==='number')HaituoConfigVersion=Math.max(HaituoConfigVersion,msg.config.__v);
-  Zp={...msg.config};
-  p.nativeTheme.themeSource=Zp.nativeTheme==='light'?'light':'dark';
-  Pm('theme-setting',p.nativeTheme.themeSource);
-  haituoBroadcastTranslationConfig(Zp);
+  apply(msg.config);
  });
 }
 p.app.whenReady().then(async()=>{
@@ -128,7 +149,7 @@ def render(linked):
     one(b'VJ(document,{Escape:mVr})',b'VJ(document,{Escape:mVr},{ignore:e=>e.repeat||e.isComposing||e.defaultPrevented||(DBn(e)&&!e.target.closest?.(".ql-editor,.CaishengComposerTranslator"))})')
     one(b'let t=document.activeElement;if(!(t&&t.attributes&&t.attributes.class',b"""if(document.querySelector('[role="dialog"],[role="menu"],.CaishengPlatformShell__settings'))return;let t=document.activeElement;if(!(t&&t.attributes&&t.attributes.class""")
     one(b'&&R9()){window.reduxActions.nav.popPanelForConversation(),e.preventDefault(),e.stopPropagation();return}}function hVr',b'&&R9()){const panels=Pv(window.reduxStore.getState());if(!panels?.stack?.[panels.watermark]){bVr(e);return}window.reduxActions.nav.popPanelForConversation(),e.preventDefault(),e.stopPropagation();return}}function hVr')
-    one(b'const key=JSON.stringify([config.autoTranslateIncoming!==false,config.backTranslationEnabled!==false,config.groupBackTranslationEnabled!==false]);',b'const key=JSON.stringify([config.autoTranslateIncoming!==false,config.backTranslationEnabled!==false,config.groupBackTranslationEnabled!==false,config.myLanguage||"zh"]);')
+    one(b'const key=JSON.stringify([config.autoTranslateIncoming!==false,config.backTranslationEnabled!==false,config.groupBackTranslationEnabled!==false]);',b'const key=JSON.stringify([config.autoTranslateIncoming!==false,config.backTranslationEnabled!==false,config.groupBackTranslationEnabled!==false,config.myLanguage||"zh",config.__v||0]);')
     inputjs=(HERE/'translation-input.cjs').read_bytes()
     if inputjs.count(b'module.exports=function bindTranslationInput')!=1:raise ValueError('changed input adapter')
     inputjs=inputjs[inputjs.index(b'function bindTranslationInput'):].rstrip(b';\n')
