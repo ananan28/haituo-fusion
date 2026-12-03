@@ -19,7 +19,7 @@ async function physical(pid,r,v){
  if(!Number.isSafeInteger(pid)||pid<=0)throw Error('Main process identity unavailable');
  const script=require('node:path').join(__dirname,'wa-screen.ps1'),num=n=>{if(!Number.isFinite(n))throw Error('Invalid capture geometry');return String(n)};
  const {stdout}=await require('node:util').promisify(require('node:child_process').execFile)('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','RemoteSigned','-File',script,'-AppId',String(pid),'-CssX',num(r.x),'-CssY',num(r.y),'-CssW',num(r.width),'-CssH',num(r.height),'-ViewportW',num(v.w),'-ViewportH',num(v.h)],{windowsHide:true,timeout:12000,maxBuffer:16384}).catch(()=>{throw Error('Native desktop read unavailable')});
- const miss=/^ERR:(NO_HWND|HIDDEN|MINIMIZED|NO_CLIENT_BOUNDS|BAD_SCALE)$/.exec(stdout.trim());if(miss)return {reason:miss[1]};const m=/^([01]) ([A-Za-z0-9+/=]+)$/.exec(stdout.trim());if(!m)throw Error('Invalid framebuffer witness');
+ const miss=/^ERR:(NO_HWND|HIDDEN|MINIMIZED|NO_CLIENT_BOUNDS|BAD_SCALE|NO_CALIBRATION)$/.exec(stdout.trim());if(miss)return {reason:miss[1]};const m=/^([01]) ([A-Za-z0-9+/=]+)$/.exec(stdout.trim());if(!m)throw Error('Invalid framebuffer witness');
  return {owner:m[1]==='1',samples:Array.from(Buffer.from(m[2],'base64'))};
 }
 async function run(evaluate,{temporaryProfile,activePort,appPid}){
@@ -62,6 +62,9 @@ async function run(evaluate,{temporaryProfile,activePort,appPid}){
    const hostView=await evaluate(`(()=>{const n=document.elementFromPoint(${r.x+r.width*.5},${r.y+r.height*.5});return {w:innerWidth,h:innerHeight,hit:n?.tagName==='WEBVIEW',overlay:n?.closest('.app-loading-screen')?'loading':n?.closest('[role=dialog]')?'dialog':n?.closest('.CaishengPlatformShell__signal')?'signal':n?.closest('.CaishengPlatformShell__settings')?'settings':n?.closest('.CaishengPlatformShell__content')?'workspace':'outside-workspace',tag:n?.tagName?.replace(/[^A-Z-]/g,'').slice(0,30)||'none',pageX:Math.round(scrollX),pageY:Math.round(scrollY)}})()`);
    // Capture the full viewport without a clip: clipping with default captureBeyondViewport
    // can temporarily re-layout embedded surfaces. Crop in RAM, mapping CSS to actual PNG dimensions.
+   if(process.platform==='win32')await evaluate(`(()=>{for(const [i,color] of ['rgb(251,17,211)','rgb(13,243,179)'].entries()){
+     const id='ht-ci-origin-'+i;if(document.getElementById(id))continue;const n=document.createElement('div');n.id=id;
+     n.style.cssText='position:fixed!important;top:6px!important;left:'+(i?214:14)+'px!important;width:8px!important;height:8px!important;background:'+color+'!important;pointer-events:none!important;z-index:2147483647!important';document.body.append(n)}return true})()`);
    const opts={format:'png',fromSurface:true,captureBeyondViewport:false};
    const ref=grid((await g.call('Page.captureScreenshot',opts)).data,hit,{w:hit.vw,h:hit.vh});
    const comp=compare(ref,grid((await host.call('Page.captureScreenshot',opts)).data,r,hostView));

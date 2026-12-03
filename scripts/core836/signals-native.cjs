@@ -58,11 +58,15 @@ if(require.main===module)(async()=>{
  for(let i=0;i<ids.length;i++)await inspect(i,'initial');
  for(let i=ids.length-2;i>=0;i--)await inspect(i,'switch-back');
  for(let i=1;i<ids.length;i++)await inspect(i,'switch-forward');
- const win=await main.rpc('Browser.getWindowForTarget');await main.rpc('Browser.setWindowBounds',{windowId:win.windowId,bounds:{windowState:'normal'}});
- const initial=await main.rpc('Browser.getWindowBounds',{windowId:win.windowId});const b=initial.bounds;
- const child=attached.get(4);const before=await child.ev(frame);await main.rpc('Browser.setWindowBounds',{windowId:win.windowId,bounds:{left:b.left+23,top:b.top+17}});
- const after=await until(async()=>{const rb=(await main.rpc('Browser.getWindowBounds',{windowId:win.windowId})).bounds;const cur=await child.ev(frame);
-  return cur&&cur.painted>0&&(rb.left!==b.left||rb.top!==b.top)&&Math.abs((cur.screenX-before.screenX)-(rb.left-b.left))<=2&&Math.abs((cur.screenY-before.screenY)-(rb.top-b.top))<=2?true:null
+ // Read actual renderer screen coordinates on both sides of a native OS move.
+ const position='({left:screenX,top:screenY})',b=await main.ev(position);
+ const child=attached.get(4),before=await child.ev(frame);assert(before?.painted>0);
+ const pid=Number(process.env.HAITUO_GATE_HOST_PID);assert(Number.isSafeInteger(pid)&&pid>0);
+ const cp=require('node:child_process'),path=require('node:path');
+ const move=process.platform==='win32'?cp.spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-File',path.join(__dirname,'move-gate.ps1'),String(pid)],{timeout:15000}):cp.spawnSync('swift',[path.join(__dirname,'move-gate.swift'),String(pid)],{timeout:60000});
+ assert.equal(move.status,0,'Native window move failed: '+String(move.stderr||'').slice(-250));
+ const after=await until(async()=>{const rb=await main.ev(position),cur=await child.ev(frame);
+  return cur&&cur.painted>0&&Math.abs(rb.left-b.left)>=8&&Math.abs(rb.top-b.top)>=8&&Math.abs((cur.screenX-before.screenX)-(rb.left-b.left))<=2&&Math.abs((cur.screenY-before.screenY)-(rb.top-b.top))<=2?true:null
  },7000,'Moving host did not move embedded surface with it');
  assert.equal(after,true);console.log('NATIVE_836_SIGNAL_ACCOUNTS '+JSON.stringify({panes:5,phases,windowMove:'passed',realAccounts:'UNTESTED',realSendReceive:'UNTESTED'}));
 })().catch(e=>{console.error(e.message);process.exitCode=1}).finally(()=>{for(const ws of sockets)ws.close()});
