@@ -33,6 +33,9 @@ jobs:
         run: npm install --prefix audit-tools electron@45.4.1 jsdom@26.1.0 react@19.1.0 react-dom@19.1.0 --no-audit --no-fund
       - name: Native OCR, editor, fonts, masking, pixel clipboard, narrow layout and Signal context menus
         run: python scripts/audit186.py ui
+      - name: Bilingual overlay remains visible in compositor on shown window
+        if: ${{ !cancelled() }}
+        run: python scripts/audit186.py paint
       - name: Isolated native right-click on two Signal views
         if: ${{ !cancelled() && hashFiles('audit-input/candidate.json') != '' }}
         run: python scripts/audit186.py menu
