@@ -94,6 +94,11 @@ def expected(app, target):
     refs={p.relative_to(reference).as_posix():digest(p) for p in (reference/lib).rglob('*.js')}
     require(set(refs)=={p.relative_to(app).as_posix() for p in (app/lib).rglob('*.js')},'Libsignal binding set differs from pin')
     expected.update(refs)
+    if target=='macos':
+        # Check that the production runtime JS supply actually survives packaging.
+        for path in (reference/'node_modules').rglob('*'):
+            if path.is_file() and path.suffix in {'.js','.mjs','.cjs'}:
+                expected[path.relative_to(reference).as_posix()]=digest(path)
     for path in (app/'node_modules').rglob('*.node'):
         rel=path.relative_to(app).as_posix()
         expected[rel]=LOCK['platformArchives'][target]['unpacked'][rel][1]
@@ -214,6 +219,16 @@ def build(source):
     api=runpy.run_path(str(INPUT/'scripts/build.py'))
     require(LOCK['electron']==ELEC,'Wrong Electron pin')
     api['CFG']['tools']['electron']=ELEC
+    if target=='macos':
+        # This directory is already a complete official production distribution.
+        # Running npm dependency pruning against publisher workspace metadata attempts
+        # to install/remove modules that Signal bundled at compile time.
+        original_run=api['run']
+        def run_pinned(args,**kwargs):
+            if len(args)>1 and str(args[0])=='node' and '@electron/packager/' in str(args[1]):
+                args=[*args,'--no-prune']
+            return original_run(args,**kwargs)
+        api['macos'].__globals__['run']=run_pinned
     api['CFG']['versions'][target]=VERSION
     pkgpath=APP/'package.json'
     pkg=json.loads(pkgpath.read_bytes())
