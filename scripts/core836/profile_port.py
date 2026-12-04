@@ -45,7 +45,7 @@ def link_accounts(raw):
     at=b'm=e.o(m);let g=require(`node:diagnostics_channel`)'
     dep=b'''{
       getRoot:()=>Q,getEntry:()=>Kv([$, `background.html`]),getPath:()=>$,
-      media:htProfileMedia,mediaFiles:(session,userDataPath)=>Fg({session,userDataPath,installPath:$,isWindows:n.It.isWindows()}),
+      media:htProfileMedia,mediaFiles:async(session,profileDir)=>{const [userDataPath,installPath]=await Promise.all([W_(profileDir),W_($)]);Fg({session,userDataPath,unresolvedUserDataPath:profileDir,installPath,unresolvedInstallPath:$,isWindows:n.It.isWindows()})},
       secureView:require('../js/haituo-inprocess-view-security.js'),menu:require('../js/haituo-context-menu.js'),
       dispatch:(ch,args,ev)=>htProfileCapture.dispatch(ch,args,ev),
       readyConfig:async()=>({'get-config':await htProfileConfig(),'get-user-data-path':f.app.getPath('userData'),'locale-data':Wv().messages,'country-display-names':Wv().countryDisplayNames,'OS.getClassName':n.It.getClassName(),'native-theme:init':Vg()}),
