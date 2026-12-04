@@ -1,5 +1,5 @@
 """Fetch a locked, complete official desktop distribution without starting Signal."""
-import argparse, hashlib, json, pathlib, shutil, struct, subprocess, sys, tempfile, urllib.request, zipfile
+import argparse, hashlib, json, pathlib, shutil, struct, subprocess, sys, tempfile, zipfile
 P = pathlib.Path
 HERE=P(__file__).resolve().parent
 ROOT=HERE.parents[1]
@@ -71,6 +71,9 @@ if __name__=='__main__':
     with tempfile.TemporaryDirectory(dir=a.destination.parent) as temp:
         pin=LOCK['platformArchives'][a.target];f=a.archive
         if not f:
-            f=P(temp)/pin['file'];urllib.request.urlretrieve(pin['url'],f)
+            f=P(temp)/pin['file']
+            subprocess.run(['curl','--fail','--location','--silent','--show-error',
+                            '--proto','=https','--proto-redir','=https','--connect-timeout','20',
+                            '--max-time','300','--retry','2','--output',str(f),pin['url']],check=True)
         extract(a.target,f,a.destination)
     print('Verified complete official',a.target,LOCK['signal'],pin['sha256'])
