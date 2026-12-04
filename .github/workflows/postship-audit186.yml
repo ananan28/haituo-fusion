@@ -39,6 +39,9 @@ jobs:
       - name: Capture a native OS display in the test desktop
         if: ${{ !cancelled() && hashFiles('audit-input/candidate.json') != '' }}
         run: python scripts/audit186.py screen
+      - name: Hover edge cases on exact shipped guest (synthetic, real pointer)
+        if: ${{ !cancelled() }}
+        run: python scripts/audit186.py preview
       - name: Extra DOM regressions for shipping feature paths
         if: ${{ !cancelled() }}
         env:

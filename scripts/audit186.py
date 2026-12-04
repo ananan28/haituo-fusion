@@ -13,7 +13,10 @@ if sys.argv[1]=='unpack':
  d=R/'audit-payload';d.mkdir();a=runpy.run_path(str(api/'package-candidate.py'))['extract'](p,d,target)
  assert digest(a)==info['asar'];(R/'audit-asar.txt').write_text(str(a),encoding='utf8');sys.exit(0)
 a=(R/'audit-asar.txt').read_text(encoding='utf8')
-exe=sp.check_output(['node','-p',"require('./audit-tools/node_modules/electron')"],text=True).strip()
+exe=sp.check_output(['node','-p',"require('./audit-tools/node_modules/electron')"],text=True).splitlines()[-1].strip()
+if sys.argv[1]=='preview':
+ sp.run([exe,str(R/'scripts/audit-preview186.cjs'),a,str(out)],check=True,timeout=125)
+ sys.exit(0)
 if sys.argv[1]=='ui':
  src=(R/'scripts/capture-ui-electron.cjs').read_text(encoding='utf8')
  old="cfg.version!=='1.6.9'||cfg.signalProtocolVersion!=='8.29.0-alpha.1'"
