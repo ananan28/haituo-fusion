@@ -28,10 +28,6 @@ if target=='windows':
     assert meta['optionalDependencies']=={'fs-xattr':'0.4.0'} and not (app/'node_modules/fs-xattr').exists()
     del meta['optionalDependencies']['fs-xattr']
     (app/'package.json').write_text(json.dumps(meta,ensure_ascii=False),encoding='utf8')
-tools['check_staged_modules'](app)
-tools['run'](['node','scripts/test-native-ocr.cjs',app])
-tools['run'](['node','scripts/staged-native-load.cjs',app])
-
 from update_policy import production
 config_rel='config/production.json'
 pin=platform_lock()['upstream'][config_rel][1]
@@ -66,4 +62,8 @@ for f in (base/'images').glob('haituo*'):
  if f.is_file():shutil.copy2(f,app/'images'/f.name)
 cache=app/'preload.bundle.cache'
 cache.unlink(missing_ok=True)
+tools['check_staged_modules'](app)
+tools['run'](['node','scripts/test-native-ocr.cjs',app])
+tools['run'](['node','scripts/staged-native-load.cjs',app])
+
 print('Candidate native app staged; original shell modules and layout restored; Signal 8.37.0 native dependencies ready.')
