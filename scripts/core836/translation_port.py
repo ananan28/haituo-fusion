@@ -170,9 +170,9 @@ def render(linked):
         if linked.count(a)!=1:raise ValueError('Expected a unique Signal 8.36 translation mount: '+repr(a[:100]))
         linked=linked.replace(a,b)
     # Restore the 1.6.9 shortcut using the actual 8.36 navigation actions.
-    one(b'VJ(document,{Escape:mVr})',b'VJ(document,{Escape:mVr},{ignore:e=>e.repeat||e.isComposing||e.defaultPrevented||(DBn(e)&&!e.target.closest?.(".ql-editor,.CaishengComposerTranslator"))})')
+    one(b'$J(document,{Escape:vUr})',b'$J(document,{Escape:vUr},{ignore:e=>e.repeat||e.isComposing||e.defaultPrevented||(HVn(e)&&!e.target.closest?.(".ql-editor,.CaishengComposerTranslator"))})')
     one(b'let t=document.activeElement;if(!(t&&t.attributes&&t.attributes.class',b"""if(document.querySelector('[role="dialog"],[role="menu"],.CaishengPlatformShell__settings'))return;let t=document.activeElement;if(!(t&&t.attributes&&t.attributes.class""")
-    one(b'&&R9()){window.reduxActions.nav.popPanelForConversation(),e.preventDefault(),e.stopPropagation();return}}function hVr',b'&&R9()){const panels=Pv(window.reduxStore.getState());if(!panels?.stack?.[panels.watermark]){bVr(e);return}window.reduxActions.nav.popPanelForConversation(),e.preventDefault(),e.stopPropagation();return}}function hVr')
+    one(b'&&L9()){window.reduxActions.nav.popPanelForConversation(),e.preventDefault(),e.stopPropagation();return}}function yUr',b'&&L9()){const panels=Vv(window.reduxStore.getState());if(!panels?.stack?.[panels.watermark]){wUr(e);return}window.reduxActions.nav.popPanelForConversation(),e.preventDefault(),e.stopPropagation();return}}function yUr')
     one(b'const key=JSON.stringify([config.autoTranslateIncoming!==false,config.backTranslationEnabled!==false,config.groupBackTranslationEnabled!==false]);',b'const key=JSON.stringify([config.autoTranslateIncoming!==false,config.backTranslationEnabled!==false,config.groupBackTranslationEnabled!==false,config.myLanguage||"zh",config.__v||0]);')
     inputjs=(HERE/'translation-input.cjs').read_bytes()
     if inputjs.count(b'module.exports=function bindTranslationInput')!=1:raise ValueError('changed input adapter')
@@ -180,42 +180,42 @@ def render(linked):
     preview=src[src.index(b'    function HaituoShowSignalTranslation(text, isError = !1) {'):src.index(b'    function HaituoInstallSignalVoiceTranscription() {')]
     pieces.append(preview)
     one(b'DCr();return function(signal)', b'DCr();const w_=e.o(upstream.A()),T_=upstream.k(),haituoSignalReactDOM=e.o(upstream.i()),l6=w_,u6=T_;\n'+b'\n'.join(pieces)+b'\nhtRenderMessage169=Ive;htComposer169=aor;htSettings169=x_;htTranslate169=S_;htBindInput169='+inputjs+b';return function(signal)')
-    one(b'function Kb({author:e,bodyRanges:t,',b'let htRenderMessage169,htComposer169,htSettings169,htTranslate169,htBindInput169;function Kb({haituoMessageId,author:e,bodyRanges:t,')
-    one(b'renderLocation:p,textLength:h.length}),x]})}var qb,',b'renderLocation:p,textLength:h.length}),x,(p===Hb.Timeline||p===Hb.Quote)&&h.trim()?(0,qb.jsx)(htRenderMessage169,{text:_||h,messageId:haituoMessageId,direction:n,quoted:p===Hb.Quote}):null]})}var qb,')
-    one(b'(0,yEe.jsx)(Kb,{bodyRanges:e,direction:t,',b'(0,yEe.jsx)(Kb,{haituoMessageId:o,bodyRanges:e,direction:t,')
-    one(b'getById(e){let t=this.#e.messages.get(e);', b'async haituoGetOrLoadById(id){const model=this.getById(id);if(model)return model;const record=await Ji.getMessageById(id);return record?this.register(new Bg(record)):undefined}getById(e){let t=this.#e.messages.get(e);')
-    one(b'let Te=()=>(Ce(),!1),Ee=KM(m,m)', b'''(0,v$.useEffect)(()=>{const quill=ce.current,element=quill?.root;if(!o||s||!element)return;
-      return htBindInput169({element,active:()=>!!element.isConnected&&ce.current===quill&&le.current.conversationId===o&&!le.current.disabled,
-        settings:htSettings169,read:()=>ve().text,replace:value=>{Se(value,[],true);le.current.onEditorStateChange?.({bodyRanges:[],conversationId:o,messageText:value,sendCounter:le.current.sendCounter})},
-        translate:htTranslate169,preview:(...args)=>window.__haituoShowSignalTranslation?.(...args),hide:()=>window.__haituoHideSignalTranslation?.()})},[o,s,Se]);
-      let Te=()=>(Ce(),!1),Ee=KM(m,m)''')
-    one(b'le.current.large?!0:(Ce(),!1)},je=()=>{let e=ce.current', b'le.current.large?!0:(htEnter(),!1)},je=()=>{let e=ce.current')
-    one(b'let Te=()=>(Ce(),!1),Ee=KM(m,m)', '''const htFlight=v$.useRef(false),htEnter=async()=>{
-      const initial=ve(),source=initial.text.trim(),quill=ce.current,ctx=le.current,config=htSettings169();
-      if(!o||!source||!/[\\u3400-\\u9fff]/u.test(source)||!config.blockChineseOutgoing){Ce();return}
-      if(htFlight.current||!ue.current||ctx.disabled)return;
+    one(b'function $b({author:e,bodyRanges:t,',b'let htRenderMessage169,htComposer169,htSettings169,htTranslate169,htBindInput169;function $b({haituoMessageId,author:e,bodyRanges:t,')
+    one(b'renderLocation:p,textLength:h.length}),x]})}var ex,',b'renderLocation:p,textLength:h.length}),x,(p===Yb.Timeline||p===Yb.Quote)&&h.trim()?(0,ex.jsx)(htRenderMessage169,{text:_||h,messageId:haituoMessageId,direction:n,quoted:p===Yb.Quote}):null]})}var ex,')
+    one(b'(0,bEe.jsx)($b,{bodyRanges:e,direction:t,',b'(0,bEe.jsx)($b,{haituoMessageId:o,bodyRanges:e,direction:t,')
+    one(b'getById(e){let t=this.#e.messages.get(e);', b'async haituoGetOrLoadById(id){const model=this.getById(id);if(model)return model;const record=await Xi.getMessageById(id);return record?this.register(new qg(record)):undefined}getById(e){let t=this.#e.messages.get(e);')
+    one(b'let Ee=()=>(we(),!1),De=JM(m,m)', b'''(0,b$.useEffect)(()=>{const quill=le.current,element=quill?.root;if(!o||s||!element)return;
+      return htBindInput169({element,active:()=>!!element.isConnected&&le.current===quill&&ue.current.conversationId===o&&!ue.current.disabled,
+        settings:htSettings169,read:()=>ye().text,replace:value=>{Ce(value,[],true);ue.current.onEditorStateChange?.({bodyRanges:[],conversationId:o,messageText:value,sendCounter:ue.current.sendCounter})},
+        translate:htTranslate169,preview:(...args)=>window.__haituoShowSignalTranslation?.(...args),hide:()=>window.__haituoHideSignalTranslation?.()})},[o,s,Ce]);
+      let Ee=()=>(we(),!1),De=JM(m,m)''')
+    one(b'ue.current.large?!0:(we(),!1)},Me=()=>{let e=le.current', b'ue.current.large?!0:(htEnter(),!1)},Me=()=>{let e=le.current')
+    one(b'let Ee=()=>(we(),!1),De=JM(m,m)', '''const htFlight=b$.useRef(false),htEnter=async()=>{
+      const initial=ye(),source=initial.text.trim(),quill=le.current,ctx=ue.current,config=htSettings169();
+      if(!o||!source||!/[\\u3400-\\u9fff]/u.test(source)||!config.blockChineseOutgoing){we();return}
+      if(htFlight.current||!de.current||ctx.disabled)return;
       htFlight.current=true;
       try{
        const result=(await htTranslate169(source,{...config,targetLanguage:config.targetLanguage||"en"},"input")).trim();
-       if(!quill?.root?.isConnected||ce.current!==quill||le.current.conversationId!==o||le.current.disabled||ve().text.trim()!==source)return;
+       if(!quill?.root?.isConnected||le.current!==quill||ue.current.conversationId!==o||ue.current.disabled||ye().text.trim()!==source)return;
        if(!result||/[\\u3400-\\u9fff]/u.test(result))throw Error("译文为空或仍含中文，已停止发送");
-       Se(result,[],true);ue.current=false;
-       if(!le.current.onSubmit(result,[],Date.now()))ue.current=true;
+       Ce(result,[],true);de.current=false;
+       if(!ue.current.onSubmit(result,[],Date.now()))de.current=true;
        window.__haituoHideSignalTranslation?.();
-      }catch(err){if(ce.current===quill&&quill?.root?.isConnected&&le.current.conversationId===o)window.__haituoShowSignalTranslation?.(err?.message||"翻译失败",true)}
+      }catch(err){if(le.current===quill&&quill?.root?.isConnected&&ue.current.conversationId===o)window.__haituoShowSignalTranslation?.(err?.message||"翻译失败",true)}
       finally{htFlight.current=false}
      };
-     let Te=()=>(Ce(),!1),Ee=KM(m,m)'''.encode())
+     let Ee=()=>(we(),!1),De=JM(m,m)'''.encode())
     # Retain Signal's current edit/attachment/quote routing. A translated draft
     # belongs to the conversation where its request started, even if its promise
     # finishes after switching conversations.
-    one(b'let xt=(0,Z6.useCallback)((e,t,r)=>bt?','''const htCurrent=Z6.useRef(null);(0,Z6.useLayoutEffect)(()=>{htCurrent.current=n;return()=>{htCurrent.current=null}},[n]);
-    const htCanApply=()=>{if(!mt.current||htCurrent.current!==n||d)throw Error("This conversation is no longer active")};
-    const htApply=value=>{htCanApply();mt.current.setContents(value,[],true);fe({bodyRanges:[],conversationId:n,messageText:value,sendCounter:he});at(!!value)};
+    one(b'let St=(0,J6.useCallback)((e,t,r)=>xt?','''const htCurrent=J6.useRef(null);(0,J6.useLayoutEffect)(()=>{htCurrent.current=n;return()=>{htCurrent.current=null}},[n]);
+    const htCanApply=()=>{if(!ht.current||htCurrent.current!==n||d)throw Error("This conversation is no longer active")};
+    const htApply=value=>{htCanApply();ht.current.setContents(value,[],true);pe({bodyRanges:[],conversationId:n,messageText:value,sendCounter:ge});ot(!!value)};
     const htSend=value=>{htCanApply();if(!value.trim()||j.some(item=>item.pending))throw Error("Message or attachment is not ready");
       if(/[\\u3400-\\u9fff]/u.test(value))throw Error("Translated message still contains Chinese");
-      if(yt){if(!xt(value,[],Date.now()))throw Error("Unable to submit edited message")}else C(n,{draftAttachments:j,bodyRanges:[],message:value,timestamp:Date.now(),isViewOnce:re});
-      htApply("");st(false)};
-    let xt=(0,Z6.useCallback)((e,t,r)=>/[\\u3400-\\u9fff]/u.test(e)&&(htSettings169().blockChineseOutgoing?(alert("已禁止发送中文，请先翻译。"),true):!confirm("检测到消息中包含中文，确定直接发送吗？"))?false:bt?'''.encode())
-    one(b'!Vt&&ot?(0,$6.jsxs)(`div`,{className:(0,Q6.default)(`CompositionArea__row`,',b'Vt?null:(0,$6.jsx)(htComposer169,{disabled:d||!(le??"").trim(),text:le??"",onApplyTranslation:htApply,onSendTranslation:htSend},n),!Vt&&ot?(0,$6.jsxs)(`div`,{className:(0,Q6.default)(`CompositionArea__row`,')
+      if(bt){if(!St(value,[],Date.now()))throw Error("Unable to submit edited message")}else C(n,{draftAttachments:j,bodyRanges:[],message:value,timestamp:Date.now(),isViewOnce:ie});
+      htApply("");ct(false)};
+    let St=(0,J6.useCallback)((e,t,r)=>/[\\u3400-\\u9fff]/u.test(e)&&(htSettings169().blockChineseOutgoing?(alert("已禁止发送中文，请先翻译。"),true):!confirm("检测到消息中包含中文，确定直接发送吗？"))?false:xt?'''.encode())
+    one(b'!Ht&&st?(0,X6.jsxs)(`div`,{className:(0,Y6.default)(`CompositionArea__row`,',b'Ht?null:(0,X6.jsx)(htComposer169,{disabled:d||!(ue??"").trim(),text:ue??"",onApplyTranslation:htApply,onSendTranslation:htSend},n),!Ht&&st?(0,X6.jsxs)(`div`,{className:(0,Y6.default)(`CompositionArea__row`,')
     return linked

@@ -31,7 +31,7 @@ def link(src, old, temp):
     fixture.write_bytes(b'module.exports='+module+b';')
     subprocess.run(['node',str(HERE/'check-shell.cjs'),str(fixture)],check=True)
     (ROOT/'.build/core-port/shell-contract.cjs').write_bytes(fixture.read_bytes())
-    anchor=b'ML(),iBr=n.k(),aBr=e=>(0,iBr.jsx)(jL,{children:(0,iBr.jsx)(Lnt,{store:e,children:(0,iBr.jsx)(nBr,{children:(0,iBr.jsx)(Kzr,{})})})})'
+    anchor=b'IL(),cHr=n.k(),lHr=e=>(0,cHr.jsx)(FL,{children:(0,cHr.jsx)(Knt,{store:e,children:(0,cHr.jsx)(oHr,{children:(0,cHr.jsx)(XVr,{})})})})'
     if src.count(anchor)!=1:
         raise ValueError('Unexpected Signal 8.36 React mount')
-    return src.replace(anchor,anchor.replace(b'ML(),iBr=n.k(),',b'ML();const wrap169='+module+b'(e,n);iBr=n.k(),').replace(b'children:(0,iBr.jsx)(Kzr,{})',b'children:wrap169((0,iBr.jsx)(Kzr,{}))'))
+    return src.replace(anchor,anchor.replace(b'IL(),cHr=n.k(),',b'IL();const wrap169='+module+b'(e,n);cHr=n.k(),').replace(b'children:(0,cHr.jsx)(XVr,{})',b'children:wrap169((0,cHr.jsx)(XVr,{}))'))

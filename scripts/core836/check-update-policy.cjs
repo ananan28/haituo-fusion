@@ -5,13 +5,13 @@ const main=fs.readFileSync('.build/core-port/candidate/bundles/main.js','utf8');
 const enabled=JSON.parse(fs.readFileSync(process.argv[2],'utf8')).updatesEnabled;
 assert.equal(enabled,false);
 function segment(a,b){const i=main.indexOf(a),j=main.indexOf(b,i+1);assert(i>=0&&j>i&&main.lastIndexOf(a)===i);return main.slice(i,j)}
-const source=segment('let $m=!1,eh;', 't.U(),n.Lt(),t.oa(),n.st();const ah=')+
+const source=segment('let $m=!1,eh;', 't.U(),n.Lt(),t.ua(),n.st();const ah=')+
  segment('let htUpdateNotice;', 'f.ipcMain.once(`ready-for-updates`,ay)');
 async function probe(platform,policy,backend){
  const handlers=new Map(),Q={isDestroyed:()=>false,webContents:{}};
  let starts=0,dialogs=0,done; class Native{async start(){starts++}}
  const context=vm.createContext({process:{platform},hd:{default:{get:k=>{assert.equal(k,'updatesEnabled');return policy}}},
- Sm:Native,bm:Native,htAccounts:{backend},Q,$_:{error:m=>assert.fail(m)},t:{co:String},
+ Sm:Native,bm:Native,htAccounts:{backend},Q,$_:{error:m=>assert.fail(m)},t:{fo:String},
  f:{app:{isPackaged:true},ipcMain:{handle:(k,v)=>{assert(!handlers.has(k));handlers.set(k,v)}},
  dialog:{showMessageBox:(root,options)=>{assert.equal(root,Q);assert.match(options.message,/海拓安装包/);
  dialogs++;return new Promise(resolve=>{done=resolve})}}}});

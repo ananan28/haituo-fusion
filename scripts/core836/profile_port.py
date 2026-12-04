@@ -14,7 +14,7 @@ def attach(raw):
     # Verify a flag on a trusted child is the ONLY change from the 8.36 wrapper.
     rel='bundles/preload/wrapper.js'
     original=subprocess.check_output(['git','show',BASE+':src/app/'+rel],cwd=ROOT)
-    upstream=(ROOT/'.build/core-port/8.36.0'/rel).read_bytes()
+    upstream=(ROOT/'.build/core-port/8.37.0'/rel).read_bytes()
     length,digest=json.loads((HERE/'lock.json').read_bytes())['upstream'][rel]
     if len(upstream)!=length or hashlib.sha256(upstream).hexdigest()!=digest:raise ValueError('Unexpected 8.36 wrapper')
     hook=b"process.argv.includes(`--caisheng-inprocess`)&&require('../../js/haituo-inprocess-ipc.js').wrapRenderer(t.ipcRenderer);"
@@ -49,7 +49,7 @@ def link_accounts(raw):
       secureView:require('../js/haituo-inprocess-view-security.js'),menu:require('../js/haituo-context-menu.js'),
       dispatch:(ch,args,ev)=>htProfileCapture.dispatch(ch,args,ev),
       readyConfig:async()=>({'get-config':await htProfileConfig(),'get-user-data-path':f.app.getPath('userData'),'locale-data':Wv().messages,'country-display-names':Wv().countryDisplayNames,'OS.getClassName':n.It.getClassName(),'native-theme:init':Vg()}),
-      closeDB:async alive=>{if(Ry){await Ry;if(alive)await Ky();ip();await Ev.close()}}
+      closeDB:async alive=>{if(zy){await zy;if(alive)await qy();ip();await Ev.close()}}
     }'''
     injected=b"""const htIsBackend=process.argv.some(x=>x.startsWith('--caisheng-profile=')&&x!=='--caisheng-profile=signal-main'),
     htProfileMedia=require('../js/haituo-signal-media.js'),htMediaRegistry=htProfileMedia.createRegistry(),
@@ -70,7 +70,7 @@ def link_accounts(raw):
     # Match the desktop shell: only the host owns a tray. Leaving Pv undefined
     # also prevents later settings / unread updates from creating a child icon.
     tray=b'Pv=new uh({i18n:Wv().i18n}),Pv.setMainWindow(Q),Pv.setEnabled(n.J(await Fv.get()))'
-    swap(b'Uy=!0,Wy(),'+tray,b'htAccounts.backend&&await htAccounts.ready();Uy=!0,Wy(),!htAccounts.backend&&('+tray+b')')
+    swap(b'Wy=!0,Gy(),'+tray,b'htAccounts.backend&&await htAccounts.ready();Wy=!0,Gy(),!htAccounts.backend&&('+tray+b')')
     swap(b'!m&&zv&&zv.maximized&&Q.maximize(),!m&&zv&&zv.fullscreen&&Q.setFullScreen(!0)',
          b'!htAccounts.backend&&!m&&zv&&zv.maximized&&Q.maximize(),!htAccounts.backend&&!m&&zv&&zv.fullscreen&&Q.setFullScreen(!0)')
     for scheme in (b'attachment',b'asset',b'emoji'):

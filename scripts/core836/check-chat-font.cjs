@@ -3,7 +3,7 @@ const assert=require('node:assert/strict');
 // Called with the packaged styles loaded; run the implementation linked into the production preload.
 module.exports=async function verifyFont(renderer, evaluate){
  const i=renderer.indexOf('function haituoApplySignalIncomingAppearance(config)'),j=renderer.indexOf('var Mve;',i);
- assert(i>=0&&j>i && renderer.includes('className:(p===Hb.Timeline||p===Hb.Quote)?"haituo-signal-message-body":undefined'));
+ assert(i>=0&&j>i && renderer.includes('className:(p===Yb.Timeline||p===Yb.Quote)?"haituo-signal-message-body":undefined'));
  await evaluate(renderer.slice(i,j)+';void 0');
  for(const profile of ['main','child']){
   const actual=await evaluate('('+function(profile){

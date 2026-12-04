@@ -1,7 +1,7 @@
-name: Haituo 1.8.5 on Signal Desktop 8.36
+name: Haituo 1.8.6 on Signal Desktop 8.37
 on:
   push:
-    branches: ['release/1.8.5']
+    branches: ['upgrade/signal-desktop-8.37.0']
   workflow_dispatch:
 permissions:
   contents: read
@@ -31,14 +31,15 @@ jobs:
           python-version: "3.12"
       - uses: actions/setup-node@v4
         with:
-          node-version: 24.19.0
-      - run: python scripts/core836/stage.py .upstream-inputs/src/app
+          node-version: 24.22.3
+      - run: python scripts/core836/official_input.py
+      - run: python scripts/core836/stage.py .build/official-app
       - run: python scripts/core836/port-renderer.py
       - run: python scripts/core836/port-host.py
       - name: Paint the original shell's real Electron guest (offline content)
         shell: bash
         run: |
-          npm install --prefix .build/probe electron@44.1.0 react@19.1.0 react-dom@19.1.0 --no-audit --no-fund
+          npm install --prefix .build/probe electron@45.4.1 react@19.1.0 react-dom@19.1.0 --no-audit --no-fund
           node -e "const cp=require('node:child_process'),p=require('node:path');const r=cp.spawnSync(require('./.build/probe/node_modules/electron'),['scripts/core836/native-shell-probe.cjs'],{stdio:'inherit',env:{...process.env,PROBE_MODULES:p.resolve('.build/probe/node_modules')}});if(r.error)throw r.error;process.exit(r.status??1)"
       - uses: actions/upload-artifact@v4
         if: success()
@@ -49,7 +50,7 @@ jobs:
           if-no-files-found: error
       - name: Verify native Signal backend does not present a desktop icon
         run: node -e "const c=require('node:child_process').spawn(require('./.build/probe/node_modules/electron'),['scripts/core836/native-account-icon.cjs','--caisheng-profile=signal-icon-fixture'],{stdio:['ignore','inherit','inherit','ipc'],timeout:45000});c.on('error',e=>{throw e});c.on('exit',code=>process.exit(code??1))"
-      - name: Prepare full 8.36 application with original desktop shell
+      - name: Prepare full 8.37 application with original desktop shell
         run: python scripts/core836/assemble-smoke.py
       - name: Verify packaged Signal updater policy and main-window manual actions
         run: node scripts/core836/check-update-policy.cjs .upstream-inputs/macos/staging/app/config/production.json
@@ -85,7 +86,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: Haituo-1.8.5-packaged-${{ runner.os }}-${{ github.sha }}
+          name: Haituo-1.8.6-packaged-${{ runner.os }}-${{ github.sha }}
           path: |
             .build/core836-final/*.dmg
             .build/core836-final/*.exe
@@ -108,7 +109,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: 1.8.5-native-verification-${{ runner.os }}-${{ github.sha }}
+          name: 1.8.6-native-verification-${{ runner.os }}-${{ github.sha }}
           path: |
             .build/core-port/native-boot.json
             .build/core836-final/candidate.json
@@ -118,7 +119,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: Haituo-1.8.5-candidate-${{ runner.os }}-${{ github.sha }}
+          name: Haituo-1.8.6-candidate-${{ runner.os }}-${{ github.sha }}
           path: |
             .build/core836-final/*.dmg
             .build/core836-final/*.exe
@@ -148,12 +149,13 @@ jobs:
           python-version: "3.12"
       - uses: actions/setup-node@v4
         with:
-          node-version: 24.19.0
-      - run: python scripts/core836/stage.py .upstream-inputs/src/app
+          node-version: 24.22.3
+      - run: python scripts/core836/official_input.py
+      - run: python scripts/core836/stage.py .build/official-app
       - run: python scripts/core836/port-renderer.py
       - run: python scripts/core836/port-host.py
       - name: Verify actual WhatsApp page inside original workspace
         shell: bash
         run: |
-          npm install --prefix .build/probe electron@44.1.0 react@19.1.0 react-dom@19.1.0 --no-audit --no-fund
+          npm install --prefix .build/probe electron@45.4.1 react@19.1.0 react-dom@19.1.0 --no-audit --no-fund
           node -e "const cp=require('node:child_process'),p=require('node:path');const r=cp.spawnSync(require('./.build/probe/node_modules/electron'),['scripts/core836/native-shell-probe.cjs','--live-whatsapp'],{stdio:'inherit',env:{...process.env,PROBE_MODULES:p.resolve('.build/probe/node_modules')}});if(r.error)throw r.error;process.exit(r.status??1)"
