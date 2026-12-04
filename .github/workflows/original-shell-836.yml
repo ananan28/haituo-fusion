@@ -1,7 +1,7 @@
-name: Haituo 1.8.6 on Signal Desktop 8.37
+name: Haituo 1.8.7 on Signal Desktop 8.37
 on:
   push:
-    branches: ['upgrade/signal-desktop-8.37.0']
+    branches: ['repair/1.8.7-preview']
   workflow_dispatch:
 permissions:
   contents: read
@@ -78,6 +78,10 @@ jobs:
       - name: Build candidate, extract installer, verify shipped bytes and source snapshot
         id: packaged
         run: python scripts/core836/package-candidate.py --source
+      - name: Verify shipped preview edge cases and visible screenshot overlay
+        shell: bash
+        run: |
+          node scripts/core836/run-preview-gate.cjs
       - name: Exercise child translations through the installed app before delivery
         env:
           HAITUO_NATIVE_GATE: child-translation
@@ -86,7 +90,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: Haituo-1.8.6-packaged-${{ runner.os }}-${{ github.sha }}
+          name: Haituo-1.8.7-packaged-${{ runner.os }}-${{ github.sha }}
           path: |
             .build/core836-final/*.dmg
             .build/core836-final/*.exe
@@ -109,7 +113,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: 1.8.6-native-verification-${{ runner.os }}-${{ github.sha }}
+          name: 1.8.7-native-verification-${{ runner.os }}-${{ github.sha }}
           path: |
             .build/core-port/native-boot.json
             .build/core836-final/candidate.json
@@ -119,7 +123,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: Haituo-1.8.6-candidate-${{ runner.os }}-${{ github.sha }}
+          name: Haituo-1.8.7-candidate-${{ runner.os }}-${{ github.sha }}
           path: |
             .build/core836-final/*.dmg
             .build/core836-final/*.exe

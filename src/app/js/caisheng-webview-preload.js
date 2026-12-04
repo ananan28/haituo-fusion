@@ -2017,7 +2017,7 @@ function haituoInstallChatHoverPreview({ document, window, translate, delayMs = 
             textOf(el) && textOf(el)!==name && !/^\d+(?:[:.]\d+)?$/u.test(textOf(el))).at(-1);
         const text = textOf(node);
         if (/^(?:草稿[:：]|Draft:|正在输入|typing…)/iu.test(text)) return null;
-        return text ? { text, name, node, key: name + '\0' + text } : null;
+        return text ? { text, name, node, key: JSON.stringify([chatKey(row,name),name,text]) } : null;
     }
     const valid = (row, data, id) => sequence === id && active === row && row.isConnected && read(row)?.key === data.key;
 
@@ -2030,24 +2030,31 @@ function haituoInstallChatHoverPreview({ document, window, translate, delayMs = 
     // fewer were observed than the badge reports, the popup says so instead
     // of pretending. No click, focus, navigation or read receipt is ever
     // issued here.
-    const MAX_MESSAGES = 8, MAX_SNIPPETS = 16, HISTORY_KEY = 'haituo-unread-preview-v1';
+    const MAX_MESSAGES = 8, MAX_SNIPPETS = 16, MAX_TEXT = wa ? 16384 : 4000, HISTORY_KEY = wa ? 'haituo-unread-preview-wa-v2' : 'haituo-unread-preview-v1';
     const history = new Map();
     try {
         const saved = JSON.parse(window.sessionStorage.getItem(HISTORY_KEY) || '[]');
         for (const [key, entry] of Array.isArray(saved) ? saved : []) {
             if (typeof key !== 'string' || !entry || !Array.isArray(entry.texts)) continue;
             if (Date.now() - Number(entry.updatedAt || 0) > 24 * 60 * 60 * 1000) continue;
-            const texts = entry.texts.filter(item => item && typeof item.text === 'string' && item.text).map(item => ({ text: item.text.slice(0, 4000), at: Number(item.at || 0) }));
-            if (texts.length) history.set(key, { texts: texts.slice(-MAX_SNIPPETS), updatedAt: Number(entry.updatedAt || 0) });
+            const texts = entry.texts.filter(item => item && typeof item.text === 'string' && item.text).map(item => ({ text: item.text.slice(0, MAX_TEXT), at: Number(item.at || 0) }));
+            if (texts.length) history.set(key, { texts: texts.slice(-MAX_SNIPPETS), count: Number(entry.count) || 0, updatedAt: Number(entry.updatedAt || 0) });
         }
     } catch {}
     function saveHistory() {
         try {
-            const saved = [...history.entries()].slice(-40).map(([key, entry]) => [key, { texts: entry.texts.slice(-MAX_SNIPPETS), updatedAt: entry.updatedAt }]);
+            let budget = 400000;
+            const saved = [];
+            for (const [key, entry] of [...history.entries()].slice(-40).reverse()) {
+                const size = entry.texts.reduce((sum, item) => sum + item.text.length, 0);
+                if (size > budget) continue;
+                saved.unshift([key, {texts: entry.texts, count: entry.count, updatedAt: entry.updatedAt}]);
+                budget -= size;
+            }
             window.sessionStorage.setItem(HISTORY_KEY, JSON.stringify(saved));
         } catch {}
     }
-    const chatKey = (row, name) => String(row.getAttribute?.('data-id') || row.getAttribute?.('data-peer-id') || row.getAttribute?.('data-chat-id') || name || '').replace(/\u200e|\u200f/gu, '').trim();
+    const chatKey = (row, name) => String(row.getAttribute?.('data-chat-id') || row.getAttribute?.('data-peer-id') || row.getAttribute?.('data-id') || (!wa && name) || '').replace(/\u200e|\u200f/gu, '').trim();
     function unreadCount(row) {
         // Returns >0 for a numeric or dot badge, 0 only when we can see there
         // is no unread badge at all. A badge we cannot parse counts as 1.
@@ -2079,10 +2086,22 @@ function haituoInstallChatHoverPreview({ document, window, translate, delayMs = 
         const key = chatKey(row, data.name);
         if (!key) return;
         const entry = history.get(key) || { texts: [], updatedAt: 0 };
-        const text = String(data.text || '').slice(0, 4000);
+        const text = wa ? data.text : String(data.text || '').slice(0, MAX_TEXT);
+        // Huge snippets remain visible directly from the live row. Do not retain a
+        // truncated copy that could later look like a separate message.
+        if (text.length > MAX_TEXT) { if(history.delete(key))saveHistory(); return; }
+        const oldCount=entry.count;
+        if (wa && count < oldCount) entry.texts=entry.texts.slice(-count);
+        entry.count=count;
         entry.updatedAt = Date.now();
         history.set(key, entry);
-        if (!text || entry.texts.at(-1)?.text === text) return;
+        if (!text || (entry.texts.at(-1)?.text === text && !(wa && oldCount > 0 && count > oldCount))) {
+            if (wa && oldCount !== count) saveHistory();
+            return;
+        }
+        // Only one new occurrence was observed, even if the badge jumped by several.
+        history.delete(key);history.set(key,entry);
+        if(history.size>128) history.delete(history.keys().next().value);
         entry.texts.push({ text, at: entry.updatedAt });
         if (entry.texts.length > MAX_SNIPPETS) entry.texts.splice(0, entry.texts.length - MAX_SNIPPETS);
         saveHistory();
@@ -2265,7 +2284,7 @@ function haituoInstallChatHoverPreview({ document, window, translate, delayMs = 
             if(!row.isConnected){hide();return;}
             if(read(row)?.key!==snapshot?.key || (wa && unreadCount(row)!==snapshot?.count))start(row);
         });
-        observer.observe(row,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['title','aria-label','data-id']});
+        observer.observe(row,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['title','aria-label','data-id','data-chat-id','data-peer-id']});
         timer=setTimeout(() => load(row,data,id),delayMs);
     }
     const over=e=>{const row=rowAt(e.target);if(row)start(row);};

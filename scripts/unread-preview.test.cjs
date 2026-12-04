@@ -166,11 +166,30 @@ test('sessionStorage keeps observed snippets across a renderer reload',async()=>
   const row=makeRow({snippet:'r1',unread:2});first.rows.push(row);
   first.scan();await first.flush();
   row.setText('r2',2);first.scan();await first.flush();
-  assert.ok(first.storage['haituo-unread-preview-v1'],'observed snippets must be written to sessionStorage');
+  assert.ok(first.storage['haituo-unread-preview-wa-v2'],'observed snippets must be written to sessionStorage');
 
   const second=boot(first.storage);
   const reloaded=makeRow({snippet:'r2',unread:2});second.rows.push(reloaded);
   second.scan();await second.flush();
   await second.hover(reloaded);
   assert.deepEqual(second.textsOf('haituo-chat-preview-source'),['r1','r2'],'a reload must not lose the accumulated messages');
+});
+
+test('a name without an ID cannot import another row or an old ambiguous session',async()=>{
+ const app=boot({'haituo-unread-preview-v1':JSON.stringify([['Same',{updatedAt:Date.now(),texts:[{text:'other conversation'}]}]])});
+ const a=makeRow({id:'',name:'Same',snippet:'A',unread:1}),b=makeRow({id:'',name:'Same',snippet:'B',unread:2});
+ app.rows.push(a,b);app.scan();await app.hover(b);assert.deepEqual(app.textsOf('haituo-chat-preview-source'),['B']);
+});
+test('a badge increment records one repeated snippet; unchanged badge and remount do not duplicate it',async()=>{
+ const app=boot(),row=makeRow({snippet:'before',unread:1});app.rows.push(row);app.scan();
+ row.setText('Yes',2);app.scan();row.setText('Yes',3);app.scan();app.scan();
+ app.rows[0]=makeRow({snippet:'Yes',unread:3});app.scan();await app.hover(app.rows[0]);
+ assert.deepEqual(app.textsOf('haituo-chat-preview-source'),['before','Yes','Yes']);
+});
+test('long snippet has its full tail once even across renderer reload',async()=>{
+ for(const size of [4403,20000]){
+  const text='z'.repeat(size-3)+'END',a=boot();a.rows.push(makeRow({snippet:text,unread:2}));a.scan();
+  const b=boot(a.storage);b.rows.push(makeRow({snippet:text,unread:2}));b.scan();await b.hover(b.rows[0]);
+  assert.deepEqual(b.textsOf('haituo-chat-preview-source'),[text]);
+ }
 });
