@@ -1,0 +1,57 @@
+name: Audit actual 1.8.6 downloads (no rebuild)
+on:
+  push:
+    branches: ['audit/1.8.6-shipped-regression']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  shipped:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 22
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+      - uses: actions/download-artifact@v4
+        with:
+          name: Haituo-1.8.6-candidate-${{ runner.os }}-54dd6d04edc13b4fc5833784568bf6079020bc69
+          run-id: '47261054361'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: audit-input
+      - name: Verify exact delivered bytes and extract installer
+        run: python scripts/audit186.py unpack
+      - name: Install independent test runtime
+        run: npm install --prefix audit-tools electron@45.4.1 jsdom@26.1.0 react@19.1.0 react-dom@19.1.0 --no-audit --no-fund
+      - name: Native OCR, editor, fonts, masking, pixel clipboard, narrow layout and Signal context menus
+        run: python scripts/audit186.py ui
+      - name: Isolated native right-click on two Signal views
+        if: ${{ !cancelled() && hashFiles('audit-input/candidate.json') != '' }}
+        run: python scripts/audit186.py menu
+      - name: Capture a native OS display in the test desktop
+        if: ${{ !cancelled() && hashFiles('audit-input/candidate.json') != '' }}
+        run: python scripts/audit186.py screen
+      - name: Extra DOM regressions for shipping feature paths
+        if: ${{ !cancelled() }}
+        env:
+          HAITUO_QA_NODE_MODULES: ${{ github.workspace }}/audit-tools/node_modules
+        run: node --test scripts/signal-attachments.dom.cjs scripts/wa-rollback.dom.cjs scripts/context-menu.dom.cjs
+      - name: Upgrade cleanup preserves synthetic profile / purge leaves unrelated applications
+        if: ${{ !cancelled() }}
+        run: |
+          if [[ "$RUNNER_OS" == "macOS" ]]; then python scripts/test-uninstall-macos.py; else pwsh -NoProfile -File scripts/test-uninstall.ps1; fi
+      - name: Record evidence (synthetic accounts only)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: audit-1.8.6-${{ runner.os }}
+          path: audit-report/
+          if-no-files-found: ignore
