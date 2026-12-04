@@ -1,4 +1,5 @@
 """Build on the target OS, unpack the FINAL installer and verify runnable payload. Never publish."""
+from platform_lock import load as platform_lock
 import argparse
 import hashlib
 import json
@@ -25,7 +26,7 @@ DONOR = '9915aa5b18c20661e57eaa914b3f0bbda5064879'
 VERSION = '1.8.6'
 CORE = '8.37.0'
 ELEC = '45.4.1'
-LOCK = json.loads((HERE/'lock.json').read_bytes())
+LOCK = platform_lock()
 PATCHED = {'bundles/main.js', 'bundles/preload/main.js', 'bundles/preload/wrapper.js'}
 META = {'main':'bundles/main.js','version':CORE,'signalProtocolVersion':CORE,'haituoVersion':VERSION}
 HOOK = b'HAITUO_WINDOWS_RUNTIME'

@@ -268,6 +268,16 @@
           192369,
           "472c761d6f7f8d7c3a78f14a8fe0b33477a4d9be1b3c8b6f96420724d250c47d"
         ]
+      },
+      "overrides": {
+        "config/default.json": [
+          4970,
+          "ed3688e001b59d54a308dc986f67c4b49bade1c727f2bcb5172b09e258c91bf6"
+        ],
+        "config/production.json": [
+          2264,
+          "6e02c0cefeec71933a4947761872516ed65bd9ef8966749545feed40e48070df"
+        ]
       }
     }
   }

@@ -1,4 +1,5 @@
 """Prepare a throwaway full Signal application for a native startup probe; no installers."""
+from platform_lock import load as platform_lock
 import hashlib,json,os,pathlib,runpy,shutil,sys
 ROOT=pathlib.Path(__file__).resolve().parents[2]
 donor=ROOT/'.upstream-inputs'
@@ -33,7 +34,7 @@ tools['run'](['node','scripts/staged-native-load.cjs',app])
 
 from update_policy import production
 config_rel='config/production.json'
-pin=json.loads(pathlib.Path(__file__).with_name('lock.json').read_bytes())['upstream'][config_rel][1]
+pin=platform_lock()['upstream'][config_rel][1]
 config=app/config_rel
 config.write_bytes(production(config.read_bytes(),pin))
 base=ROOT/'src/app'
