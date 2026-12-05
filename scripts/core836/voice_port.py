@@ -44,6 +44,8 @@ def extend(factory):
             callback=once(callback,b'AbortSignal.timeout(6e4)',b'AbortSignal.timeout(180000)')
             callback=once(callback,'；地址：${endpoint}；语音模型：${model}'.encode(),b'')
             callback=once(callback,b'i = `voice\\0',b'i = `voice169\\0${voiceAccount}\\0')
+            # Preserve old caches; do not match another transcription profile's result.
+            callback=once(callback,b'${(0,f.createHash)(`sha256`).update(preferredVoiceProvider===`openai`?openAIKey:r)',b'${(0,f.createHash)(`sha256`).update(preferredVoiceProvider===`keppl`?JSON.stringify([kepplEndpoint,n.kepplModel||"whisper-large-v3",kepplKey]):preferredVoiceProvider===`openai`?openAIKey:r)')
         output+=b'{const channel="caisheng:'+name.encode()+b'";const handle='+callback+b'; install(channel,handle);'
         output+=b'if(!accounts.backend)accounts.onVoiceSurface(channel,handle);'
         output+=b'}\n'
