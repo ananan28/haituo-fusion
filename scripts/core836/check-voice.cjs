@@ -10,11 +10,11 @@ const main=event('file:///tmp/demo/background.html'),a=event('https://web.whatsa
 const ee={app:{getPath:()=>tmp,isReady:()=>true,whenReady:()=>Promise.resolve()},safeStorage:{isEncryptionAvailable:()=>true,encryptString:s=>Buffer.from(s),decryptString:b=>b.toString()},
  ipcMain:{handle:(k,fn)=>handlers.set(k,fn)},nativeTheme:{},webContents:{getAllWebContents:()=>[]},dialog:{showMessageBox:async()=>({response:0})},
  session:{fromPartition:()=>({fetch:async(url,init)=>{assert.equal(String(url),'https://api.groq.com/openai/v1/audio/transcriptions');assert.equal(init.body.get('model'),'whisper-large-v3-turbo');n++;return new Response(JSON.stringify({text:'fixture transcript'}),{status:200})}})}};
-const accounts={workspaceFor:()=>null,forEachChild(){},onChildReady(){},onChildMessage(){},onVoiceSurface:(k,fn)=>surface.set(k,fn)};
+const registered=new WeakMap();const accounts={workspaceFor:e=>registered.get(e.senderFrame)||null,forEachChild(){},onChildReady(){},onChildMessage(){},onVoiceSurface:(k,fn)=>surface.set(k,fn)};
 const invoke=(ch,e,...args)=>handlers.get('caisheng:'+ch)(e,...args);
 (async()=>{
  mod.exports({electron:ee,accounts,getRoot:()=>({webContents:main.sender}),log:console,profile:'signal-main',workspaceForSession:s=>workspaces.get(s),setTheme(){}});
- await new Promise(r=>setImmediate(r));assert.equal(n,0);assert.deepEqual([...surface.keys()],['caisheng:activate-voice-control','caisheng:capture-voice-media']);
+ await new Promise(r=>setImmediate(r));assert.equal(n,0);assert.deepEqual([...surface.keys()],['caisheng:activate-voice-control','caisheng:capture-voice-media','caisheng:transcribe-audio']);
  const mute=(ev,v)=>invoke('capture-voice-media',ev,{muteOnly:v});
  await mute(a,true);await mute(a,true);await mute(a,false);assert.equal(a.sender.isAudioMuted(),true);assert.equal(b.sender.isAudioMuted(),false);await mute(a,false);assert.equal(a.sender.isAudioMuted(),false);
  b.sender.setAudioMuted(true);await mute(b,true);await mute(b,false);assert.equal(b.sender.isAudioMuted(),true);
@@ -24,5 +24,12 @@ const invoke=(ch,e,...args)=>handlers.get('caisheng:'+ch)(e,...args);
  assert.equal((await invoke('transcribe-audio',a,media)).text,'fixture transcript');assert.equal((await invoke('transcribe-audio',a,media)).cached,true);
  assert.equal((await invoke('transcribe-audio',b,media)).cached,false);assert.equal(n,2);
  await assert.rejects(async()=>invoke('transcribe-audio',a,{bytes:[]}));assert.equal(n,2);
+ const c=event('file:///tmp/demo/background.html'),d=event('file:///tmp/demo/background.html');
+ registered.set(c.senderFrame,'signal-test-A');registered.set(d.senderFrame,'signal-test-B');
+ const transcribe=surface.get('caisheng:transcribe-audio');
+ assert.equal((await transcribe(c,media)).cached,false);assert.equal((await transcribe(c,media)).cached,true);
+ assert.equal((await transcribe(d,media)).cached,false);assert.equal(n,4);
+ await assert.rejects(async()=>transcribe(event('file:///tmp/demo/background.html'),media));
+ await assert.rejects(async()=>transcribe({...c,senderFrame:d.senderFrame},media));assert.equal(n,4);
  console.log('Voice synthetic contract passed: no implicit upload, same-account hits, cross-account isolation, mute leases, origin/frame checks.');
 })().catch(e=>{console.error(e);process.exitCode=1}).finally(()=>fs.rmSync(tmp,{recursive:true,force:true}));
