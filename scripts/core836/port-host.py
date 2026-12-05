@@ -1,4 +1,5 @@
 """Install the baseline webview handlers only on the pinned Signal main window; other hosts still reject guests."""
+import os
 import hashlib
 import json
 from pathlib import Path
@@ -59,8 +60,15 @@ if(ih()){for(const channel of ['updater/force-check','start-update']){
 raw=swap(raw,manual,notice.encode())
 raw=swap(raw,b't.chatFontSize >= 12 && t.chatFontSize <= 24',b't.chatFontSize >= 6 && t.chatFontSize <= 24')
 raw=swap(raw,b'name="chatFontSize" type="range" min="12" max="24"',b'name="chatFontSize" type="range" min="6" max="24"')
+# The official challenge queue and token validation stay in Signal. Only transfer
+# an already-completed callback when the system opens the host process.
+router=(HERE/'captcha-owner.cjs').read_bytes().split(b'module.exports=',1)[1].strip().removesuffix(b';')
+raw=swap(raw,b'async function htProfileConfig(){',b'const htCaptcha=('+router+b')({accounts:htAccounts,ipc:process,complete:value=>pv.handleCaptcha(value),choose:async ids=>{const w=Q;if(!w||w.isDestroyed())return -1;const r=await f.dialog.showMessageBox(w,{type:"question",message:"'+"请选择刚刚完成 Signal 验证的账号".encode()+b'",buttons:[...ids.map(id=>id==="signal-main"?"'+"主账号".encode()+b'":id),"'+"取消".encode()+b'"],defaultId:ids.length,cancelId:ids.length,noLink:true});return r.response}});async function htProfileConfig(){')
+raw=swap(raw,b'new Promise(e=>{this.#e.push(e)}),o=Date.now()-r;',b'new Promise(e=>{this.#e.push(e);htCaptcha.waiting()}),o=Date.now()-r;')
+raw=swap(raw,b'pv.handleCaptcha(e.args.captchaId),Cv()',b'void htCaptcha.callback(e.args.captchaId),Cv()')
 out=ROOT/'.build/core-port/candidate'/rel;out.parent.mkdir(parents=True,exist_ok=True);out.write_bytes(raw)
 subprocess.run(['node','--check',str(out)],check=True)
+subprocess.run(['node','--test',str(HERE/'captcha-owner.test.cjs')],check=True,env={**os.environ,'HT_VERIFY_CAPTCHA_BUNDLE':str(out)})
 subprocess.run(['node',str(HERE/'check-account-icons.cjs'),str(out)],check=True)
 # Use this same handler in the isolated native paint probe.
 (out.parent/'probe-host.cjs').write_bytes(b'module.exports='+host+b';')
