@@ -4,8 +4,14 @@ const assert=require('node:assert/strict'),http=require('node:http');
 if(process.env.GITHUB_ACTIONS!=='true'||process.env.RUNNER_ENVIRONMENT!=='github-hosted')throw Error('Disposable runner required');
 const {listing,connect,until,close}=require('./signals-native.cjs');
 const phrases=new Map([['Beautiful',['zh-CN','很美']],['Do you like growing plants?',['zh-CN','你喜欢种植物吗？']],['你好',['en','Hello']]]);
-let calls=[],expectedCredential='fixture-initial';
+let asrCalls=0,calls=[],expectedCredential='fixture-initial';
 const server=http.createServer(async(req,res)=>{try{
+ if(req.url==='/audio/transcriptions'&&req.method==='POST'){
+  assert.equal(req.headers.authorization,'Bearer local-voice-fixture');
+  const chunks=[];let n=0;for await(const c of req){n+=c.length;if(n>65536)throw Error();chunks.push(c)}
+  const body=Buffer.concat(chunks);assert(body.includes(Buffer.from('VOICE-BYTE-FIXTURE')));assert(body.includes(Buffer.from('name="model"')));
+  asrCalls++;res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({text:'local voice transcript'}));return
+ }
  if(req.url!=='/translate'||req.method!=='POST')throw Error();
  let b='';for await(const chunk of req){b+=chunk;if(b.length>8192)throw Error()}
  const {q,target,api_key}=JSON.parse(b);if(api_key!==expectedCredential){res.writeHead(401);res.end();return}const item=phrases.get(q);assert(item&&item[0]===target);
@@ -16,7 +22,7 @@ async function evaluate(page,contextId,expression,stage){const r=await page.rpc(
  await new Promise((ok,fail)=>{server.once('error',fail);server.listen(0,'127.0.0.1',ok)});
  const url='http://127.0.0.1:'+server.address().port;
  const [initial]=await listing(),main=await connect(initial),ctx=await until(()=>main.ownContext(),15000,'Main renderer context missing');
- const config={chatFontSize:6,translationPools:{primary:[{provider:'libre',endpoint:url,apiKey:expectedCredential,enabled:true}],backup:[]},chatTranslationProvider:'libre',inputTranslationProvider:'libre',autoTranslateIncoming:true,backTranslationEnabled:true,targetLanguage:'en'};
+ const config={voiceTranscriptionProvider:'openai',openaiVoiceApiKey:'local-voice-fixture',openaiVoiceEndpoint:url,openaiVoiceModel:'voice-fixture',chatFontSize:6,translationPools:{primary:[{provider:'libre',endpoint:url,apiKey:expectedCredential,enabled:true}],backup:[]},chatTranslationProvider:'libre',inputTranslationProvider:'libre',autoTranslateIncoming:true,backTranslationEnabled:true,targetLanguage:'en'};
  const cfg=await evaluate(main,ctx,'window.SignalContext.caishengSetTranslationConfig('+JSON.stringify(config)+')','saving test-only provider');assert.equal(cfg?.ok,true);
  const id='signal-translation-fixture';assert.equal(await main.selectChild(id),true);const pages=new Map();
  const [child,childCtx]=await until(async()=>{for(const row of await listing()){if(row.id===initial.id)continue;let p=pages.get(row.id);if(!p){p=await connect(row);pages.set(row.id,p)}const c=await p.childContext(id);if(c)return [p,c]}},75000,'Child context missing');
@@ -36,6 +42,12 @@ async function evaluate(page,contextId,expression,stage){const r=await page.rpc(
   const result=await evaluate(p,c,'window.SignalContext.caishengTranslate('+JSON.stringify(payload)+')','fresh translation after rotation');
   assert.equal(result.text,'测试成功');assert.equal(result.provider,'libre');
  }
+ const audio={bytes:[...Buffer.from('VOICE-BYTE-FIXTURE')],mimeType:'audio/ogg',fileName:'sample.ogg'};
+ for(const [p,c,expected] of [[child,childCtx,false],[child,childCtx,true],[second,ctx2,false]]){
+  const v=await evaluate(p,c,'window.SignalContext.caishengTranscribeAudio('+JSON.stringify(audio)+')','authenticated pane transcription');
+  assert.equal(v.text,'local voice transcript');assert.equal(v.cached,expected)
+ }
+ assert.equal(asrCalls,2);console.log('Installed application: 2 child panes -> loopback transcription, independent cache; paid service NOT exercised');
  assert.deepEqual(calls,[...phrases.keys()]);console.log('PASS: both embedded accounts used the rotated credential on uncached text.');
  console.log('PASS packaged Electron: selected embedded Signal child, settings, 2 English -> Chinese messages and Chinese -> English input, three loopback provider calls. Real accounts untested.');
 })().catch(e=>{console.error(e.message);process.exitCode=1}).finally(()=>{close();server.closeAllConnections();server.close()});

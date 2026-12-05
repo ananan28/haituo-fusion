@@ -252,7 +252,14 @@ def build(source):
         archive=extract(installer,payload,target)
         runtime=shipped_runtime(payload,target)
         api['check_asar_contents'](archive,APP,target)
-        rows=inspect(Asar(archive),exp)
+        archive_reader=Asar(archive)
+        rows=inspect(archive_reader,exp)
+        voice_reader=work/'shipped-preload-for-voice.cjs'
+        voice_reader.write_bytes(archive_reader.read('bundles/preload/main.js'))
+        subprocess.run(['node',ROOT/'scripts/core836/check-signal-voice-read.cjs',voice_reader],check=True,timeout=45)
+        main_for_adapters=work/'installed-main-adapters.cjs'
+        main_for_adapters.write_bytes(archive_reader.read('bundles/main.js'))
+        subprocess.run(['node',ROOT/'scripts/core836/check-text-adapters.cjs',main_for_adapters,APP],check=True,timeout=45)
         name='Haituo-'+VERSION+'-'+('macOS-arm64' if target=='macos' else 'Windows-x64-Setup')+'-'+commit[:8]+installer.suffix
         final=work/name
         shutil.copy2(installer,final)

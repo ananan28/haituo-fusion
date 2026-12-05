@@ -54,7 +54,10 @@ def module():
             bit=kind.encode()+b' '+bit+b';'
         elif not (b'function '+name.encode()+b'(' in bit[:110]):
             raise ValueError('translation declaration changed: '+name)
+        if name=='$p':
+            bit=replace_one(bit,b'e.screenshotEnabled=false;e.screenshotCopyEnabled=false;',b'if(typeof e.screenshotEnabled!=="boolean")e.screenshotEnabled=false;if(typeof e.screenshotCopyEnabled!=="boolean")e.screenshotCopyEnabled=false;')
         if name=='haituoApplyTranslationConfig':
+            bit=replace_one(bit,b'_nativeAppearanceV1111: true,',b'_nativeAppearanceV1111: true,_screenshotDefaultsV144:true,')
             anchor=b'function haituoApplyTranslationConfig(t) {'
             if bit.count(anchor)!=1:raise ValueError('changed settings entry')
             bit=bit.replace(anchor,anchor+b'\n const haituoScreenshotController=deps.screenshotController?.(),caishengSettingsWindow=deps.settingsWindow?.();')

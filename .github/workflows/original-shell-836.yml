@@ -1,7 +1,7 @@
 name: Haituo 1.8.7 on Signal Desktop 8.37
 on:
   push:
-    branches: ['repair/1.8.7-preview']
+    branches: ['repair/1.8.7-preview', 'audit/1.8.7-voice-completeness']
   workflow_dispatch:
 permissions:
   contents: read
@@ -78,6 +78,11 @@ jobs:
       - name: Build candidate, extract installer, verify shipped bytes and source snapshot
         id: packaged
         run: python scripts/core836/package-candidate.py --source
+      - name: Recheck Signal voice reader and account-scoped routes
+        shell: bash
+        run: |
+          python -c "import sys;sys.path.insert(0,'scripts/core836');from voice_port import extend;from translation_port import module;from pathlib import Path;Path('.build/voice-check.cjs').write_bytes(b'module.exports='+extend(module())+b';')"
+          node scripts/core836/check-voice.cjs .build/voice-check.cjs
       - name: Verify shipped preview edge cases and visible screenshot overlay
         shell: bash
         run: |
