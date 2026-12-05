@@ -15,7 +15,12 @@ const invoke=(name,event,...args)=>routes.get(name)(event,...args);
  const save=await invoke('caisheng:set-translation-config',ev,{screenshotCopyEnabled:true,screenshotCopyShortcut:'Control+Alt+S',groqApiKey:key});assert(save.ok);assert(keys.has('Control+Alt+S'));
  await invoke('haituo:shortcut-recording',ev,true);assert(!keys.has('Control+Alt+S'));await invoke('haituo:shortcut-recording',ev,false);assert(keys.has('Control+Alt+S'));
  const attack={sender:{mainFrame:{url:ev.senderFrame.url}},senderFrame:ev.senderFrame};await assert.rejects(async()=>invoke('haituo:start-screenshot',attack,'capture'));await assert.rejects(async()=>invoke('haituo:uninstall',attack));assert((await invoke('haituo:uninstall',ev)).cancelled);
- assert((await invoke('caisheng:show-settings-window',ev)).ok);if(process.platform!=='darwin'){const w=windows.at(-1);assert(w!==root);assert(w.page.startsWith('data:text/html'));const text=decodeURIComponent(w.page);assert(text.includes('haituo-native-settings'));assert(!text.includes(key));}
+ assert.equal((await invoke('caisheng:get-translation-config',ev)).screenshotCopyEnabled,true,'saved capture preference must survive read/migration');
+ assert((await invoke('caisheng:show-settings-window',ev)).ok);if(process.platform!=='darwin'){const w=windows.at(-1);assert(w!==root);assert(w.page.startsWith('data:text/html'));const text=decodeURIComponent(w.page);assert(text.includes('haituo-native-settings'));assert(!text.includes(key));
+ const before=await invoke('caisheng:get-translation-config',ev);
+ w.webContents.emit('will-navigate',{preventDefault(){}},'haituo-settings://preview?value='+encodeURIComponent(JSON.stringify({chatFontSize:18,chatTextColor:'#123456',groqApiKey:'',targetLanguage:'nonexistent',screenshotCopyEnabled:false})));
+ const after=await invoke('caisheng:get-translation-config',ev);
+ assert.equal(after.chatFontSize,18);assert.equal(after.chatTextColor,'#123456');assert.equal(after.groqApiKey,before.groqApiKey);assert.equal(after.targetLanguage,before.targetLanguage);assert.equal(after.screenshotCopyEnabled,true);}
  const res=await invoke('haituo:start-screenshot',ev,'translate');assert.equal(res.ok,false);assert.equal(res.code,'SYNTHETIC_NO_DISPLAY');assert(sent.some(([k])=>k==='haituo:close-settings'));
  console.log('1.6.9 desktop settings, disabled default, custom shortcut save/record/restore, screen-unavailable error propagation, trusted frame guards and cancelled uninstall pass. Native capture/OCR NOT tested.');
 })().catch(e=>{console.error(e);process.exitCode=1}).finally(()=>fs.rmSync(tmp,{force:true,recursive:true}));
