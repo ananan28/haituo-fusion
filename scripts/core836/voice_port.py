@@ -45,7 +45,7 @@ def extend(factory):
             callback=once(callback,'；地址：${endpoint}；语音模型：${model}'.encode(),b'')
             callback=once(callback,b'i = `voice\\0',b'i = `voice169\\0${voiceAccount}\\0')
         output+=b'{const channel="caisheng:'+name.encode()+b'";const handle='+callback+b'; install(channel,handle);'
-        if index<2:output+=b'if(!accounts.backend)accounts.onVoiceSurface(channel,handle);'
+        output+=b'if(!accounts.backend)accounts.onVoiceSurface(channel,handle);'
         output+=b'}\n'
     return once(factory,b'const seed=(id,child)=>{',output+b'}\nconst seed=(id,child)=>{')
 
@@ -53,7 +53,22 @@ def render(ported):
     old=src('preload/main.js')
     fragment=old[old.index(b'    function HaituoInstallSignalVoiceTranscription()'):old.index(b'    function HaituoFormatMessageParagraphs(')]
     # The local reader chooses the target for a voice transcript as for text.
-    lang=b''
+    web=(ROOT/'src/app/js/caisheng-webview-preload.js').read_bytes()
+    lang=web[web.index(b'async function recordCompleteVoice('):web.index(b'async function fetchVoiceBlob(')]
+    start=fragment.index(b'        const readAudio = async audio =>')
+    stop=fragment.index(b'        const scan =',start)
+    fragment=fragment[:start]+b"""        const readAudio = async audio => {
+            const source=audio.currentSrc||audio.src||audio.querySelector?.('source')?.src;
+            if(source)try{
+                const r=await fetch(source,{credentials:'include'});
+                if(r.status===200 && !r.headers?.get('content-range')){
+                    const blob=await r.blob();if(blob.size)return blob;
+                }
+            }catch{}
+            if(typeof audio.captureStream==='function'&&typeof MediaRecorder==='function')return recordCompleteVoice(audio);
+            throw Error('Complete audio unavailable; wait for the download and retry');
+        };
+"""+fragment[stop:]
     fragment=once(fragment,b'Ove(transcript.text)',b'HaituoIncomingTarget(transcript.text)')
     # Do not start playback if the native mute lease cannot be acquired.
     fragment=once(fragment,b'await voiceMute({ muteOnly: !0 }).catch(() => {});\n                    try {',b'let acquired=false;\n                    try { await voiceMute({muteOnly:true});acquired=true;')
