@@ -34,4 +34,4 @@ def link(src, old, temp):
     anchor=b'MR(),LBr=n.j(),RBr=e=>(0,LBr.jsx)(jR,{children:(0,LBr.jsx)(t_e,{store:e,children:(0,LBr.jsx)(FBr,{children:(0,LBr.jsx)(TBr,{})})})})'
     if src.count(anchor)!=1 or b'bx.useInsertionEffect' not in src or b'bx=e.o(n.M(),1)' not in src:
         raise ValueError('Unexpected beta React root or React binding')
-    return src.replace(anchor,anchor.replace(b'MR(),LBr=n.j(),',b'MR();const wrap169='+module+b'(e,{A:n.M,k:n.j});LBr=n.j(),').replace(b'children:(0,LBr.jsx)(TBr,{})',b'children:wrap169((0,LBr.jsx)(TBr,{}))'))
+    return src.replace(anchor,anchor.replace(b'MR(),LBr=n.j(),',b'MR();const wrap169='+module+b'(e,{A:n.M,k:n.j,i:n.i});LBr=n.j(),').replace(b'children:(0,LBr.jsx)(TBr,{})',b'children:wrap169((0,LBr.jsx)(TBr,{}))'))
