@@ -79,7 +79,7 @@ function node({tag = 'div', cls = [], attrs = {}, text = '', children = []} = {}
   return el;
 }
 
-function boot(metas) {
+function boot(metas, panel=null) {
   const ctx = {
     console,
     String,
@@ -87,7 +87,7 @@ function boot(metas) {
       groupBackTranslationEnabled: true,
       autoTranslateIncoming: true
     },
-    document: {querySelectorAll() {
+    document: {querySelector(sel) {assert.equal(sel,'#main');return panel},querySelectorAll() {
       return metas;
     }}
   };
@@ -202,4 +202,24 @@ test('group toggle only gates group chats; direct chats follow the receive-backt
 
 test('the old heuristic is gone so 1:1 chats can never be classified as groups by data-pre-plain-text alone', () => {
   assert.ok(!source.includes("return !!document.querySelector('#main [data-pre-plain-text]')"), 'the false-positive heuristic must be removed');
+});
+
+test('group remains identifiable with no sender labels in the visible history',()=>{
+ const ctx=boot([],{querySelector:s=>s.includes('@g.us_')?{}:null});
+ ctx.settings.groupBackTranslationEnabled=false;
+ assert.equal(ctx.incomingTranslationOn(),false);
+});
+
+test('group-only stays on through sender recycling and a changing subtitle; changing to a DM invalidates the group decision',()=>{
+ const member=node({tag:'span',attrs:{dir:'auto'},text:'Member'});
+ const meta=node({children:[member,bodySpan()]});
+ let title='Fixture group',status='Members',id='BF123456';
+ const header={get innerText(){return title+'\n'+status},querySelector:()=>null};
+ const row={getAttribute:()=>id};
+ const root={querySelector:s=>s.startsWith('header,')?header:s.startsWith('[data-id]:not')?row:null};
+ const ctx=boot([meta],root);ctx.settings.autoTranslateIncoming=false;
+ assert.equal(ctx.incomingTranslationOn(),true);
+ meta.children=meta.children.filter(x=>x!==member);status='typing…';
+ for(let i=0;i<10;i++)assert.equal(ctx.incomingTranslationOn(),true);
+ title='Direct';id='false_fixture@c.us_123';assert.equal(ctx.incomingTranslationOn(),false);
 });

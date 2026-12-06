@@ -175,8 +175,8 @@ function applyChatColor() {
     forceWhatsAppDarkTheme();
     let style = document.getElementById("haituo-native-message-appearance");
     if (!style) {style=document.createElement("style");style.id="haituo-native-message-appearance";(document.head||document.documentElement).append(style);}
-    const text = '#main .selectable-text,#main [data-testid="selectable-text"],#main [data-testid="msg-text"],#main [data-testid="conversation-text"],.haituo-wa-message-translation,.haituo-voice-result';
-    const size=Math.max(12,Math.min(24,Number(settings.chatFontSize)||15));
+    const text = (isTelegram()?'.bubbles .message .translatable-message,.Message .text-content,.message-list-item .text-content,':'')+'#main .selectable-text,#main [data-testid="selectable-text"],#main [data-testid="msg-text"],#main [data-testid="conversation-text"],.haituo-wa-message-translation,.haituo-voice-result';
+    const size=Math.max(6,Math.min(24,Number(settings.chatFontSize)||15));
     let css=`${text}{font-size:${size}px!important;line-height:1.4!important}`;
     if (/^#[0-9a-f]{6}$/i.test(settings.chatTextColor||"")) css+=`${text},#main .selectable-text *,#main [data-testid="selectable-text"] *{color:${settings.chatTextColor}!important;-webkit-text-fill-color:${settings.chatTextColor}!important}`;
     for (const [direction,color] of [["incoming",settings.incomingBubbleColor],["outgoing",settings.outgoingBubbleColor]]) {
@@ -202,7 +202,7 @@ function applyTranslatorTheme() {
 
 
 ipcRenderer.on("caisheng:translation-config-changed", (event, next) => {
-    if (next && "object" == typeof next) {
+    if (next && "object" == typeof next && !(Number.isSafeInteger(next.__v)&&next.__v<settings.__v)) {
         const localHidden = settings.hideTranslationBox, localBlock = settings.blockChineseOutgoing;
         settings = { ...settings, ...next, ...haituoPendingValues() };
         settings.chatTextGradientIndex = 0;
@@ -231,7 +231,7 @@ async function refreshSettings() {
     try {
         const wasHidden = !!settings.hideTranslationBox;
         const e = await ipcRenderer.invoke("caisheng:get-translation-config");
-        e && "object" == typeof e && (settings = {
+        e && "object" == typeof e && !(Number.isSafeInteger(e.__v)&&e.__v<settings.__v) && (settings = {
             ...settings,
             ...e, ...haituoPendingValues()
         }), settings.targetLanguage || (settings.targetLanguage = "en"), 
@@ -288,6 +288,21 @@ function isTelegramGroupChat() {
 }
 
 function isWhatsAppGroupConversation() {
+    const root=document.querySelector('#main');
+    const header=root?.querySelector('header,[data-testid="conversation-header"]');
+    const title=haituoWAStableTitle(header), selected=root?.ownerDocument?.querySelector('#pane-side [aria-selected="true"]');
+    const row=root?.querySelector('[data-id]:not([data-id=""])'), firstId=row?.getAttribute?.('data-id')||'';
+    const jid=/^(?:true|false)_([^_]+@(g\.us|c\.us|s\.whatsapp\.net|lid))_/i.exec(firstId);
+    const previous=isWhatsAppGroupConversation.active;
+    const same=previous && root===previous.root && title===previous.title &&
+        !(selected&&previous.selected&&selected!==previous.selected) &&
+        (header===previous.header || !!(firstId&&firstId===previous.firstId));
+    const record=group=>{isWhatsAppGroupConversation.active={root,header,title,selected:selected||(same&&previous.selected),firstId,group};return group};
+    if(jid)return record(jid[2].toLowerCase()==='g.us');
+    if(root?.querySelector('[data-id*="@g.us_"],header [data-icon="default-group"],header [data-testid="default-group"]'))return record(true);
+    if(same&&previous.group)return true;
+    const lines=String(header?.innerText||'').split(/\r?\n/u).slice(1);
+    if(lines.some(line=>/(?:\+\d[\d ()-]{4,}.*[,，、].*\+\d)|(?:^|\s)\d+\s*(?:members?\b|位成员|名成员)/iu.test(line)))return record(true);
     const metas = document.querySelectorAll('#main [data-pre-plain-text]');
     for (let i = metas.length - 1; i >= 0 && i >= metas.length - 40; i -= 1) {
         const meta = metas[i];
@@ -295,13 +310,19 @@ function isWhatsAppGroupConversation() {
         const body = meta.querySelector('.selectable-text,[data-testid="selectable-text"],[data-testid="msg-text"]');
         if (!body) continue;
         const author = [ ...meta.querySelectorAll('span[dir="auto"]') ].find(span => {
-            if (span.closest('.selectable-text,[data-testid="selectable-text"],[data-testid="msg-text"],[data-testid="quoted-message"]')) return !1;
+            if (span.closest('.haituo-wa-message-translation,.haituo-voice-result,.selectable-text,[data-testid="selectable-text"],[data-testid="msg-text"],[data-testid="quoted-message"]')) return !1;
             if (span.closest('[data-testid*="forward" i],[data-icon*="forward" i]')) return !1;
             return !!String(span.textContent || "").trim();
         });
-        if (author) return !0;
+        if (author) return record(true);
     }
-    return !1;
+    return record(false);
+}
+
+// Use the chat title only: the next header line can change from members to "typing".
+function haituoWAStableTitle(header){
+ const label=header?.querySelector?.('[data-testid="conversation-info-header-chat-title"],[data-testid="conversation-header-title"],span[title]');
+ return String(label?.getAttribute?.('title')||label?.textContent||header?.innerText||header?.textContent||'').trim().split(/\r?\n/u)[0].trim();
 }
 
 function isGroupConversation() {
@@ -319,7 +340,7 @@ function haituoMessageTranslationOn(node) {
 }
 let haituoTranslationPolicyEpoch=0, haituoTranslationPolicySignature;
 function haituoSyncTranslationPolicy() {
-    const signature=JSON.stringify([settings.autoTranslateIncoming!==false,settings.backTranslationEnabled!==false,settings.groupBackTranslationEnabled!==false]);
+    const signature=JSON.stringify([settings.autoTranslateIncoming!==false,settings.backTranslationEnabled!==false,settings.groupBackTranslationEnabled!==false,haituoMessageTarget()]);
     if(signature===haituoTranslationPolicySignature)return;
     haituoTranslationPolicySignature=signature;haituoTranslationPolicyEpoch++;
     if(settings.backTranslationEnabled===false)hideBackTranslation();
@@ -570,11 +591,8 @@ function polishOutgoingEnglish(source, text) {
     return text;
 }
 
-async function translateMessage(e, t = !1, messageId, attachmentOnly = !1) {
-    const content = String(e || "").replace(/https?:\/\/\S+|www\.\S+/giu, " ");
-    const han = (content.match(/\p{Script=Han}/gu) || []).length;
-    const latin = (content.match(/[a-z]+(?:['’][a-z]+)?/giu) || []).length;
-    const n = han > latin ? settings.targetLanguage || "en" : "zh-CN", context = recentMessageNodes().slice(-10).map(node => String(node.innerText || node.textContent || "").trim()).filter(Boolean).join("\n").slice(-6000), o = await ipcRenderer.invoke("caisheng:translate", {
+async function translateMessage(e, t = !1, messageId, attachmentOnly = !1, n = haituoMessageTarget()) {
+    const o = await ipcRenderer.invoke("caisheng:translate", {
         text: e,
         targetLanguage: n,
         provider: t ? "smart-retranslate" : settings.chatTranslationProvider || "google-free",
@@ -583,7 +601,6 @@ async function translateMessage(e, t = !1, messageId, attachmentOnly = !1) {
         apiKey: settings.apiKey,
         groqApiKey: settings.groqApiKey,
         deepLApiKey: settings.deepLApiKey,
-        context,
         forceRefresh: !!t,
         messageId, attachmentOnly
     });
@@ -623,8 +640,8 @@ function formatMessageParagraphs(source, translation) {
     return parts.every(Boolean) ? parts.join("\n\n") : output;
 }
 
-async function translateVoiceText(e) {
-    const targetLanguage = HAN.test(e) ? settings.targetLanguage || "en" : "zh-CN";
+async function translateVoiceText(e, message) {
+    const targetLanguage = haituoMessageTarget(e,message);
     const result = await ipcRenderer.invoke("caisheng:translate", { text: e, targetLanguage, provider: settings.chatTranslationProvider || "google-free", purpose: "chat" });
     if (!result || "string" != typeof result.text || !result.text.trim()) throw new Error("语音文字翻译未返回结果");
     return result.text.trim();
@@ -752,7 +769,7 @@ async function updateBackTranslation(e, composerHint = null) {
         try {
             t = await Promise.race([ ipcRenderer.invoke("caisheng:translate", {
                 text: e,
-                targetLanguage: "zh-CN",
+                targetLanguage: haituoMessageTarget(),
                 provider: settings.chatTranslationProvider || "google-free",
                 purpose: "chat"
             }), new Promise((e, t) => setTimeout(() => t(new Error("回译线路响应超时")), 1800)) ]);
@@ -760,7 +777,7 @@ async function updateBackTranslation(e, composerHint = null) {
             if(settings.backTranslationEnabled===false || generation!==backTranslationGeneration)return;
             t = await ipcRenderer.invoke("caisheng:translate", {
                 text: e,
-                targetLanguage: "zh-CN",
+                targetLanguage: haituoMessageTarget(),
                 provider: "google-free"
             });
         }
@@ -1165,9 +1182,9 @@ function showPanel(e) {
         if (!source || !composer || quickActionPending || busy.has(composer)) return;
         const nativeBefore = read(composer), outgoingMode = !!settings.blockChineseOutgoing;
         quickActionPending = !0; busy.add(composer);
-        quickTranslate.disabled = quickRetranslate.disabled = a.disabled = s.disabled = !0, toast(direct ? "正在发送原文…" : forceAi ? "正在结合上下文重新翻译…" : "正在翻译…");
+        quickTranslate.disabled = quickRetranslate.disabled = a.disabled = s.disabled = !0, toast(direct ? "正在发送原文…" : forceAi ? "正在重新直译这条消息…" : "正在翻译…");
         try {
-            const context = recentMessageNodes().slice(-10).map(node => String(node.innerText || node.textContent || "").trim()).filter(Boolean).join("\n").slice(-6000), result = direct ? { text: source } : forceAi ? await ipcRenderer.invoke("caisheng:translate", { text: source, targetLanguage: settings.targetLanguage || "en", provider: "smart-retranslate", purpose: "input", apiKey: settings.apiKey, groqApiKey: settings.groqApiKey, deepLApiKey: settings.deepLApiKey, context, forceRefresh: !0 }) : { text: await translate(source) }, translated = String(result?.text || "").trim();
+            const result = direct ? { text: source } : forceAi ? await ipcRenderer.invoke("caisheng:translate", { text: source, targetLanguage: settings.targetLanguage || "en", provider: "smart-retranslate", purpose: "input", apiKey: settings.apiKey, groqApiKey: settings.groqApiKey, deepLApiKey: settings.deepLApiKey, forceRefresh: !0 }) : { text: await translate(source) }, translated = String(result?.text || "").trim();
             if (!translated || !direct && HAN.test(translated)) throw new Error("译文仍含中文，未填入消息框");
             if (!composer.isConnected || findComposer() !== composer || read(composer) !== nativeBefore || sendAfter && outgoingMode !== !!settings.blockChineseOutgoing) throw new Error("消息框已变化，未覆盖或发送；请重试");
             haituoWithoutQuickComposerSync(() => {
@@ -1512,8 +1529,7 @@ async function getWhatsAppInternalUnreadCount() {
     return Number.isFinite(Number(value)) ? Math.max(0, Math.floor(Number(value))) : 0;
 }
 
-async function automaticallyLoadVoiceAudio(message, trigger) {
-    const knownAudio = new Set(document.querySelectorAll("audio"));
+async function automaticallyLoadVoiceAudio(message, trigger, knownAudio) {
     let audio = message.querySelector("audio"), control = trigger?.closest?.('button,[role="button"]') || trigger;
     const activate = async () => {
         if (!(control instanceof HTMLElement)) return;
@@ -1528,11 +1544,12 @@ async function automaticallyLoadVoiceAudio(message, trigger) {
         try { control.dispatchEvent(new PointerEvent("pointerup", { ...options, buttons: 0 })); } catch {}
         control.dispatchEvent(new MouseEvent("mouseup", { ...options, buttons: 0 })), control.click();
     };
+    audio ||= [...document.querySelectorAll("audio")].find(a=>(a.currentSrc||a.src) && knownAudio.get(a)!==(a.currentSrc||a.src));
     audio || await activate();
     for (let attempt = 0; attempt < 70; attempt += 1) {
         await new Promise(resolve => setTimeout(resolve, 150));
         const allAudio = [ ...document.querySelectorAll("audio") ];
-        audio = message.querySelector("audio") || allAudio.find(e => !knownAudio.has(e) && (e.currentSrc || e.src)) || allAudio.find(e => !e.paused && (e.currentSrc || e.src)) || allAudio.toReversed().find(e => e.currentSrc || e.src);
+        audio = message.querySelector("audio") || allAudio.find(a => (a.currentSrc||a.src) && knownAudio.get(a)!==(a.currentSrc||a.src));
         if (audio) {
             const source = audio.currentSrc || audio.src || audio.querySelector("source")?.src;
             if (source) return audio;
@@ -1542,23 +1559,42 @@ async function automaticallyLoadVoiceAudio(message, trigger) {
     throw new Error("语音文件自动获取失败，请检查网络后重试");
 }
 
+async function recordCompleteVoice(audio) {
+    const seconds = Number(audio.duration);
+    if (!Number.isFinite(seconds) || seconds <= 0) throw Error("未能读取语音时长，请等待下载完成");
+    const origin = audio.currentSrc || audio.src, stream = audio.captureStream(), recorder = new MediaRecorder(stream);
+    let timer, ended = false, fail, onEnd, onError;
+    const chunks = [];
+    const done = new Promise((resolve,reject) => {
+        fail=reject;recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};
+        recorder.onerror=()=>reject(Error("音频录制失败"));
+        recorder.onstop=()=>ended && chunks.length ? resolve(new Blob(chunks,{type:recorder.mimeType||"audio/webm"})) : reject(Error("语音未录完整"));
+        onError=()=>reject(Error("语音播放中断，请重试"));
+        onEnd=()=>{ended=audio.ended && Math.abs(audio.currentTime-seconds)<1.5 && (audio.currentSrc||audio.src)===origin;if(recorder.state!=="inactive")recorder.stop();else if(!ended)onError()};
+    });
+    try {
+        audio.addEventListener("ended",onEnd);audio.addEventListener("error",onError);audio.addEventListener("emptied",onError);
+        audio.currentTime=0;recorder.start(250);
+        timer=setTimeout(()=>fail(Error("等待完整语音超时，请重试")),Math.min(2147483000,Math.ceil(seconds*1000/Math.max(0.1,audio.playbackRate||1))+30000));
+        Promise.resolve(audio.play()).catch(onError);
+        return await done;
+    } finally {
+        clearTimeout(timer);audio.removeEventListener("ended",onEnd);audio.removeEventListener("error",onError);audio.removeEventListener("emptied",onError);
+        if(recorder.state!=="inactive")recorder.stop();audio.pause();for(const track of stream.getTracks())track.stop();
+    }
+}
 async function fetchVoiceBlob(audio) {
     const source = audio?.currentSrc || audio?.src || audio?.querySelector?.("source")?.src;
     if (source) try {
-        const response = await fetch(source, { credentials: "include" });
-        if (response.ok) return await response.blob();
+        const response = await fetch(source,{credentials:"include"});
+        if (response.ok && response.status!==206) {const blob=await response.blob();if(blob.size)return blob}
     } catch {}
-    const result = await webFrame.executeJavaScript(`(async()=>{const list=[...document.querySelectorAll("audio")],audio=list.find(a=>!a.paused&&(a.currentSrc||a.src))||list.reverse().find(a=>a.currentSrc||a.src);if(!audio)return null;const src=audio.currentSrc||audio.src||audio.querySelector("source")?.src;if(!src)return null;const response=await fetch(src);if(!response.ok)return null;const blob=await response.blob();const dataUrl=await new Promise((resolve,reject)=>{const reader=new FileReader;reader.onload=()=>resolve(reader.result);reader.onerror=reject;reader.readAsDataURL(blob)});return {dataUrl,type:blob.type}})()`).catch(() => null);
-    if (!result?.dataUrl && typeof audio?.captureStream === "function" && typeof MediaRecorder === "function") {
-        const stream = audio.captureStream(), chunks = [], recorder = new MediaRecorder(stream);
-        const done = new Promise((resolve, reject) => (recorder.ondataavailable = event => event.data.size && chunks.push(event.data), recorder.onerror = reject, recorder.onstop = () => resolve(new Blob(chunks, { type: recorder.mimeType || "audio/webm" }))));
-        recorder.start(250), audio.currentTime = 0, await audio.play(), await Promise.race([ new Promise(resolve => audio.addEventListener("ended", resolve, { once: !0 })), new Promise(resolve => setTimeout(resolve, Math.min(120000, Math.max(5000, 1000 * (Number(audio.duration) || 60) + 1500)))) ]), recorder.state !== "inactive" && recorder.stop();
-        const blob = await done;
-        if (blob.size) return blob;
+    if (source) {
+        const result=await webFrame.executeJavaScript(`(async()=>{const src=${JSON.stringify(source)};const res=await fetch(src);if(!res.ok||res.status===206)return null;const blob=await res.blob();if(!blob.size)return null;return new Promise((resolve,reject)=>{const r=new FileReader;r.onload=()=>resolve({dataUrl:r.result,type:blob.type});r.onerror=reject;r.readAsDataURL(blob)})})()`).catch(()=>null);
+        if(result?.dataUrl){const bytes=Uint8Array.from(atob(result.dataUrl.split(",")[1]),x=>x.charCodeAt(0));if(bytes.length)return new Blob([bytes],{type:result.type||"audio/ogg"})}
     }
-    if (!result?.dataUrl) throw new Error("语音文件自动获取失败，请等待语音下载完成后重试");
-    const base64 = String(result.dataUrl).split(",")[1] || "", binary = atob(base64), bytes = Uint8Array.from(binary, e => e.charCodeAt(0));
-    return new Blob([ bytes ], { type: result.type || "audio/ogg" });
+    if(typeof audio?.captureStream==="function" && typeof MediaRecorder==="function")return recordCompleteVoice(audio);
+    throw Error("无法读取完整语音，请等待这条语音下载完成后重试");
 }
 
 function getVoiceMessageMount(message, trigger) {
@@ -1635,7 +1671,8 @@ if(isWhatsApp()){
     window.addEventListener('pageshow',haituoReportPreloadReady);
     haituoReportPreloadReady();
 }
-function haituoMessageTarget(text) {
+function haituoMessageTarget(text, node) {
+    if (!node?.closest('.message-out,.bubble.is-out,[data-is-outgoing="true"]')) return "zh-CN";
     const value=String(text).replace(/https?:\/\/\S+|www\.\S+/giu,` `);
     return (value.match(/\p{Script=Han}/gu)||[]).length > (value.match(/[a-z]+(?:['’][a-z]+)?/giu)||[]).length ? settings.targetLanguage || `en` : `zh-CN`;
 }
@@ -1646,7 +1683,7 @@ function haituoInstallMessageScanner() {
     // Session-only renderer memo; no chat-ID parser or disk cache is involved.
     const sessionTranslations=new Map,accountScope=new URL(window.location.href).searchParams.get('haituoWorkspace')||'isolated-webview';
     const messageContainer=()=>document.querySelector('#main [data-testid="conversation-panel-messages"]')||document.querySelector('#main');
-    const conversationScope=()=>{const root=document.querySelector('#main'),header=root?.querySelector('header,[data-testid="conversation-header"]');return String(header?.querySelector('[title]')?.getAttribute('title')||header?.innerText||header?.textContent||'current-conversation').trim()};
+    const conversationScope=()=>{const root=document.querySelector('#main'),header=root?.querySelector('header,[data-testid="conversation-header"]');return haituoWAStableTitle(header)||'current-conversation'};
     const sessionKey=(text,target)=>JSON.stringify([accountScope,conversationScope(),target,String(text).normalize('NFKC').replace(/\s+/gu,' ').trim()]);
     // Resident cache is disabled; use the ordinary 1.6.4 message observer.
     installWhatsAppNotificationBridge(), installWhatsAppUnreadObserver();
@@ -1654,7 +1691,14 @@ function haituoInstallMessageScanner() {
         const e = findComposer();
         e && syncPanel(e);
     });
-    let regionScanBusy = !1;
+    let regionScanBusy = !1, activeRequests=0;
+    let retryTimer, retryDue=Infinity;
+    const retryAt=when=>{if(when>=retryDue)return;clearTimeout(retryTimer);retryDue=when;
+        retryTimer=setTimeout(()=>{retryDue=Infinity;scan()},Math.max(1,when-Date.now()))};
+    const waiters=[];
+    const reserve=()=>activeRequests<2?(activeRequests++,Promise.resolve()):new Promise(resolve=>waiters.push(resolve));
+    const release=()=>{const next=waiters.shift();if(next)next();else activeRequests--};
+    const onScreen=item=>{const box=item.e.getBoundingClientRect();return box.height>0&&box.width>0&&box.bottom>72&&box.top<innerHeight-86};
     const t = async (changedNodes=null,cacheOnly=false) => {
         if (regionScanBusy) return;
         regionScanBusy = !0;
@@ -1678,24 +1722,50 @@ function haituoInstallMessageScanner() {
                 const voice = document.createElement("button");
                 voice.type = "button", voice.className = "haituo-voice-transcribe", voice.textContent = "语音转文字并翻译";
                 Object.assign(voice.style, { display: "block", marginTop: "6px", border: "0", background: "transparent", color: "inherit", textDecoration: "underline", cursor: "pointer" });
+                const rowId=e.getAttribute("data-id")||e.getAttribute("data-mid");
+                const sameRow=()=>voice.isConnected && (e.getAttribute("data-id")||e.getAttribute("data-mid"))===rowId;
+                let savedTranscript="",transcriptLine=null;
                 voice.onclick = async event => {
                     event.preventDefault(), event.stopPropagation(), voice.disabled = !0, voice.textContent = "识别中…";
-                    let muteAcquired=false;
+                    let muteAcquired=false, stage="获取语音";
+                    const releaseMute=async()=>{
+                        if(muteAcquired){
+                            muteAcquired=false;
+                            const pause=e.querySelector('button[aria-label*="pause" i],button[aria-label*="暂停"],[data-icon*="audio-pause" i],[data-icon*="ptt-pause" i]');
+                            try{(pause?.closest('button,[role="button"]')||pause)?.click()}catch{}
+                            try{e.querySelector("audio")?.pause()}catch{}
+                            await ipcRenderer.invoke("caisheng:capture-voice-media",{muteOnly:false}).catch(()=>{});
+                        }
+                    };
                     try {
+                        if(!sameRow())return;
+                        if(!savedTranscript){
                         await ipcRenderer.invoke("caisheng:capture-voice-media",{muteOnly:true});muteAcquired=true;
                         const control = voiceTrigger.closest?.('button,[role="button"]') || voiceTrigger, rect = control.getBoundingClientRect();
-                        let captured = null;
-                        try { if(!e.querySelector("audio[src],audio source[src]"))captured = await ipcRenderer.invoke("caisheng:capture-voice-media", { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }); } catch {}
-                        let bytes, mimeType;
-                        if (captured?.ok && captured.bytes?.length) bytes = new Uint8Array(captured.bytes), mimeType = captured.mimeType || "audio/ogg";
-                        else {
-                            const audio = await automaticallyLoadVoiceAudio(e, voiceTrigger), blob = await fetchVoiceBlob(audio);
-                            bytes = new Uint8Array(await blob.arrayBuffer()), mimeType = blob.type || audio.getAttribute("type") || "audio/ogg";
+                        const player=e.querySelector("audio"), playing=[...document.querySelectorAll("audio")].filter(a=>!a.paused && (a.currentSrc||a.src));
+                        const hasPause=e.querySelector('button[aria-label*="pause" i],button[aria-label*="暂停"],[data-icon*="audio-pause" i],[data-icon*="ptt-pause" i]');
+                        const current=player&&(player.currentSrc||player.src||player.querySelector("source[src]")) ? player : (hasPause && playing.length===1 ? playing[0] : null);
+                        const beforeCapture=new Map([...document.querySelectorAll("audio")].map(a=>[a,a.currentSrc||a.src]));
+                        let captured=null,bytes,mimeType;
+                        if(!current)try{captured=await ipcRenderer.invoke("caisheng:capture-voice-media",{x:rect.left+rect.width/2,y:rect.top+rect.height/2})}catch{}
+                        if(captured?.ok && captured.bytes?.length){bytes=new Uint8Array(captured.bytes);mimeType=captured.mimeType||"audio/ogg"}
+                        else{
+                            const audio=current || await automaticallyLoadVoiceAudio(e,voiceTrigger,beforeCapture),blob=await fetchVoiceBlob(audio);
+                            bytes=new Uint8Array(await blob.arrayBuffer());mimeType=blob.type||audio.getAttribute("type")||"audio/ogg";
                         }
                         const extension = /webm/iu.test(mimeType) ? "webm" : /mp4|m4a/iu.test(mimeType) ? "m4a" : /mpeg|mp3/iu.test(mimeType) ? "mp3" : /wav/iu.test(mimeType) ? "wav" : "ogg";
+                        await releaseMute();
+                        if(!sameRow())return;
+                        stage="转写";
                         const result = await ipcRenderer.invoke("caisheng:transcribe-audio", { bytes, mimeType, fileName: `voice.${extension}` });
-                        voice.textContent = "翻译中…";
-                        const translated = await translateVoiceText(result.text);
+                        if(!sameRow())return;
+                        savedTranscript=String(result?.text||"").trim();if(!savedTranscript)throw Error("服务未返回文字");
+                        transcriptLine=document.createElement("div");transcriptLine.className="haituo-voice-transcript";
+                        transcriptLine.textContent="原文："+savedTranscript;voice.before(transcriptLine);
+                        }
+                        stage="翻译";voice.textContent = "翻译中…";
+                        const result={text:savedTranscript},translated = await translateVoiceText(savedTranscript,e);
+                        if(!sameRow())return;
                         const output = document.createElement("div"), transcript = document.createElement("div"), translation = document.createElement("div"), voiceActions = document.createElement("span");
                         output.className = "haituo-voice-result", Object.assign(output.style, { display: "grid", gap: "5px", width: "100%", maxWidth: "420px", boxSizing: "border-box", marginTop: "7px", padding: "9px 11px", borderRadius: "10px", background: "rgba(255,255,255,.46)", border: "1px solid rgba(127,127,127,.22)", userSelect: "text", cursor: "text", whiteSpace: "pre-wrap", overflowWrap: "anywhere", lineHeight: "1.45" }), transcript.textContent = `原文：${result.text}`, translation.textContent = `译文：${translated}`;
                         Object.assign(voiceActions.style, { display: "flex", alignItems: "center", gap: "4px", whiteSpace: "nowrap", width: "max-content", marginTop: "3px", marginRight: "34px", transform: "translateY(-1px)", userSelect: "none" }), voiceActions.append(translationAction("原文", "复制语音转写原文", event => {
@@ -1703,16 +1773,15 @@ function haituoInstallMessageScanner() {
                         }, "📄"), translationAction("译文", "复制语音译文", event => {
                             copyTranslationText(translated, "译文");
                         }, "🌐")), output.append(transcript, translation, voiceActions);
-                        voice.replaceWith(output);
+                        transcriptLine?.remove();voice.replaceWith(output);
                     } catch (error) {
-                        voice.disabled = !1, voice.textContent = "失败，点击重试", voice.title = error instanceof Error ? error.message : "语音翻译失败", toast(error instanceof Error ? error.message : "语音识别失败", !0);
+                        if(!sameRow())return;
+                        const raw=String(error?.message||error||""),status=raw.match(/HTTP\s+(\d{3})/i)?.[1];
+                        const reason=status ? "HTTP "+status : /API Key|密钥/u.test(raw) ? "请检查转写或翻译服务的密钥设置" : /timeout|超时|aborted/iu.test(raw) ? "请求超时" : stage==="获取语音" ? "未取得完整音频" : "服务未返回有效结果";
+                        voice.disabled=false;voice.textContent=stage+"失败："+reason+"，点击重试";voice.title=voice.textContent;
+
                     } finally {
-                        if(muteAcquired){
-                            const pause=e.querySelector('button[aria-label*="pause" i],button[aria-label*="暂停"],[data-icon*="audio-pause" i],[data-icon*="ptt-pause" i]');
-                            try{(pause?.closest('button,[role="button"]')||pause)?.click()}catch{}
-                            await webFrame.executeJavaScript(`(()=>{document.querySelectorAll('audio,video').forEach(media=>{try{media.pause()}catch{}})})()`).catch(()=>{});
-                            await ipcRenderer.invoke("caisheng:capture-voice-media",{muteOnly:false}).catch(()=>{});
-                        }
+                        await releaseMute();
                     }
                 }, voiceMount.append(voice);
             }
@@ -1727,7 +1796,7 @@ function haituoInstallMessageScanner() {
         for (const e of visibleMessages) {
             if(!haituoMessageTranslationOn(e)){
                 e.querySelectorAll('.haituo-wa-message-translation,.haituo-wa-translation-error').forEach(node=>node.remove());
-                for(const key of ['haituoTranslationDone','haituoTranslationPending','haituoTranslationRetryAt','haituoAttachmentMiss'])delete e.dataset[key];
+                for(const key of ['haituoTranslationDone','haituoTranslationPending','haituoTranslationRetryAt','haituoTranslationRetryCount','haituoAttachmentMiss'])delete e.dataset[key];
                 continue;
             }
             // One chat bubble is one translation job. Nested selectable spans and
@@ -1740,41 +1809,47 @@ function haituoInstallMessageScanner() {
                 continue;
             }
             const candidates = [ ...e.querySelectorAll(textRootSelector) ]
-                .filter(node => node instanceof HTMLElement && !isQuoted(node) && !node.closest(".haituo-wa-message-translation,.haituo-voice-result,.haituo-wa-translation-error"));
-            const roots = candidates.filter(node => !candidates.some(parent => parent !== node && parent.contains(node)));
+                .filter(node => node instanceof HTMLElement && (!isWhatsApp()||node.closest("[data-id]")===e) && !isQuoted(node) && !node.closest(".haituo-wa-message-translation,.haituo-voice-result,.haituo-wa-translation-error"));
+            const bodies=isWhatsApp()?candidates.filter(node=>node.matches('.selectable-text,[data-testid="selectable-text"],[data-testid="msg-text"],[data-testid="conversation-text"]')):[];
+            const sourceNodes=bodies.length?bodies:candidates;
+            const roots = sourceNodes.filter(node => !sourceNodes.some(parent => parent !== node && parent.contains(node)));
             const n = roots.map(node => {
-                if (!node.querySelector(quoteSelector)) return node.innerText?.trim() || "";
-                const copy=node.cloneNode(true);copy.querySelectorAll(quoteSelector).forEach(quote=>quote.remove());
+                const exclude=quoteSelector+",.haituo-wa-message-translation,.haituo-wa-translation-error,.haituo-voice-result";
+                if (!node.querySelector(exclude)) return node.innerText?.trim() || "";
+                const copy=node.cloneNode(true);copy.querySelectorAll(exclude).forEach(quote=>quote.remove());
                 return copy.textContent?.trim() || "";
             }).filter(Boolean).join("\n\n").trim();
             if (!n || /^\d{1,2}:\d{2}$/.test(n) || /^https?:\/\/\S+$/iu.test(n)) continue;
             const messageId = haituoWebMessageId(e);
             if(haituoLocalBilingualView && haituoLocalChatConversation(messageId)) localRecords.push({id:messageId,source:n,metadata:e.querySelector('[data-pre-plain-text]')?.getAttribute('data-pre-plain-text') || ``});
             if (!webTranslationActive()) continue;
-            if (e.dataset.haituoTranslationSource !== n || e.dataset.haituoTranslationMessageId !== (messageId || "") || e.dataset.haituoTranslationTarget !== haituoMessageTarget(n) || e.dataset.haituoTranslationConversation !== conversationScope()) {
+            if (e.dataset.haituoTranslationSource !== n || e.dataset.haituoTranslationMessageId !== (messageId || "") || e.dataset.haituoTranslationTarget !== haituoMessageTarget(n,e) || e.dataset.haituoTranslationConversation !== conversationScope()) {
                 e.querySelectorAll(".haituo-wa-message-translation").forEach(node => node.remove());
                 e.dataset.haituoTranslationSource = n;
                 e.dataset.haituoTranslationMessageId = messageId || "";
-                e.dataset.haituoTranslationTarget = haituoMessageTarget(n);
+                e.dataset.haituoTranslationTarget = haituoMessageTarget(n,e);
                 e.dataset.haituoTranslationConversation = conversationScope();
                 delete e.dataset.haituoTranslationPending;
                 delete e.dataset.haituoTranslationRetryAt;
                 delete e.dataset.haituoAttachmentMiss;
+                delete e.dataset.haituoTranslationRetryCount;
                 delete e.dataset.haituoTranslationDone;
             }
             const mount = haituoWhatsAppTranslationMount(e, roots);
             if (e.dataset.haituoTranslationDone === "1" && (haituoLocalBilingualView?.isActive() || e.querySelector(".haituo-wa-message-translation"))) continue;
-            const memoKey=sessionKey(n,haituoMessageTarget(n));
+            const memoKey=sessionKey(n,haituoMessageTarget(n,e));
             const memoHit=isWhatsApp()&&sessionTranslations.has(memoKey);
             // Virtual rows retain data-* flags after their child DOM is replaced.
             // A memory hit repairs missing DOM regardless of pending/retry flags.
-            if (!memoHit && (e.dataset.haituoTranslationPending === "1" || Number(e.dataset.haituoTranslationRetryAt || 0) > Date.now())) continue;
+            if(!memoHit && e.dataset.haituoTranslationPending==="1")continue;
+            const due=Number(e.dataset.haituoTranslationRetryAt||0);
+            if(!memoHit && due>Date.now()){if(Number.isFinite(due))retryAt(due);continue}
             e.dataset.haituoTranslationPending = "1";
             if (!mount || !e.contains(mount)) {
                 delete e.dataset.haituoTranslationPending;
                 continue;
             }
-            translationTargets.push({ e, t: e, n, mount, messageId, target:haituoMessageTarget(n), memoKey:sessionKey(n,haituoMessageTarget(n)),conversation:conversationScope(), attachmentOnly: false,policyEpoch:haituoTranslationPolicyEpoch });
+            translationTargets.push({ e, t: e, n, mount, messageId, target:haituoMessageTarget(n,e), memoKey:sessionKey(n,haituoMessageTarget(n,e)),conversation:conversationScope(), attachmentOnly: false,policyEpoch:haituoTranslationPolicyEpoch });
         }
         if(haituoLocalBilingualView && localRecords.length) await haituoLocalBilingualView.observe(localRecords,visibleMessages);
         const applyTranslation = item => {
@@ -1791,10 +1866,10 @@ function haituoInstallMessageScanner() {
                         status = document.createElement('button'); status.type = 'button';
                         status.className = 'haituo-wa-translation-error';
                         Object.assign(status.style,{display:'block',color:'inherit',background:'transparent',border:'0',padding:'5px 0',cursor:'pointer',fontSize:'12px'});
-                        status.onclick = event => { event.preventDefault(); event.stopPropagation(); delete e.dataset.haituoTranslationRetryAt; scan(); };
+                        status.onclick = event => { event.preventDefault(); event.stopPropagation(); delete e.dataset.haituoTranslationRetryAt; delete e.dataset.haituoTranslationRetryCount; scan(); };
                         mount.append(status);
                     }
-                    status.textContent = '翻译失败，自动重试中 · 点击重试'; status.title = item.error;
+                    status.textContent = Number.isFinite(Number(e.dataset.haituoTranslationRetryAt))?'翻译失败，自动重试中 · 点击重试':'翻译失败 · 点击重试'; status.title = item.error;
                 } else status?.remove();
             }
             if (!t || !r || !e.isConnected || !t.isConnected || !mount?.isConnected || !e.contains(mount) || e.dataset.haituoTranslationSource !== n || e.querySelector(".haituo-wa-message-translation")) return;
@@ -1846,7 +1921,7 @@ function haituoInstallMessageScanner() {
                     const a = t.currentTarget;
                     a.disabled = !0, a.textContent = "…";
                     try {
-                        const result=await translateMessage(n,!0,item.messageId);if(isWhatsApp())sessionTranslations.set(item.memoKey,result);translationText.textContent=formatMessageParagraphs(n,result);a.textContent="✨";
+                        const result=await translateMessage(n,!0,item.messageId,false,item.target);if(!haituoCurrentWebMessage(item)||item.conversation!==conversationScope()||!e.contains(translationText)||!haituoMessageTranslationOn(e))return;if(isWhatsApp())sessionTranslations.set(item.memoKey,result);translationText.textContent=formatMessageParagraphs(n,result);a.textContent="✨";
                     } catch (e) {
                         toast(e instanceof Error ? e.message : "智能重新翻译失败", !0), a.textContent = "✨";
                     } finally {
@@ -1864,10 +1939,12 @@ function haituoInstallMessageScanner() {
         const worker = async () => {
             while (queueIndex < queue.length) {
                 const item = queue[queueIndex++];
-                if(scrolling){delete item.t.dataset.haituoTranslationPending;continue}
+                await reserve();
+                try{
+                if(scrolling||!haituoCurrentWebMessage(item)||!onScreen(item)||item.conversation!==conversationScope()){if(haituoCurrentWebMessage(item))delete item.t.dataset.haituoTranslationPending;continue}
                 if(!haituoMessageTranslationOn(item.e)||item.policyEpoch!==haituoTranslationPolicyEpoch){delete item.t.dataset.haituoTranslationPending;continue}
                 try {
-                    item.r = await translateMessage(item.n, !1, item.messageId, item.attachmentOnly);
+                    item.r = await translateMessage(item.n, !1, item.messageId, item.attachmentOnly, item.target);
                     if(isWhatsApp()&&item.r)sessionTranslations.set(item.memoKey,item.r);
                     if (item.policyEpoch===haituoTranslationPolicyEpoch && haituoCurrentWebMessage(item)) {
                         item.t.dataset.haituoTranslationDone = "1";
@@ -1877,12 +1954,13 @@ function haituoInstallMessageScanner() {
                     }
                 } catch (error) {
                     item.error = error instanceof Error ? error.message : String(error);
-                    const retry = Math.min(3, Number(item.t.dataset.haituoTranslationRetryCount || 0) + 1);
-                    if (item.policyEpoch===haituoTranslationPolicyEpoch && haituoCurrentWebMessage(item)) item.t.dataset.haituoTranslationRetryCount = String(retry), item.t.dataset.haituoTranslationRetryAt = String(Date.now() + [ 0, 600, 1500, 3500 ][retry]);
+                    const retry = Number(item.t.dataset.haituoTranslationRetryCount || 0) + 1;
+                    if (item.policyEpoch===haituoTranslationPolicyEpoch && haituoCurrentWebMessage(item)) item.t.dataset.haituoTranslationRetryCount = String(retry), item.t.dataset.haituoTranslationRetryAt = String(retry<=3?Date.now() + [ 0, 600, 1500, 3500 ][retry]:Infinity), retryAt(Number(item.t.dataset.haituoTranslationRetryAt));
                 } finally {
                     if (item.policyEpoch===haituoTranslationPolicyEpoch && haituoCurrentWebMessage(item)) delete item.t.dataset.haituoTranslationPending;
                 }
                 applyTranslation(item);
+                }finally{release()}
             }
         };
         regionScanBusy = !1;
@@ -1934,9 +2012,18 @@ else document.addEventListener('DOMContentLoaded',haituoObserveTranslatorLayout,
 
 // HAITUO_CHAT_PREVIEW_START
 function haituoInstallChatHoverPreview({ document, window, translate, delayMs = 650 }) {
-    const rows = isTelegram()
-        ? '.chatlist .chatlist-chat,.chatlist-chat,.chatlist a[href],[class*="chatlist-chat"]'
-        : '#pane-side [role="row"],#pane-side [role="listitem"],#pane-side [data-testid="cell-frame-container"],[data-testid="chat-list"] [role="row"],[aria-label="Chat list"] [role="row"],[aria-label="聊天列表"] [role="row"]';
+    const wa = !isTelegram();
+    const waLists = '#pane-side,#side,[data-testid="drawer-left"],[data-testid="chat-list"],[aria-label="Chat list"],[aria-label="聊天列表"],[data-testid*="archiv" i],[aria-label*="Archived" i],[aria-label*="归档"]';
+    const waRow = '[role="row"],[role="listitem"],[data-testid="chat-list-item"],[data-testid="cell-frame-container"]';
+    // Archived chats can be a separate drawer, alongside the still-mounted inbox.
+    // Its chat cells may be identifiable even if the drawer has no accessible name.
+    const rows = wa ? ':is('+waLists+') :is('+waRow+'),[data-testid="cell-frame-container"],[data-testid="chat-list-item"]'
+        : '.chatlist .chatlist-chat,.chatlist-chat,.chatlist a[href],[class*="chatlist-chat"],#LeftColumn .ListItem.Chat,#LeftColumn .chat-item-clickable,.chatlist [data-peer-id]';
+    function rowAt(el){
+        const item=el?.closest?.(rows);if(!item||!wa||!item.matches)return item;
+        if(item.closest('#main,[data-testid="conversation-panel-wrapper"]'))return null;
+        return item.closest('[role="row"],[role="listitem"]')||item;
+    }
     const cache = new Map(), pending = new Map(), nativeTitles = new Map();
     let active, snapshot, timer, popup, sequence = 0, observer;
     const textOf = node => {
@@ -1947,8 +2034,8 @@ function haituoInstallChatHoverPreview({ document, window, translate, delayMs = 
     };
     function read(row) {
         if (isTelegram()) {
-            const name = String(row.querySelector('.peer-title')?.textContent || '').replace(/\u200e|\u200f/gu, '').trim();
-            const node = row.querySelector('.row-subtitle,.subtitle,.dialog-subtitle,[class*="subtitle" i]');
+            const name = String(row.querySelector('.peer-title,.fullName,.chat-title,.title h3')?.textContent || '').replace(/\u200e|\u200f/gu, '').trim();
+            const node = row.querySelector('.last-message,.last-message-summary,.row-subtitle,.subtitle,.dialog-subtitle,[class*="subtitle" i]');
             const text = String(node?.textContent || '').replace(/\u200e|\u200f/gu, '').trim();
             if (!name || !text) return null;
             // 草稿与"正在输入"属于未发送内容，不进悬停翻译。
@@ -1960,7 +2047,12 @@ function haituoInstallChatHoverPreview({ document, window, translate, delayMs = 
         const secondary = row.querySelector('[data-testid="cell-frame-secondary"], [data-testid="chat-list-subtitle"]');
         let node = [...nativeTitles.keys()].find(el => secondary?.contains(el)) || secondary?.querySelector('span[title],span[dir="auto"],[dir="auto"]') || secondary;
         if (!node) node = [...row.querySelectorAll('span[title]'),...nativeTitles.keys()].filter(el => row.contains(el) && el !== heading && !heading?.contains(el) && textOf(el) !== name && !/^\d{1,2}:\d{2}$|^\d+$/u.test(textOf(el))).at(-1);
+        if (!node) node = [...row.querySelectorAll('[dir="auto"],[dir="ltr"]')].filter(el =>
+            !el.contains(heading) && el !== heading && !heading?.contains(el) && !el.querySelector('[dir]') &&
+            !el.closest('time,[data-icon],[data-testid="cell-frame-title"],[data-testid="cell-frame-primary"]') &&
+            textOf(el) && textOf(el)!==name && !/^\d+(?:[:.]\d+)?$/u.test(textOf(el))).at(-1);
         const text = textOf(node);
+        if (/^(?:草稿[:：]|Draft:|正在输入|typing…)/iu.test(text)) return null;
         return text ? { text, name, node, key: name + '\0' + text } : null;
     }
     const valid = (row, data, id) => sequence === id && active === row && row.isConnected && read(row)?.key === data.key;
@@ -2011,7 +2103,7 @@ function haituoInstallChatHoverPreview({ document, window, translate, delayMs = 
         const match = labels.match(/(?:unread|未读)[^\d]{0,16}(\d{1,4})/iu) || labels.match(/(\d{1,4})[^\d]{0,16}(?:unread|未读)/iu);
         if (match && Number(match[1]) > 0) return Number(match[1]);
         let seen = false;
-        for (const el of row.querySelectorAll('[data-testid="icon-unread-count"],[data-icon="unread-count"],[aria-label*="unread" i],[aria-label*="未读" i]')) {
+        for (const el of row.querySelectorAll('[data-testid="icon-unread-count"],[data-icon="unread-count"],[aria-label*="unread" i],[aria-label*="未读" i],[data-testid="unread-count"],[data-testid="unread-badge"],[data-testid="cell-frame-unread-count"]')) {
             const text = String(el.textContent || '').trim().replace(/[^\d]/gu, '');
             seen = true;
             const count = Number(text);
@@ -2042,8 +2134,36 @@ function haituoInstallChatHoverPreview({ document, window, translate, delayMs = 
         return { texts: texts.filter(Boolean), unread, missing: unread > texts.length ? unread - texts.length : 0 };
     }
     let observedList, listObserver, rootObserver, scanTimer;
+    function collect(row) {
+        const data=read(row);if(!data)return;
+        const unread=unreadCount(row);
+        if(unread>0)remember(row,data,unread);
+        else if(history.delete(chatKey(row,data.name)))saveHistory();
+    }
+    if(wa && document.documentElement){
+        // Process each DOM delivery before the next message replaces its snippet.
+        // Only walk added subtrees; a translation or a change in the open chat
+        // must not trigger a scan of every conversation.
+        const processChanges=records=>{
+            const changed=new Set();
+            const add=el=>{const r=rowAt(el);if(r?.isConnected)changed.add(r)};
+            for(const rec of records){
+                const el=rec.target.nodeType===1?rec.target:rec.target.parentElement;
+                const row=rowAt(el);if(row?.isConnected){changed.add(row);continue}
+                if(el?.closest?.('#main,#haituo-whatsapp-chat-preview,[data-testid="conversation-panel-wrapper"]'))continue;
+                for(const n of rec.addedNodes||[]){
+                    if(n.nodeType!==1||!n.isConnected||n.id==='haituo-whatsapp-chat-preview')continue;
+                    add(n);for(const r of n.querySelectorAll(rows))add(r);
+                }
+            }
+            for(const r of changed)collect(r);
+        };
+        rootObserver=new window.MutationObserver(processChanges);
+        rootObserver.observe(document.documentElement,{childList:true,characterData:true,subtree:true,attributes:true,attributeFilter:['aria-label','title','data-id','data-testid','data-chat-id','data-peer-id']});
+        for(const r of new Set([...document.querySelectorAll(rows)].map(rowAt).filter(Boolean)))collect(r);
+    } else {
     function scanList() {
-        const list = document.querySelector(isTelegram() ? '.chatlist' : '#pane-side,[aria-label="Chat list"],[aria-label="聊天列表"]');
+        const list = document.querySelector(isTelegram() ? '.chatlist,#LeftColumn' : '#pane-side,[data-testid="chat-list"],[aria-label="Chat list"],[aria-label="聊天列表"]');
         if (!list) return;
         for (const row of list.querySelectorAll(rows)) {
             const data = read(row);
@@ -2056,7 +2176,7 @@ function haituoInstallChatHoverPreview({ document, window, translate, delayMs = 
     const scheduleScan = () => { if (!scanTimer) scanTimer = setTimeout(() => { scanTimer = undefined; scanList(); }, 150); };
     if (document.documentElement) {
         rootObserver = new window.MutationObserver(() => {
-            const list = document.querySelector(isTelegram() ? '.chatlist' : '#pane-side,[aria-label="Chat list"],[aria-label="聊天列表"]');
+            const list = document.querySelector(isTelegram() ? '.chatlist,#LeftColumn' : '#pane-side,[data-testid="chat-list"],[aria-label="Chat list"],[aria-label="聊天列表"]');
             if (list && list !== observedList) {
                 listObserver?.disconnect();
                 listObserver = new window.MutationObserver(scheduleScan);
@@ -2067,6 +2187,8 @@ function haituoInstallChatHoverPreview({ document, window, translate, delayMs = 
         });
         rootObserver.observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['aria-label'] });
         scheduleScan();
+    }
+
     }
 
     function position() {
@@ -2140,6 +2262,10 @@ function haituoInstallChatHoverPreview({ document, window, translate, delayMs = 
         if (!valid(row,data,id)) return;
         const messages = messagesFor(row, data);
         const boxes = create(data, messages);
+        if (isTelegram() && settings.telegramTranslationEnabled !== true) {
+            for (const box of boxes) box.textContent='未开启 Telegram 翻译';
+            position();return;
+        }
         for (let i = 0; i < messages.texts.length; i += 1) {
             const text = messages.texts[i];
             if (cache.has(text)) { boxes[i].textContent = cache.get(text); position(); continue; }
@@ -2168,16 +2294,17 @@ function haituoInstallChatHoverPreview({ document, window, translate, delayMs = 
     }
     function start(row) {
         const data=read(row); if(!data){hide();return;}
-        if(active===row && snapshot?.key===data.key)return;
-        hide();active=row;snapshot=data;const id=sequence;
+        const count=wa?unreadCount(row):0;
+        if(active===row && snapshot?.key===data.key && snapshot.count===count)return;
+        hide();active=row;snapshot={...data,count};const id=sequence;
         observer=new window.MutationObserver(() => {
             if(!row.isConnected){hide();return;}
-            if(read(row)?.key!==snapshot?.key)start(row);
+            if(read(row)?.key!==snapshot?.key || (wa && unreadCount(row)!==snapshot?.count))start(row);
         });
         observer.observe(row,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['title','aria-label','data-id']});
         timer=setTimeout(() => load(row,data,id),delayMs);
     }
-    const over=e=>{const row=e.target?.closest?.(rows);if(row)start(row);};
+    const over=e=>{const row=rowAt(e.target);if(row)start(row);};
     const out=e=>{if(active && !active.contains(e.relatedTarget) && !popup?.contains(e.relatedTarget))hide();};
     const close=e=>{if(!popup?.contains(e.target))hide();};
     const key=e=>{if(e.key==='Escape')hide();};
@@ -2190,14 +2317,74 @@ function haituoInstallChatHoverPreview({ document, window, translate, delayMs = 
 }
 // HAITUO_CHAT_PREVIEW_END
 
+// A genuine right click in a chat uses that guest's native menu, even when
+// WhatsApp handles contextmenu itself. The page cannot access Electron IPC.
+function haituoMessageContext(event) {
+    if (!event.isTrusted || !isWhatsApp() || event.defaultPrevented) return;
+    const target=event.target, where=target?.closest?.('#main,[data-testid="conversation-panel-wrapper"],[data-testid="media-viewer"],[data-testid="media-viewer-modal"],[role="dialog"]');
+    if(!where || target.closest('input,textarea,[contenteditable]:not([contenteditable="false"]),[role="menu"],[role="menuitem"]'))return;
+    const bubble=target.closest('[data-id],.message-in,.message-out');
+    const protectedMedia='[data-testid*="view-once" i],[data-icon*="view-once" i],[data-testid*="viewonce" i],[data-icon*="viewonce" i]';
+    if(target.closest(protectedMedia)||(bubble||where).querySelector(protectedMedia))return;
+    const before=haituoRightPress;haituoRightPress=null;
+    // Chromium can collapse a partial selection during its native right-button handling.
+    // Only reuse this physical press in the same bubble and at the same point.
+    const held=before && before.bubble===bubble && before.area===where && before.doc===target.ownerDocument &&
+        performance.now()-before.at<1800 && Math.abs(before.x-event.clientX)<=3 && Math.abs(before.y-event.clientY)<=3;
+    const selected=haituoSelectionAt(event)||(held?before.text:'');
+    const img=target.closest('img'),photo=!selected&&img && img.naturalWidth>32 && (bubble || where.matches('[data-testid*="media-viewer"]') || where.querySelector('[data-testid*="media-viewer"]')) && !img.closest('[data-testid*="avatar"],[data-testid*="sticker"],[data-testid*="emoji"]');
+    const selector='[data-testid="msg-text"],[data-testid="selectable-text"],.copyable-text .selectable-text,.selectable-text';
+    const source=bubble?.querySelector(selector);
+    const more=bubble?.querySelector('[data-testid="msg-menu"],[data-icon="down-context"],[data-icon="down-context-filled"]')?.closest('button,[role="button"]');
+    if(!selected&&!photo&&(!source||!source.contains(target)||target.closest('a,[role="link"],button,[role="button"]')))return;
+    let text=selected;
+    if(!selected&&!photo){const clean=source.cloneNode(true);for(const n of clean.querySelectorAll('time,[data-testid="msg-meta"],[aria-hidden="true"],[data-haituo-translation],.haituo-wa-message-translation,.haituo-message-translation'))n.remove();
+      // innerText preserves the line breaks, including <br>. Never copy sender/timestamp siblings.
+      if(clean.childElementCount){for(const br of clean.querySelectorAll('br'))br.replaceWith('\n')}
+      text=clean.textContent||'';}
+    if(!photo&&(!text.trim()||text.length>200000))return;
+    const x=Math.round(event.clientX),y=Math.round(event.clientY);
+    event.preventDefault();event.stopPropagation();
+    const kind=photo?'image':selected?'selection':'message';
+    ipcRenderer.invoke('haituo:wa-copy-menu',{kind,text:photo?'':text,x,y,more:!!more}).then(action=>{
+      if(action==='more'&&more?.isConnected&&bubble?.contains(more))more.click();
+      // Recheck the exact image after the asynchronous menu. React may have
+      // recycled the bubble or the user may have scrolled while the menu was open.
+      if(action==='image'&&img.isConnected&&document.elementFromPoint(x,y)===img)
+        ipcRenderer.send('haituo:wa-copy-image',{x,y});
+    }).catch(()=>{});
+}
+let haituoRightPress=null;
+function haituoSelectionAt(e){
+    const s=window.getSelection();if(!s||s.isCollapsed||!s.rangeCount)return '';
+    for(let i=0;i<s.rangeCount;i++){
+        const r=s.getRangeAt(i);
+        if(!r.intersectsNode(e.target))continue;
+        for(const rect of r.getClientRects())
+            if(e.clientX>=rect.left && e.clientX<rect.right && e.clientY>=rect.top && e.clientY<rect.bottom)
+                return s.toString();
+    }
+    return '';
+}
+window.addEventListener('pointerdown',e=>{
+    haituoRightPress=null;
+    if(!e.isTrusted||e.button!==2||!isWhatsApp())return;
+    const area=e.target.closest?.('#main,[data-testid="conversation-panel-wrapper"],[data-testid="media-viewer"],[data-testid="media-viewer-modal"],[role="dialog"]');
+    if(!area)return;
+    const text=haituoSelectionAt(e);
+    if(text && text.length<=200000)haituoRightPress={text,area,bubble:e.target.closest('[data-id],.message-in,.message-out'),doc:e.target.ownerDocument,x:e.clientX,y:e.clientY,at:performance.now()};
+},true);
+window.addEventListener('blur',()=>{haituoRightPress=null});
+window.addEventListener('contextmenu',haituoMessageContext,true);
+
 function haituoChatPreviewWanted() {
-    return location.hostname === 'web.whatsapp.com' || (isTelegram() && settings.telegramTranslationEnabled === !0);
+    return location.hostname === 'web.whatsapp.com' || isTelegram();
 }
 
 function haituoSyncChatPreview() {
     if (haituoChatPreviewWanted()) {
         if (!window.__haituoChatPreview) window.__haituoChatPreview = haituoInstallChatHoverPreview({ document, window,
-            translate: text => ipcRenderer.invoke('caisheng:translate', { text, targetLanguage:'zh-CN', provider:settings.chatTranslationProvider || 'google-free', purpose:'chat' })
+            translate: text => ipcRenderer.invoke('caisheng:translate', { text, targetLanguage:haituoMessageTarget(), provider:settings.chatTranslationProvider || 'google-free', purpose:'chat' })
         });
     } else if (window.__haituoChatPreview) {
         window.__haituoChatPreview.destroy();
