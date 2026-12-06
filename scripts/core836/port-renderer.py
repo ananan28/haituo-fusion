@@ -22,12 +22,12 @@ if len(src) != size or hashlib.sha256(src).hexdigest() != digest:
     sys.exit('Unexpected upstream Signal preload')
 begin = b'            caishengIsChildProfile:'
 end = b'            async getLocalizedEmojiList(e)'
-anchor = b'timers:new Te,Emojify:be,async getLocalizedEmojiList(e)'
+anchor = b'mt={...dt,i18n:Ne,Emojify:_e,async getLocalizedEmojiList(e)'
 if any(OLD.count(m) != 1 for m in (begin, end)) or src.count(anchor) != 1 or b'caishengIsChildProfile:' in src:
     sys.exit('Non-unique or changed renderer entry point')
-api = OLD[OLD.index(begin):OLD.index(end)]
-if b'u=require(`electron`)' not in src or b'setIsCallActive(e){u.ipcRenderer.send(' not in src:
-    sys.exit('8.36 Electron binding changed')
+api = OLD[OLD.index(begin):OLD.index(end)].replace(b'u.ipcRenderer',b'd.ipcRenderer')
+if b'd=require(`electron`)' not in src or b'restartApp:()=>d.ipcRenderer.send(`restart`)' not in src:
+    sys.exit('Verified beta Electron binding changed')
 out = ROOT / '.build/core-port/candidate' / REL
 out.parent.mkdir(parents=True, exist_ok=True)
 with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
