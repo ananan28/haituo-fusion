@@ -24,11 +24,11 @@ async function phase(dir,version,readOnly=false){
   const bundle=path.join(dest,'海拓.app');try{if(fs.existsSync(bundle))fs.renameSync(bundle,path.join(root,'previous.app'));run('ditto',[path.join(mnt,'海拓.app'),bundle])}finally{run('hdiutil',['detach',mnt])}
   exe=require('./boot-smoke.cjs').resolveRuntime(bundle,'darwin').binary;
  }else{run(file,['/S','/D='+dest]);exe=path.join(dest,'海拓.exe')}
- witness(version+' prelaunch');const proc=cp.spawn(exe,['--remote-debugging-address=127.0.0.1','--remote-debugging-port=19347'],{stdio:'ignore'});let done=false;
+ witness(version+' prelaunch');console.log('Starting installed app',version,readOnly?'reopen':'first launch');const proc=cp.spawn(exe,['--remote-debugging-address=127.0.0.1','--remote-debugging-port=19347'],{stdio:'ignore'});let done=false;
  proc.once('exit',()=>done=true);
  try{
   const {listing,connect,until,close}=require('./signals-native.cjs');
-  const page=await until(async()=>{try{return (await listing())[0]}catch{return null}},90000,'Installed app did not open');const client=await connect(page);
+  const page=await until(async()=>{try{return (await listing())[0]}catch{return null}},90000,'Installed app did not open');console.log('Main page ready',version);const client=await connect(page);
   const ctx=await until(()=>client.ownContext(),45000,'Installed preload unavailable');
   const ev=async expr=>{const r=await client.rpc('Runtime.evaluate',{contextId:ctx,expression:expr,awaitPromise:true,returnByValue:true});assert.ok(!r.exceptionDetails,'Renderer call failed');return r.result.value};
   if(version==='1.8.5'&&!readOnly){
@@ -41,8 +41,8 @@ async function phase(dir,version,readOnly=false){
   assert.ok(done,'Normal app Quit did not finish before update');
   witness(version==='1.8.5'?'old-closed':'new-closed');console.log(version,'installed in same directory: original settings and browser storage readable');
  }finally{
-  if(!done){if(mac)proc.kill('SIGTERM');else cp.spawnSync('taskkill',['/PID',String(proc.pid),'/T','/F'],{stdio:'ignore'});}
-  for(let i=0;!done&&i<100;i++)await sleep(100);assert.ok(done,'Previous app still running');
+  require('./signals-native.cjs').close();if(!done){if(mac)proc.kill('SIGTERM');else cp.spawnSync('taskkill',['/PID',String(proc.pid),'/T','/F'],{stdio:'ignore'});}
+  for(let i=0;!done&&i<100;i++)await sleep(100);if(!done){proc.kill('SIGKILL');throw Error('Installed app did not exit')}
  }
 }
 (async()=>{await phase(path.join(cwd,'.build/old185'),'1.8.5');await phase(path.join(cwd,'.build/old185'),'1.8.5',true);await phase(path.join(cwd,'.build/core836-final'),'1.8.10')})().catch(e=>{console.error(e.message);process.exitCode=1});
