@@ -1,248 +1,249 @@
 {
- "base": "acba10a49ebf7039f22a631a29417d5ff8862da8",
- "signal": "8.38.0-beta.1",
- "upstream": {
-  "bundles/chunks/AxoButton.dom-CY7dq8aJ.js": [
-   32033,
-   "d6dc13bea3ebea1e8229e2e6beb640b85e999acb972d6f553d8dfdb04c9a631b"
-  ],
-  "bundles/chunks/AxoTheme.dom-D02aOe98.js": [
-   780,
-   "7f65d70a8bfb9407cac0762ca3dd4fa2ee5c43b1b23e94c151c573e4e710872e"
-  ],
-  "bundles/chunks/Button.dom-CWTfcdgw.js": [
-   40324,
-   "40e413196f6c306b2ba7721ed546250ddd73dd41aa87f78a17286aecbd315b2f"
-  ],
-  "bundles/chunks/Reactions.std-COywZXzQ.js": [
-   119470,
-   "0897ea6387833df8500aed8f75e40977e0985918dde1b0bd234f880591129fb3"
-  ],
-  "bundles/chunks/chunk-DzJ5_V0X.js": [
-   1340,
-   "61f7633c80222d10699a2149bca86707e4268630aa04bd6650262a80401714b1"
-  ],
-  "bundles/chunks/config.main-D95Pf4oI.js": [
-   47947,
-   "45d87977f8015a22c7c64e94996b6603a112c152c1442095f830d5592138b155"
-  ],
-  "bundles/chunks/errors.std-7sZchtic.js": [
-   640,
-   "54965c8d3a9e5f34f855910cb437d2ab2d006ed7d94a5fe506d9ed3f20a32ff6"
-  ],
-  "bundles/chunks/log.std-DgdL2tWA.js": [
-   82055,
-   "320530543e1bcd26c8fad9fbcccf0e7ee77e8ae924414fe3cfee82a167eebdde"
-  ],
-  "bundles/chunks/mini-CMWVZvJX.js": [
-   990167,
-   "92000fe6337eaeabc921431dbcc3988102bb160efc1446e7569dbe9a98b91f6c"
-  ],
-  "bundles/chunks/multipart-parser-CyqSQe4_.js": [
-   4463,
-   "512b82fd30357b01821738ac4aa3ad144d2d95028fd705de55d2f7f22c4a42e4"
-  ],
-  "bundles/chunks/notifications.std-4VVIdFl_.js": [
-   431389,
-   "2ae7bba72b0112d9fd170ed7f040600ee870a78171ae3206ca9970e7ca40694b"
-  ],
-  "bundles/chunks/sandboxedInit.dom-11aJ0dBc.js": [
-   655,
-   "3dc7ac4bdd955a86d26b4eba2859f0432550b3cba35bdf9ce39a4b74fce9de97"
-  ],
-  "bundles/chunks/setDocumentLocale.dom-C4HNPquJ.js": [
-   425865,
-   "63b9048e8895e14768ad08057817a44702549d9a36716d355759a626ae24b409"
-  ],
-  "bundles/chunks/tw.dom-B9nXfnYr.js": [
-   255,
-   "3affedccba94e8097dcdce5c512062b8f1ec50967ef9e1e4645a8ee243cc67fb"
-  ],
-  "bundles/chunks/useEscapeHandling.dom-BbUisinA.js": [
-   444,
-   "c9031349aafb9333c825d1cadbe13b1b350585647dcef3ab4bd12754bd151269"
-  ],
-  "bundles/config.js": [
-   201,
-   "86668f9d3a2dd7410d7a294c473c60f8d5918e073a008211b310d3cfb3f84003"
-  ],
-  "bundles/dom/about.js": [
-   1825,
-   "2331b4e46192f605e1af1ec6de7af0ebe932f6bee230fed58bf0ad11274a89b5"
-  ],
-  "bundles/dom/calldiagnostic.js": [
-   1732,
-   "efd277c992b7b59c054332946f3196c7f3ce6f45c9df545a4366cf812a869bd7"
-  ],
-  "bundles/dom/debuglog.js": [
-   451236,
-   "34622f6636042abbf003bba21534727d0e2b850f8a00f30cbea665c4e6020503"
-  ],
-  "bundles/dom/loading.js": [
-   204,
-   "8eb422868c7efbf95978a943b8bdda204679b819fa73da1d63188d046a0212c4"
-  ],
-  "bundles/dom/pdf.js": [
-   3525,
-   "f769a0a9378261f934968066fc8f18b9d25086d72da169dae2c4ea98d19ac8e9"
-  ],
-  "bundles/dom/permissions.js": [
-   2103,
-   "257a6689b642239bd78d33c9296ffff42ef39326bac75faa9291c14ce2644b97"
-  ],
-  "bundles/dom/screenShare.js": [
-   2293,
-   "53440b5e04080535557bfcdfed57ff3f4e4a09a6622430e877d32f58e801a64a"
-  ],
-  "bundles/main.js": [
-   664067,
-   "15d6009c2cef3a4c9b61a0e1fe2eb91833b162d63a21d657f62d88c5b0ba64e2"
-  ],
-  "bundles/preload/about.js": [
-   86650,
-   "10b6cc0f3fb4f7b4e04404fd395cf616cb51053a536432b8beab1a040c2edf26"
-  ],
-  "bundles/preload/calldiagnostic.js": [
-   86848,
-   "bc06bcea41f3ea444ed7a8ecbfb925b067fdeed0fa764c87966ddf01ca25cb3e"
-  ],
-  "bundles/preload/debuglog.js": [
-   86949,
-   "2874cbdca330b43dc01377b5f3838d6c26d25d93cde647b5b8b95a73ac56defc"
-  ],
-  "bundles/preload/loading.js": [
-   86463,
-   "9f0c95162c8b520979809aa802e9a5a09244e33a6d35b25416dd03835cbbeb2d"
-  ],
-  "bundles/preload/main.js": [
-   7068829,
-   "a85c93cfd7754bebbfb8be92a7e824504fc6717da19a1dc712aca26526d2d5b7"
-  ],
-  "bundles/preload/pdf.js": [
-   101342,
-   "216b42f2b30334fb1e3aa5363ff32a00e5054f4572e644b3c91c862a78f6e3ab"
-  ],
-  "bundles/preload/permissions.js": [
-   86954,
-   "026d3529ee5177d91cdc8a35faf4489bed32915ee2ebc492054a901cde76d09f"
-  ],
-  "bundles/preload/screenShare.js": [
-   86939,
-   "0a1b0688e5b863762e6805251452456f1187b77f6d648765e8934b20fa44264a"
-  ],
-  "bundles/preload/sticker-creator.js": [
-   592,
-   "1b7c6c594234705bec513d1aa2903ab71521cfe4d2ae786635931329dccf4ed3"
-  ],
-  "bundles/preload/wrapper.js": [
-   1026,
-   "83631d30a473801844dffc782e04d029a0de7dd0df155860df94fe4466898bee"
-  ],
-  "bundles/workers/heic.js": [
-   1302055,
-   "b47b3e97777f0addbc9695f74da9f29d4beb930941625a26586d5b3c7754b0a3"
-  ],
-  "bundles/workers/mp3Encoder.js": [
-   254482,
-   "fe3f0019f6cbbd9aaa47a434dd40c700ddd2759d7b3055d6f5348a171ee316ec"
-  ],
-  "bundles/workers/sql.js": [
-   351848,
-   "5189b7171682d8f9182eeab4aa9ece47ebf46cb9ad7c2c943373e395b3931069"
-  ],
-  "config/default.json": [
-   4970,
-   "ed3688e001b59d54a308dc986f67c4b49bade1c727f2bcb5172b09e258c91bf6"
-  ],
-  "config/production.json": [
-   2264,
-   "6e02c0cefeec71933a4947761872516ed65bd9ef8966749545feed40e48070df"
-  ],
-  "config/local-production.json": [
-   64,
-   "975708d4dc768e8a8434a54ee994df6793dee502abb765704bbf38098a4e4b10"
-  ]
- },
- "sealed": {
-  "js/caisheng-webview-preload.js": "4ebe092ced5f2365f3e6a99ce1ffe8dbe4b229379202ecb2915a698cd23c32c3",
-  "js/haituo-canvas-only.js": "3f0482a8f554bc126e8c2c147d12e571f9aff7b7d81123e26a202946977c10e1",
-  "js/haituo-clipboard.js": "8f71bf57f7fac41ac41cfb39e17cba88e1aa1dd63167e3fc897eaca399954c78",
-  "js/haituo-context-menu.js": "1ff046a4cb5a50d44459106beeb8035fdc340fefe03be247537cdd996bf9db52",
-  "js/haituo-google.js": "160ed18ba10968ae68a2714b52f120c3befd95a3d78dfa67a3cedc4707fe67a0",
-  "js/haituo-inprocess-ipc.js": "87785dd14d39fb3b897f5b8105d12147b660e6221c152f5402fd33ab717b973f",
-  "js/haituo-inprocess-view-security.js": "4742a71f6a06464dfa395f293ec7ece0ff58926cda73dc1b881ee87a0baa630b",
-  "js/haituo-local-chat-records.js": "27477adf704f7c82a6d691ed7d2794aa1ecdf3397a28d2bb3e4ee4fbfaca07ac",
-  "js/haituo-local-chat-view.js": "273f8fac48890e30b58f000e26fc02c9bb9ba9093096e2aee7e88af49bd8b3f6",
-  "js/haituo-message-translations.js": "db5b7f9dbf0ab20860b0bfef7eb550a4e8c222bd7fe00fed805fc364bb642c4a",
-  "js/haituo-network.js": "5a7bf4a841c53f414d2a7e401dbe3016ae13565808843f18620dc3920c7c5424",
-  "js/haituo-ocr.js": "5b4edb737fb665fb25590078e90247c1c6da6f269d082dbbb1f5200a49428263",
-  "js/haituo-screen-capture.js": "3f2e3f2493866d05c652cbb9813015026c1923da5df5ce1f6a75f16d72721926",
-  "js/haituo-screenshot-preload.js": "034f166b0fdd4cbe0933a4d616787f0ea5a79a42e99ea23f80d38cecc5a53e4b",
-  "js/haituo-screenshot.html": "f662acab9e593826b21321113819703cc03dcb528c7eb0cef11d427013ae4282",
-  "js/haituo-screenshot.js": "09af1d0ade9802624454d4c5739677d261f2ca634e5baacd0fed23ee286a09af",
-  "js/haituo-scroll.js": "51adbdb82f585e0c2d68e7a2d11e3bf2cc78550057a64e6a5f298a520908733a",
-  "js/haituo-signal-media.js": "d58eb6e0e57db1f36b1852e185fc5304eea0ed2b02d8d51d01a3514b1d3599df",
-  "js/haituo-signal-message-record.js": "6518be4f7acf7261ac253dcfd6f27b05fbd7b665ddc61c153655c161bd806e74",
-  "js/haituo-startup-keyboard.js": "8d3bd1ee8194e41a3481953ec0b92729c53e8e869b14012a33a46b79422df9f5",
-  "js/haituo-translation-pools.js": "2652340beec0c0d0547d496982937fe1a1aff71898c94c219b8286aeb7d6d397",
-  "js/haituo-wa-bootstrap.js": "17579403fdf218a5cdcaa74e15ba81ea2a2371ce484695bf9b087e25dde8f7c9",
-  "js/haituo-wa-guest-fixture.js": "ec23e7afdf3db69b2c219a3fec482155471907840b3d0cb7943b3f38b24f6885",
-  "js/haituo-wa-identity.js": "579278a2f7dea6db29387e07ced75bf907dae2be5449efbdad51de344d977fb4",
-  "js/haituo-wa-node-hooks.js": "866892786e8c2dba464302c8993dd82c50b5b74656ead97480cb974359cf3b90",
-  "js/haituo-wa-resident.js": "4754aafbef13982d6a3f9cc703d830ba3e830c497720e779ee9f1513a2bb135a",
-  "js/haituo-wa-translation-store.js": "8637a5e3f1f73ea73603ab6843675cd15d1a41cd176d6e8d13d792df6f8b6fae",
-  "js/haituo-window-activation.js": "46959b2098e13b3b7893651a7a08bb03fb0117d047da57977ff93bcafca3a2b0",
-  "js/haituo-window-guards.js": "18da8c82e71bf695bcfc883bd254972503617d2a870e7a59013598d3cc2d17bf",
-  "native/WindowHelper.cs": "4f6df500cdce9e4448ae7c69b169e16766a873f09a73074f9c74bc3f92e5a733",
-  "native/haituo-ocr.ps1": "9084e705ea9c41bc6e3a8d1b6f264b55aa6898d8a412de139f13f5a9c53f5fba",
-  "native/haituo-ocr.swift": "a17f189f42ddb51645cfd60a3541649d66c2fef66fd453c4b6777c78a2c682b9",
-  "native/haituo-screen-capture.swift": "14ea5b000e450db79c7c367c9aded8b7bede697fd2813e1be6a232416c168bcc",
-  "native/haituo-uninstall-macos.sh": "f4b331c772d42b09591d41e461c2ba6a7b6b1fa033d977e58c6808162ff2829a",
-  "native/ocr-dark-line.png": "c6a50f1c15b783535d6daa61f22f6061bf010b45f7cb802918c62ee80c57fe57",
-  "native/ocr-fixture.png": "373949355f1fe12dda015d80be806bb0c974c0d67049e4917866d0a9ae7de814",
-  "stylesheets/haituo-layout.css": "1f78958a3f81e667d46e597cd8bc80924f8ce39cd1fe6c53cbf5f43fff58c72b"
- },
- "officialCommit": "8e56d694f8aadada2662a01403f414420e1057f0",
- "libsignal": "0.108.8",
- "electron": "45.4.1",
- "platformArchives": {
-  "windows": {
-   "file": "signal-desktop-beta-win-x64-8.38.0-beta.1.exe",
-   "url": "https://updates.signal.org/desktop/signal-desktop-beta-win-x64-8.38.0-beta.1.exe",
-   "bytes": 143764856,
-   "sha256": "8e6a2e0a5c2f2f4c56e146a1ac65e9fa557f603e5ec26170957c06bd7d02e417",
-   "sha512_b64": "qjxTGcG30ot1N+TpSZlL2ogyP5xfwB+kC8NKSJy8nyA3YlG9yRwF5sL+w1D66970iP10y6Bje7BxI9v/Whdmfg==",
-   "asarSha256": "c11fff3e41dbd62e6fe83425124fa344cffcfd6e3391e3ce90e1f7ca95ab3e78",
-   "unpacked": {
-    "node_modules/@indutny/simple-windows-notifications/prebuilds/win32-x64/@indutny+simple-windows-notifications.node": [
-     210864,
-     "dca44a5004c42da4cffd64d6846f8a062685cc4be776af5960b8b72f963ec234"
+  "base": "acba10a49ebf7039f22a631a29417d5ff8862da8",
+  "signal": "8.38.0-beta.1",
+  "anchorBase": "8.37.0",
+  "officialCommit": "8e56d694f8aadada2662a01403f414420e1057f0",
+  "libsignal": "0.108.8",
+  "electron": "45.4.1",
+  "upstream": {
+    "bundles/chunks/AxoButton.dom-CY7dq8aJ.js": [
+      32033,
+      "d6dc13bea3ebea1e8229e2e6beb640b85e999acb972d6f553d8dfdb04c9a631b"
     ],
-    "node_modules/@signalapp/libsignal-client-win32/prebuilds/win32-x64/@signalapp+libsignal-client.node": [
-     25979312,
-     "d408552ab39fa6f1d8d53fad048e9277e2123e97b39241c9b3a20264b6e6f26f"
+    "bundles/chunks/AxoTheme.dom-D02aOe98.js": [
+      780,
+      "7f65d70a8bfb9407cac0762ca3dd4fa2ee5c43b1b23e94c151c573e4e710872e"
     ],
-    "node_modules/@signalapp/ringrtc/build/win32/libringrtc-x64.node": [
-     14872496,
-     "fb1d5f31f8a0741eb8c5d8d432fbcb4e7c16bc29577ccaf0236ac4b91fc742ce"
+    "bundles/chunks/Button.dom-CWTfcdgw.js": [
+      40324,
+      "40e413196f6c306b2ba7721ed546250ddd73dd41aa87f78a17286aecbd315b2f"
     ],
-    "node_modules/@signalapp/sqlcipher/prebuilds/win32-x64/@signalapp+sqlcipher.node": [
-     2040240,
-     "3fd7cf8b59a43e2f2f06ffa7d81e99712527f192556bb29fdd66ef678f20a970"
+    "bundles/chunks/Reactions.std-COywZXzQ.js": [
+      119470,
+      "0897ea6387833df8500aed8f75e40977e0985918dde1b0bd234f880591129fb3"
     ],
-    "node_modules/@signalapp/windows-ucv/build/Release/windows-ucv.node": [
-     228784,
-     "e39003dfc4900c8065380abe452c70e4562a6902fac3b7ad69888c1d6706c7b9"
+    "bundles/chunks/chunk-DzJ5_V0X.js": [
+      1340,
+      "61f7633c80222d10699a2149bca86707e4268630aa04bd6650262a80401714b1"
     ],
-    "build/icons/win/icon.ico": [
-     192369,
-     "472c761d6f7f8d7c3a78f14a8fe0b33477a4d9be1b3c8b6f96420724d250c47d"
+    "bundles/chunks/config.main-D95Pf4oI.js": [
+      47947,
+      "45d87977f8015a22c7c64e94996b6603a112c152c1442095f830d5592138b155"
+    ],
+    "bundles/chunks/errors.std-7sZchtic.js": [
+      640,
+      "54965c8d3a9e5f34f855910cb437d2ab2d006ed7d94a5fe506d9ed3f20a32ff6"
+    ],
+    "bundles/chunks/log.std-DgdL2tWA.js": [
+      82055,
+      "320530543e1bcd26c8fad9fbcccf0e7ee77e8ae924414fe3cfee82a167eebdde"
+    ],
+    "bundles/chunks/mini-CMWVZvJX.js": [
+      990167,
+      "92000fe6337eaeabc921431dbcc3988102bb160efc1446e7569dbe9a98b91f6c"
+    ],
+    "bundles/chunks/multipart-parser-CyqSQe4_.js": [
+      4463,
+      "512b82fd30357b01821738ac4aa3ad144d2d95028fd705de55d2f7f22c4a42e4"
+    ],
+    "bundles/chunks/notifications.std-4VVIdFl_.js": [
+      431389,
+      "2ae7bba72b0112d9fd170ed7f040600ee870a78171ae3206ca9970e7ca40694b"
+    ],
+    "bundles/chunks/sandboxedInit.dom-11aJ0dBc.js": [
+      655,
+      "3dc7ac4bdd955a86d26b4eba2859f0432550b3cba35bdf9ce39a4b74fce9de97"
+    ],
+    "bundles/chunks/setDocumentLocale.dom-C4HNPquJ.js": [
+      425865,
+      "63b9048e8895e14768ad08057817a44702549d9a36716d355759a626ae24b409"
+    ],
+    "bundles/chunks/tw.dom-B9nXfnYr.js": [
+      255,
+      "3affedccba94e8097dcdce5c512062b8f1ec50967ef9e1e4645a8ee243cc67fb"
+    ],
+    "bundles/chunks/useEscapeHandling.dom-BbUisinA.js": [
+      444,
+      "c9031349aafb9333c825d1cadbe13b1b350585647dcef3ab4bd12754bd151269"
+    ],
+    "bundles/config.js": [
+      201,
+      "86668f9d3a2dd7410d7a294c473c60f8d5918e073a008211b310d3cfb3f84003"
+    ],
+    "bundles/dom/about.js": [
+      1825,
+      "2331b4e46192f605e1af1ec6de7af0ebe932f6bee230fed58bf0ad11274a89b5"
+    ],
+    "bundles/dom/calldiagnostic.js": [
+      1732,
+      "efd277c992b7b59c054332946f3196c7f3ce6f45c9df545a4366cf812a869bd7"
+    ],
+    "bundles/dom/debuglog.js": [
+      451236,
+      "34622f6636042abbf003bba21534727d0e2b850f8a00f30cbea665c4e6020503"
+    ],
+    "bundles/dom/loading.js": [
+      204,
+      "8eb422868c7efbf95978a943b8bdda204679b819fa73da1d63188d046a0212c4"
+    ],
+    "bundles/dom/pdf.js": [
+      3525,
+      "f769a0a9378261f934968066fc8f18b9d25086d72da169dae2c4ea98d19ac8e9"
+    ],
+    "bundles/dom/permissions.js": [
+      2103,
+      "257a6689b642239bd78d33c9296ffff42ef39326bac75faa9291c14ce2644b97"
+    ],
+    "bundles/dom/screenShare.js": [
+      2293,
+      "53440b5e04080535557bfcdfed57ff3f4e4a09a6622430e877d32f58e801a64a"
+    ],
+    "bundles/main.js": [
+      664067,
+      "15d6009c2cef3a4c9b61a0e1fe2eb91833b162d63a21d657f62d88c5b0ba64e2"
+    ],
+    "bundles/preload/about.js": [
+      86650,
+      "10b6cc0f3fb4f7b4e04404fd395cf616cb51053a536432b8beab1a040c2edf26"
+    ],
+    "bundles/preload/calldiagnostic.js": [
+      86848,
+      "bc06bcea41f3ea444ed7a8ecbfb925b067fdeed0fa764c87966ddf01ca25cb3e"
+    ],
+    "bundles/preload/debuglog.js": [
+      86949,
+      "2874cbdca330b43dc01377b5f3838d6c26d25d93cde647b5b8b95a73ac56defc"
+    ],
+    "bundles/preload/loading.js": [
+      86463,
+      "9f0c95162c8b520979809aa802e9a5a09244e33a6d35b25416dd03835cbbeb2d"
+    ],
+    "bundles/preload/main.js": [
+      7068829,
+      "a85c93cfd7754bebbfb8be92a7e824504fc6717da19a1dc712aca26526d2d5b7"
+    ],
+    "bundles/preload/pdf.js": [
+      101342,
+      "216b42f2b30334fb1e3aa5363ff32a00e5054f4572e644b3c91c862a78f6e3ab"
+    ],
+    "bundles/preload/permissions.js": [
+      86954,
+      "026d3529ee5177d91cdc8a35faf4489bed32915ee2ebc492054a901cde76d09f"
+    ],
+    "bundles/preload/screenShare.js": [
+      86939,
+      "0a1b0688e5b863762e6805251452456f1187b77f6d648765e8934b20fa44264a"
+    ],
+    "bundles/preload/sticker-creator.js": [
+      592,
+      "1b7c6c594234705bec513d1aa2903ab71521cfe4d2ae786635931329dccf4ed3"
+    ],
+    "bundles/preload/wrapper.js": [
+      1026,
+      "83631d30a473801844dffc782e04d029a0de7dd0df155860df94fe4466898bee"
+    ],
+    "bundles/workers/heic.js": [
+      1302055,
+      "b47b3e97777f0addbc9695f74da9f29d4beb930941625a26586d5b3c7754b0a3"
+    ],
+    "bundles/workers/mp3Encoder.js": [
+      254482,
+      "fe3f0019f6cbbd9aaa47a434dd40c700ddd2759d7b3055d6f5348a171ee316ec"
+    ],
+    "bundles/workers/sql.js": [
+      351848,
+      "5189b7171682d8f9182eeab4aa9ece47ebf46cb9ad7c2c943373e395b3931069"
+    ],
+    "config/default.json": [
+      4970,
+      "ed3688e001b59d54a308dc986f67c4b49bade1c727f2bcb5172b09e258c91bf6"
+    ],
+    "config/production.json": [
+      2264,
+      "6e02c0cefeec71933a4947761872516ed65bd9ef8966749545feed40e48070df"
+    ],
+    "config/local-production.json": [
+      64,
+      "975708d4dc768e8a8434a54ee994df6793dee502abb765704bbf38098a4e4b10"
     ]
-   },
-   "overrides": {}
   },
-  "macos": {
-   "pending": "尚未按 8.38.0-beta.1 重算：先跑 rebuild_lock.py --target macos"
+  "sealed": {
+    "js/caisheng-webview-preload.js": "4ebe092ced5f2365f3e6a99ce1ffe8dbe4b229379202ecb2915a698cd23c32c3",
+    "js/haituo-canvas-only.js": "3f0482a8f554bc126e8c2c147d12e571f9aff7b7d81123e26a202946977c10e1",
+    "js/haituo-clipboard.js": "8f71bf57f7fac41ac41cfb39e17cba88e1aa1dd63167e3fc897eaca399954c78",
+    "js/haituo-context-menu.js": "1ff046a4cb5a50d44459106beeb8035fdc340fefe03be247537cdd996bf9db52",
+    "js/haituo-google.js": "160ed18ba10968ae68a2714b52f120c3befd95a3d78dfa67a3cedc4707fe67a0",
+    "js/haituo-inprocess-ipc.js": "87785dd14d39fb3b897f5b8105d12147b660e6221c152f5402fd33ab717b973f",
+    "js/haituo-inprocess-view-security.js": "4742a71f6a06464dfa395f293ec7ece0ff58926cda73dc1b881ee87a0baa630b",
+    "js/haituo-local-chat-records.js": "27477adf704f7c82a6d691ed7d2794aa1ecdf3397a28d2bb3e4ee4fbfaca07ac",
+    "js/haituo-local-chat-view.js": "273f8fac48890e30b58f000e26fc02c9bb9ba9093096e2aee7e88af49bd8b3f6",
+    "js/haituo-message-translations.js": "db5b7f9dbf0ab20860b0bfef7eb550a4e8c222bd7fe00fed805fc364bb642c4a",
+    "js/haituo-network.js": "5a7bf4a841c53f414d2a7e401dbe3016ae13565808843f18620dc3920c7c5424",
+    "js/haituo-ocr.js": "5b4edb737fb665fb25590078e90247c1c6da6f269d082dbbb1f5200a49428263",
+    "js/haituo-screen-capture.js": "3f2e3f2493866d05c652cbb9813015026c1923da5df5ce1f6a75f16d72721926",
+    "js/haituo-screenshot-preload.js": "034f166b0fdd4cbe0933a4d616787f0ea5a79a42e99ea23f80d38cecc5a53e4b",
+    "js/haituo-screenshot.html": "f662acab9e593826b21321113819703cc03dcb528c7eb0cef11d427013ae4282",
+    "js/haituo-screenshot.js": "09af1d0ade9802624454d4c5739677d261f2ca634e5baacd0fed23ee286a09af",
+    "js/haituo-scroll.js": "51adbdb82f585e0c2d68e7a2d11e3bf2cc78550057a64e6a5f298a520908733a",
+    "js/haituo-signal-media.js": "d58eb6e0e57db1f36b1852e185fc5304eea0ed2b02d8d51d01a3514b1d3599df",
+    "js/haituo-signal-message-record.js": "6518be4f7acf7261ac253dcfd6f27b05fbd7b665ddc61c153655c161bd806e74",
+    "js/haituo-startup-keyboard.js": "8d3bd1ee8194e41a3481953ec0b92729c53e8e869b14012a33a46b79422df9f5",
+    "js/haituo-translation-pools.js": "2652340beec0c0d0547d496982937fe1a1aff71898c94c219b8286aeb7d6d397",
+    "js/haituo-wa-bootstrap.js": "17579403fdf218a5cdcaa74e15ba81ea2a2371ce484695bf9b087e25dde8f7c9",
+    "js/haituo-wa-guest-fixture.js": "ec23e7afdf3db69b2c219a3fec482155471907840b3d0cb7943b3f38b24f6885",
+    "js/haituo-wa-identity.js": "579278a2f7dea6db29387e07ced75bf907dae2be5449efbdad51de344d977fb4",
+    "js/haituo-wa-node-hooks.js": "866892786e8c2dba464302c8993dd82c50b5b74656ead97480cb974359cf3b90",
+    "js/haituo-wa-resident.js": "4754aafbef13982d6a3f9cc703d830ba3e830c497720e779ee9f1513a2bb135a",
+    "js/haituo-wa-translation-store.js": "8637a5e3f1f73ea73603ab6843675cd15d1a41cd176d6e8d13d792df6f8b6fae",
+    "js/haituo-window-activation.js": "46959b2098e13b3b7893651a7a08bb03fb0117d047da57977ff93bcafca3a2b0",
+    "js/haituo-window-guards.js": "18da8c82e71bf695bcfc883bd254972503617d2a870e7a59013598d3cc2d17bf",
+    "native/WindowHelper.cs": "4f6df500cdce9e4448ae7c69b169e16766a873f09a73074f9c74bc3f92e5a733",
+    "native/haituo-ocr.ps1": "9084e705ea9c41bc6e3a8d1b6f264b55aa6898d8a412de139f13f5a9c53f5fba",
+    "native/haituo-ocr.swift": "a17f189f42ddb51645cfd60a3541649d66c2fef66fd453c4b6777c78a2c682b9",
+    "native/haituo-screen-capture.swift": "14ea5b000e450db79c7c367c9aded8b7bede697fd2813e1be6a232416c168bcc",
+    "native/haituo-uninstall-macos.sh": "f4b331c772d42b09591d41e461c2ba6a7b6b1fa033d977e58c6808162ff2829a",
+    "native/ocr-dark-line.png": "c6a50f1c15b783535d6daa61f22f6061bf010b45f7cb802918c62ee80c57fe57",
+    "native/ocr-fixture.png": "373949355f1fe12dda015d80be806bb0c974c0d67049e4917866d0a9ae7de814",
+    "stylesheets/haituo-layout.css": "1f78958a3f81e667d46e597cd8bc80924f8ce39cd1fe6c53cbf5f43fff58c72b"
+  },
+  "platformArchives": {
+    "windows": {
+      "file": "signal-desktop-beta-win-x64-8.38.0-beta.1.exe",
+      "url": "https://updates.signal.org/desktop/signal-desktop-beta-win-x64-8.38.0-beta.1.exe",
+      "bytes": 143764856,
+      "sha256": "8e6a2e0a5c2f2f4c56e146a1ac65e9fa557f603e5ec26170957c06bd7d02e417",
+      "sha512_b64": "qjxTGcG30ot1N+TpSZlL2ogyP5xfwB+kC8NKSJy8nyA3YlG9yRwF5sL+w1D66970iP10y6Bje7BxI9v/Whdmfg==",
+      "asarSha256": "c11fff3e41dbd62e6fe83425124fa344cffcfd6e3391e3ce90e1f7ca95ab3e78",
+      "unpacked": {
+        "node_modules/@indutny/simple-windows-notifications/prebuilds/win32-x64/@indutny+simple-windows-notifications.node": [
+          210864,
+          "dca44a5004c42da4cffd64d6846f8a062685cc4be776af5960b8b72f963ec234"
+        ],
+        "node_modules/@signalapp/libsignal-client-win32/prebuilds/win32-x64/@signalapp+libsignal-client.node": [
+          25979312,
+          "d408552ab39fa6f1d8d53fad048e9277e2123e97b39241c9b3a20264b6e6f26f"
+        ],
+        "node_modules/@signalapp/ringrtc/build/win32/libringrtc-x64.node": [
+          14872496,
+          "fb1d5f31f8a0741eb8c5d8d432fbcb4e7c16bc29577ccaf0236ac4b91fc742ce"
+        ],
+        "node_modules/@signalapp/sqlcipher/prebuilds/win32-x64/@signalapp+sqlcipher.node": [
+          2040240,
+          "3fd7cf8b59a43e2f2f06ffa7d81e99712527f192556bb29fdd66ef678f20a970"
+        ],
+        "node_modules/@signalapp/windows-ucv/build/Release/windows-ucv.node": [
+          228784,
+          "e39003dfc4900c8065380abe452c70e4562a6902fac3b7ad69888c1d6706c7b9"
+        ],
+        "build/icons/win/icon.ico": [
+          192369,
+          "472c761d6f7f8d7c3a78f14a8fe0b33477a4d9be1b3c8b6f96420724d250c47d"
+        ]
+      },
+      "overrides": {}
+    },
+    "macos": {
+      "pending": "尚未按 8.38.0-beta.1 重算：先跑 rebuild_lock.py --target macos"
+    }
   }
- }
 }

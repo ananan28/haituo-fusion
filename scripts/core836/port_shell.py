@@ -1,10 +1,28 @@
-"""Link the original React shell at the pinned Signal 8.36 app mount, not in a second window."""
+"""Link the original React shell at the pinned Signal core mount, not in a second window."""
 from pathlib import Path
 import json
+import re
 import subprocess
+import sys
+
 BASE = 'acba10a49ebf7039f22a631a29417d5ff8862da8'
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
+sys.path.insert(0, str(HERE))
+from core_align import Align, core_bundle
+
+LOCK = json.loads((HERE / 'lock.json').read_text(encoding='utf-8'))
+CORE = LOCK['signal']
+ANCHOR_BASE = LOCK['anchorBase']
+STAGED = ROOT / '.build' / 'core-port' / CORE
+
+# Module-scope identifiers the injected code borrows from the core, recorded per
+# bundle because webpack renumberes them on every release and the same short name
+# can mean different things in two bundles.
+ALIASES = {}
+alias_file = HERE / ('aliases-%s.json' % CORE)
+if alias_file.is_file():
+    ALIASES = json.loads(alias_file.read_text(encoding='utf-8'))
 
 
 def between(data, start, stop):
@@ -13,6 +31,42 @@ def between(data, start, stop):
     a = data.index(start)
     b = data.index(stop, a)
     return data[a:b]
+
+
+_RESOLVERS = {}
+
+
+def anchors(rel):
+    """Adapt every core literal a port script uses from ANCHOR_BASE to CORE."""
+    if rel not in _RESOLVERS:
+        _RESOLVERS[rel] = Align(core_bundle(ANCHOR_BASE, rel), (STAGED / rel).read_bytes())
+    align = _RESOLVERS[rel]
+
+    def pick(literal):
+        if align.old.count(literal) != 1:
+            return literal                       # a 1.6.9 slice marker, not a core anchor
+        got = align.rebase(literal)
+        if not got.get('mapped') or not got.get('unique'):
+            raise ValueError('Anchor cannot be placed on %s: %r' % (CORE, literal[:90]))
+        if not got.get('exact'):
+            quoted = [q for q in re.findall(rb'[`"\']([^`"\']{4,60})[`"\']', literal)]
+            if quoted and not all(q in got['new'] for q in quoted):
+                raise ValueError('Anchor drifted onto different text on %s: %r -> %r'
+                                 % (CORE, literal[:70], got['new'][:70]))
+            if not quoted and got['score'] < 0.7:
+                raise ValueError('Anchor relocated with low confidence on %s: %r -> %r'
+                                 % (CORE, literal[:70], got['new'][:70]))
+        return got['new']
+    return pick
+
+
+def sub(rel, blob):
+    """Rewrite the core identifiers an injected blob borrows, or fail on unknowns."""
+    table = ALIASES.get(rel, {})
+    for name, replacement in table.items():
+        blob = re.sub(rb'(?<![$\w.])' + re.escape(name.encode()) + rb'(?![\w$])',
+                      replacement.encode(), blob)
+    return blob
 
 
 def link(src, old, temp):

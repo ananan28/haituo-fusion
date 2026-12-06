@@ -37,11 +37,12 @@ BUILD = ROOT / '.build'
 CORES = {
     '8.29.0-alpha.1': {'asar': WORKSPACE / 'core' / '829' / 'app.asar'},
     '8.36.0': {'git': '038e5a10b53a0ab91a19b6cd0ac15172169363c4'},
+    '8.37.0': {'dir': BUILD / 'core-src' / '8.37.0' / 'windows' / 'app'},
     '8.38.0-beta.1': {'dir': BUILD / 'core-src-r2' / '8.38.0-beta.1' / 'windows' / 'app'},
 }
 BUNDLES = ['bundles/main.js', 'bundles/preload/main.js']
 CACHE = BUILD / 'core-align'
-OLD_DEFAULT = '8.36.0'
+OLD_DEFAULT = '8.37.0'
 NEW_DEFAULT = '8.38.0-beta.1'
 SLICES_DEFAULT = 'acba10a49ebf7039f22a631a29417d5ff8862da8'
 SPAN_LIMIT = 40000
