@@ -236,7 +236,53 @@
       "overrides": {}
     },
     "macos": {
-      "pending": "mac 暂未按 8.37.0 重算：win 包验收通过后再跑 rebuild_lock.py --target macos"
+      "file": "signal-mac-arm64-8.37.0.zip",
+      "url": "https://updates.signal.org/desktop/signal-mac-arm64-8.37.0.zip",
+      "bytes": 145701220,
+      "sha256": "8f9491e6285393475b442fbec409b9126e8248a926853f8cc7d9a3c31cf80fd9",
+      "sha512_b64": "G8KIyulOEMTBoH6Gun16/j20TGRgWPKfjFoYltblmRsWPt7SRONvdxZcMm5piKBDXcJi6BJF6njX1jLZ55rNdw==",
+      "asarSha256": "8a789107cd1798d79e8e29a765f75bd085223b2e9bb2c2add8d1549bf4a10c67",
+      "unpacked": {
+        "node_modules/@indutny/mac-screen-share/prebuilds/darwin-arm64/@indutny+mac-screen-share.node": [
+          131072,
+          "b6315ed8d35f87bb2b30dd554c86721085cf37ce0184c123fb991742c822bb14"
+        ],
+        "node_modules/@signalapp/clonefile/build/Release/clonefile.node": [
+          81920,
+          "2b5414692cea6e8faa29622318d9f46b52bfb80a2198688fc69f4d9d625fa20c"
+        ],
+        "node_modules/@signalapp/libsignal-client/prebuilds/darwin-arm64/@signalapp+libsignal-client.node": [
+          18464768,
+          "d0dd669f9555be1edc7cb202571e5cbaa7437f8d9917b81228d03ba81c53bdd0"
+        ],
+        "node_modules/@signalapp/mute-state-change/build/Release/mute-state-change.node": [
+          98304,
+          "81054291692ef451dcd7f9e654d94f9c7755c9f3af26a00914c56a889c3640f6"
+        ],
+        "node_modules/@signalapp/ringrtc/build/darwin/libringrtc-arm64.node": [
+          11862016,
+          "d8083ef957fcbec51a1a6b541fa80c7ecf8562ad0e1caefa91bba8b73a5a1741"
+        ],
+        "node_modules/@signalapp/sqlcipher/prebuilds/darwin-arm64/@signalapp+sqlcipher.node": [
+          1982464,
+          "40a7be3ecf9c89cec0915197cea5ed874c92088bbadbf05d72584125e651a656"
+        ],
+        "node_modules/fs-xattr/build/Release/xattr.node": [
+          114688,
+          "cd5a7c8c650e1840054c427ea2c0fc613e72dd578a50a46d018fc329472eff43"
+        ]
+      },
+      "overrides": {
+        "config/default.json": [
+          4938,
+          "df16b59a043ac47c39b8d21cbc35cbe10459d8801dcc628df12d53491f46a869"
+        ],
+        "config/production.json": [
+          2243,
+          "ecca3abbc682fc7bfc04eb31713c4915bb546ab3ef3eb3bb6dcc06d0c78f29d4"
+        ]
+      },
+      "note": "mac 与 win 的 36 个 bundles 字节完全一致，仅这两个平台专有 config 不同；zip 内 framework 符号链接在 Windows 上无法落地，故本机只取 app.asar 与 app.asar.unpacked。"
     }
   }
 }
