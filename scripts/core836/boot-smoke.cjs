@@ -54,7 +54,7 @@ async function waitForTarget(read,proc,diagnoses,checkLaunch){
  throw Error('Packaged Signal background page missing: '+JSON.stringify({cdp,packagedPage,diagnoses:[...diagnoses]}));
 }
 async function runSignalPanes(port,appPid){
- const script=path.join(__dirname,process.env.HAITUO_NATIVE_GATE==='child-translation'?'child-translation-native.cjs':'signals-native.cjs');
+ const script=path.join(__dirname,process.env.HAITUO_NATIVE_GATE==='paid-asr'?'paid-asr-native.cjs':process.env.HAITUO_NATIVE_GATE==='child-translation'?'child-translation-native.cjs':'signals-native.cjs');
  if(!fs.existsSync(script))throw Error('Packaged Signal pane gate missing');
  await new Promise((resolve,reject)=>{
   const p=cp.spawn(process.execPath,[script,'http://127.0.0.1:'+port],{stdio:['ignore','inherit','inherit'],env:{...process.env,HAITUO_GATE_HOST_PID:String(appPid)}});
@@ -104,7 +104,7 @@ async function run(){
     // Both interaction checks run only on a disposable hosted runner. An ordinary
     // user's computer may already have linked profiles outside --user-data-dir.
     if(process.env.GITHUB_ACTIONS!=='true'||process.env.RUNNER_ENVIRONMENT!=='github-hosted')throw Error('Interaction gates require a disposable GitHub-hosted runner');
-    if(!['signal','child-translation'].includes(process.env.HAITUO_NATIVE_GATE))await require('./shipped-whatsapp.cjs').run(evaluate,{temporaryProfile:true,activePort,appPid:proc.pid});
+    if(!['signal','child-translation','paid-asr'].includes(process.env.HAITUO_NATIVE_GATE))await require('./shipped-whatsapp.cjs').run(evaluate,{temporaryProfile:true,activePort,appPid:proc.pid});
     // The second gate must observe this same product, not a substitute local UI.
     if(process.env.HAITUO_NATIVE_GATE!=='whatsapp')await runSignalPanes(activePort,proc.pid);
     return;

@@ -1,0 +1,40 @@
+name: Paid transcription of one synthetic WAV through shipped Haituo
+on:
+  push:
+    branches: ['qa/1.8.10-real-voice']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  voice:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 47610460611
+          name: Haituo-1.8.10-packaged-Windows-2deb7e159ab354a19aee10b01ffcb6ef5de60fb0
+          github-token: ${{ github.token }}
+          path: .build/test-installer
+      - name: Verify product provenance and extract exact installed bytes
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $d='.build/test-installer'
+          $c=Get-Content "$d/candidate.json" -Raw | ConvertFrom-Json
+          $file=Join-Path $d $c.installer
+          if ($c.commit -ne '2deb7e159ab354a19aee10b01ffcb6ef5de60fb0' -or $c.version -ne '1.8.10' -or $c.core -ne '8.37.0' -or (Get-FileHash $file -Algorithm SHA256).Hash -ne $c.sha256) {throw 'Candidate mismatch'}
+          if ((Get-FileHash 'scripts/core836/voice-fixture.wav').Hash -ne '2fd3c0bcc4c00e429cf586d2d4842a754642c39a9c05c169d1aa299b53065796') {throw 'WAV mismatch'}
+          7z x -y -o.build/nsis $file '$PLUGINSDIR/app-64.7z' | Out-Null
+          if ($LASTEXITCODE -ne 0) {throw 'Could not extract installer'}
+          7z x -y -o.build/core836-final/payload '.build/nsis/$PLUGINSDIR/app-64.7z' | Out-Null
+          if ($LASTEXITCODE -ne 0) {throw 'Could not extract app'}
+      - name: One live OpenAI call via packaged Signal account transcription handler
+        env:
+          HAITUO_TEST_OPENAI_API_KEY: ${{ secrets.HAITUO_TEST_OPENAI_API_KEY }}
+        run: node scripts/core836/paid-asr-proxy.cjs
