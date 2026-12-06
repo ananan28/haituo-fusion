@@ -20,6 +20,31 @@ def module():
     pieces, routes = [], []
     for name,start,end,kind in json.loads((HERE/'translation-spans.json').read_bytes()):
         bit=src[start:end]
+        if name=='haituoRecoverDeferredProtectedReads':
+            # A denied Windows decrypt is not proof that the original key is gone.
+            # Keep the ciphertext at its original path for the next correct-profile launch.
+            start=b'                if (file === Qp && $u === `signal-main` && process.platform === `win32`) try {'
+            stop=b'                if (file === HaituoTranslationCachePath) try {'
+            if bit.count(start)!=1 or bit.count(stop)!=1:raise ValueError('Changed protected recovery path')
+            a=bit.index(start);b=bit.index(stop,a)
+            bit=bit[:a]+"""                if(file===Qp && process.platform==='win32'){
+                    HaituoProtectedReadOk.delete(file);HaituoProtectedBlockedFiles.add(file);
+                    p.dialog.showMessageBox({type:'warning',buttons:['知道了'],title:'旧翻译设置尚未解锁',message:'海拓没有重置旧设置。请退出并确认使用原 Windows 用户和原海拓数据目录，不必重新填写 API。'}).catch(()=>{});
+                }
+""".encode()+bit[b:]
+        if name=='haituoProtectedRead':
+            anchor=b'if (error && error.code === `ENOENT`) {'
+            bit=replace_one(bit,anchor,anchor+b"""
+                if(file===Qp && process.platform==='win32' && haituoListProtectedBackups(file).length){
+                    HaituoProtectedReadOk.delete(file);HaituoProtectedBlockedFiles.add(file);
+                    HaituoProtectedDeferred.set(file,{fallback});return fallback;
+                }
+""")
+        if name=='haituoProtectedWrite':
+            anchor=b'function haituoProtectedWrite(file, value) {'
+            bit=replace_one(bit,anchor,anchor+b"""
+    if(file===Qp && process.platform==='win32' && (HaituoProtectedBlockedFiles.has(file)||HaituoProtectedDeferred.has(file)))return false;
+""")
         if name=='cachedHaituoTranslate':
             bit=replace_one(bit,b'if (!t && r[n]',b'if (!t && !htBadChat(e,r[n]) && r[n]')
             bit=replace_one(bit,b'() => r[n] && typeof',b'() => !htBadChat(e,r[n]) && r[n] && typeof')

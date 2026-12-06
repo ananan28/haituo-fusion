@@ -17,6 +17,7 @@ const ee={
 };
 function event(url,acct) {const session={},frame={url};if(acct)ss.set(session,acct);return {senderFrame:frame,sender:{session,mainFrame:frame}};}
 (async()=>{
+ await require('./check-windows-settings-recovery.cjs')(process.argv[2]);
  install({electron:ee,log:console,profile:'signal-main',workspaceForSession:ss.get.bind(ss),setTheme:()=>{},accounts:{forEachChild:fn=>children.forEach((c,k)=>fn(k,c)),onChildReady:fn=>ready.push(fn),onChildMessage:fn=>mes.push(fn)}});
  await new Promise(r=>setImmediate(r));
  const main=event('file:///tmp/synthetic/background.html'),a=event('https://web.whatsapp.com/','fixture-a'),b=event('https://web.whatsapp.com/','fixture-b');
