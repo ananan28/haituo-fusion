@@ -17,7 +17,7 @@ def attach(raw):
     helper = b'(function(){' + helper.replace(head, b'return ') + b'\n})()'
     # Fy receives the very configDir passed to SQLCipher; do not reconstruct it
     # from flags/appData, and do not interrogate any other user's profile.
-    replace_once(b'let t;try{t=Ny()}catch(t){try{await Ev.initialize',
-                 b'let t;try{const prev='+helper+b'(process.platform,e,ud,f.safeStorage,require(\x60node:fs\x60),require(\x60node:path\x60));t=prev===null?Ny():prev}catch(t){if(t?.code===\x60HAITUO_EXISTING_PROFILE\x60)return {ok:false,error:t};try{await Ev.initialize')
-    replace_once(b'const Xu=\x60org.whispersystems.${ne.name}\x60;', b'const Xu=\x60com.haituo.desktop.v2029\x60;')
+    replace_once(b'let t;try{t=Ny()}catch(t){try{await Tv.initialize',
+                 b'let t;try{const prev='+helper+b'(process.platform,e,ld,p.safeStorage,require(\x60node:fs\x60),require(\x60node:path\x60));t=prev===null?Ny():prev}catch(t){if(t?.code===\x60HAITUO_EXISTING_PROFILE\x60)return {ok:false,error:t};try{await Tv.initialize')
+    replace_once(b'const Yu=\x60org.whispersystems.${U.name}\x60;', b'const Yu=\x60com.haituo.desktop.v2029\x60;')
     return raw
