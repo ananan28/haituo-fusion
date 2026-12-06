@@ -57,7 +57,7 @@ function compareInstalledIdentity(oldApp,newApp){
   return {dr,adhoc:/^Signature=adhoc$/m.test(info),team:info.match(/^TeamIdentifier=(.*)$/m)?.[1],props:JSON.parse(plist.stdout)};
  }
  const old=inspect(oldApp),next=inspect(newApp);
- const meets=bundle=>cp.spawnSync('/usr/bin/codesign',['--verify','--test-requirement',old.dr,bundle],{encoding:'utf8',timeout:10000}).status;
+ const meets=bundle=>cp.spawnSync('/usr/bin/codesign',['--verify','-R', '='+old.dr,bundle],{encoding:'utf8',timeout:10000}).status;
  assert.equal(meets(oldApp),0,'Old installation must satisfy its own signing requirement');
  const status=meets(newApp);assert(Number.isInteger(status),'Could not compare installed requirements');
  console.log('Installed identity comparison',JSON.stringify({oldAdHoc:old.adhoc,newAdHoc:next.adhoc,teamEqual:old.team===next.team,newMeetsOldRequirement:status===0,requirementEqual:old.dr===next.dr,plistEqual:Object.fromEntries(['CFBundleIdentifier','CFBundleExecutable','CFBundleName','CFBundleDisplayName','CrProductDirName'].map(k=>[k,old.props[k]===next.props[k]]))}));
