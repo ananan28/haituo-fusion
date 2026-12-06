@@ -41,20 +41,20 @@ raw=restore_host(attach_existing_profiles(attach_profiles(raw)))
 # The host and translation router must resolve a guest session using the same map.
 anchor=b'async function htProfileConfig(){'
 raw=swap(raw,anchor,b'const htGuestSessions=new WeakMap();const htWorkspaces='+workspace_factory()+b'({electron:p,accounts:htAccounts,getRoot:()=>Q,entry:()=>Gv([$,`background.html`]),workspaceForSession:s=>htGuestSessions.get(s)});const htTranslation='+desktop_tools(voice_tools(translation_factory()))+
-         b'({electron:p,log:Z,profile:htId,accounts:htAccounts,workspaceForSession:s=>htGuestSessions.get(s),setTheme:Vh,getRoot:()=>Q});'+anchor)
+         b'({electron:p,log:Z,profile:htId,accounts:htAccounts,workspaceForSession:s=>htGuestSessions.get(s),setTheme:Bh,getRoot:()=>Q});'+anchor)
 # Upstream readiness also dispatches URIs. Keep it and the independent build-expiry path.
 # With the upstream updater disabled its constructor no longer registers renderer IPC.
 # The renderer maps a missing handler to Cannot_Update, so handle both retry actions here.
-manual=b'async function oy(){try{$_.info(`starting force update`),await nh()}catch(e){$_.error(`Error during force update:`,t.co(e))}}'
-notice="""let htUpdateNotice;async function oy(){
+manual=b'async function ay(){try{Q_.info(`starting force update`),await th()}catch(e){Q_.error(`Error during force update:`,t.ro(e))}}'
+notice="""let htUpdateNotice;async function ay(){
  if(htAccounts.backend)return;
  try{if(!htUpdateNotice){
    const options={type:'info',title:'海拓更新',message:'请使用海拓安装包更新',detail:'Signal 随海拓一起更新，无需单独安装 Signal Desktop。',buttons:['知道了']};
-   htUpdateNotice=(Q&&!Q.isDestroyed()?f.dialog.showMessageBox(Q,options):f.dialog.showMessageBox(options)).finally(()=>{htUpdateNotice=undefined});
- }await htUpdateNotice}catch(e){$_.error('Haituo update notice failed:',t.co(e))}
+   htUpdateNotice=(Q&&!Q.isDestroyed()?p.dialog.showMessageBox(Q,options):p.dialog.showMessageBox(options)).finally(()=>{htUpdateNotice=undefined});
+ }await htUpdateNotice}catch(e){Q_.error('Haituo update notice failed:',t.ro(e))}
 }
-if(ih()){for(const channel of ['updater/force-check','start-update']){
- f.ipcMain.handle(channel,event=>{if(Q&&event.sender===Q.webContents)return oy()})
+if(rh()){for(const channel of ['updater/force-check','start-update']){
+ p.ipcMain.handle(channel,event=>{if(Q&&event.sender===Q.webContents)return ay()})
 }}
 """
 raw=swap(raw,manual,notice.encode())
