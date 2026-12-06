@@ -28,7 +28,7 @@ CORE = '8.37.0'
 ELEC = '45.4.1'
 LOCK = platform_lock()
 PATCHED = {'bundles/main.js', 'bundles/preload/main.js', 'bundles/preload/wrapper.js'}
-META = {'main':'bundles/main.js','version':CORE,'signalProtocolVersion':CORE,'haituoVersion':VERSION}
+META = {'name':'haituo','productName':'海拓','desktopName':'haituo.desktop','main':'bundles/main.js','version':CORE,'signalProtocolVersion':CORE,'haituoVersion':VERSION}
 HOOK = b'HAITUO_WINDOWS_RUNTIME'
 BADGES = {
     'bundles/preload/main.js': ('当前版本 1.5.0`','海拓 1.5.0`'),

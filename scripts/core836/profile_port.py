@@ -11,12 +11,6 @@ def attach(raw):
     new=b'''const htArg=process.argv.filter(x=>x.startsWith('--caisheng-profile='));if(htArg.length>1)throw Error('Ambiguous Signal account');const htId=htArg.length?htArg[0].slice('--caisheng-profile='.length):'signal-main';if(!/^signal-[a-zA-Z0-9_-]{1,64}$/.test(htId))throw Error('Invalid Signal account');let cd;if(htId!=='signal-main'?cd=s.join(f.app.getPath('appData'),'Haituo','SignalProfiles',htId):r.t.has(`storagePath`)?'''
     if raw.count(a)!=1:raise ValueError('8.36 config initialization changed')
     raw=raw.replace(a,new)
-    helper=(HERE/'upgrade-home.cjs').read_bytes()
-    if helper.count(b'module.exports=')!=1:raise ValueError('Unexpected profile selector export')
-    factory=b'(function(){'+helper.replace(b'module.exports=',b'return ')+b'\n})()'
-    at=b'let cd;if(htId!=='
-    if raw.count(at)!=1:raise ValueError('Profile selection must precede Signal config and SQL')
-    raw=raw.replace(at,b"if(htId==='signal-main'&&!r.t.has('storagePath')&&!r.t.has('storageProfile'))"+factory+b"(f.app,require('node:fs'),s,process.platform);"+at)
     # Verify a flag on a trusted child is the ONLY change from the 8.36 wrapper.
     rel='bundles/preload/wrapper.js'
     original=subprocess.check_output(['git','show',BASE+':src/app/'+rel],cwd=ROOT)

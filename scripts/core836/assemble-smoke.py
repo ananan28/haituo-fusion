@@ -42,6 +42,12 @@ shutil.copytree(base/'js',app/'js')
 for f in ['bundles/main.js','bundles/preload/main.js','bundles/preload/wrapper.js']:shutil.copy2(prepared/f,app/f)
 pkg=json.loads((app/'package.json').read_bytes())
 assert pkg['version']=='8.37.0' and pkg['dependencies']['@signalapp/libsignal-client']=='0.108.0'
+# Electron derives storage identity from package metadata before Javascript starts.
+# Restore only the 1.8.5 brand; keep Signal's actual core version and native dependencies.
+identity=json.loads((donor/'src/app/package.json').read_bytes())
+for k,v in {'name':'haituo','productName':'海拓','desktopName':'haituo.desktop'}.items():
+    assert identity[k]==v,'Unexpected old desktop identity'
+    pkg[k]=identity[k]
 pkg['signalProtocolVersion']=pkg['version']
 pkg['main']='bundles/main.js';pkg['version']='8.37.0'
 pkg.pop('haituoVersion',None)

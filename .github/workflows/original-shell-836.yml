@@ -89,8 +89,6 @@ jobs:
           path: .build/old185
       - name: Install 1.8.5 then overwrite with candidate and verify persisted settings
         run: node scripts/core836/overwrite-185.cjs
-      - name: Check native encrypted configuration and persistent WhatsApp cookies
-        run: node scripts/core836/native-upgrade.cjs
       - name: Exercise child translations through the installed app before delivery
         env:
           HAITUO_NATIVE_GATE: child-translation

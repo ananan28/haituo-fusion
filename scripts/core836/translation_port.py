@@ -18,10 +18,6 @@ def replace_one(text, old, new):
 def module():
     src = subprocess.check_output(['git','show',BASE+':src/app/bundles/main.js'],cwd=ROOT)
     pieces, routes = [], []
-    restore=(HERE/'recover-defaults.cjs').read_bytes()
-    if restore.count(b'module.exports=')!=1:raise ValueError('Unexpected recovery helper')
-    restore=b'const htRestoreDefaults=(function(){'+restore.replace(b'module.exports=',b'return ')+b'\n})();'
-
     for name,start,end,kind in json.loads((HERE/'translation-spans.json').read_bytes()):
         bit=src[start:end]
         if name=='haituoRecoverDeferredProtectedReads':
@@ -178,7 +174,7 @@ const install=(channel,cb)=>p.ipcMain.handle(channel,(event,...args)=>{
  if(url.protocol==='https:'&&(!HaituoWorkspaceBySession.get(event.sender?.session)||!['web.whatsapp.com','web.telegram.org'].includes(url.hostname)||event.senderFrame!==event.sender.mainFrame))throw Error('Unregistered translation guest');
  if(url.protocol!=='file:'&&url.protocol!=='https:')throw Error('Invalid translation sender');
  return cb(event,...args);
-});""",coverage(),restore,*pieces,*routes,"""
+});""",coverage(),*pieces,*routes,"""
 const seed=(id,child)=>{
  if(!latestSettings){if(!haituoAppReady())return;const cfg=$p();if(HaituoProtectedBlockedFiles.has(Qp)||HaituoProtectedDeferred.has(Qp))return;latestSettings={...cfg,__v:Math.max(HaituoConfigVersion,Number(cfg.__v)||0)}}
  caishengSendChild(child,{type:'haituo-global-settings-update',config:latestSettings});
@@ -225,9 +221,7 @@ p.app.whenReady().then(async()=>{
      Zp={...cfg,__v:haituoNextConfigVersion()};haituoBroadcastTranslationConfig(Zp);haituoPublishGlobalSettings(Zp);
    }
  }
- if($u==='signal-main' && ['win32','darwin'].includes(process.platform) && await htRestoreDefaults(Qp,m,haituoDecryptProtectedPayload,haituoListProtectedBackups,async()=> (await p.dialog.showMessageBox({type:'question',title:'找到旧海拓翻译配置',message:'当前没有配置 API。是否恢复之前备份中的整套翻译设置？',detail:'将保留目前设置的完整备份；不会修改登录账号。',buttons:['保持现状','恢复旧设置'],defaultId:0,cancelId:0})).response===1)){
-   const cfg=$p();Zp={...cfg};await haituoApplyTranslationConfig(cfg);
- }
+
 }).catch(error=>X.warn('Translation settings startup: '+haituoProtectedDescribeError(error)));
 return {readPublic:()=>haituoRedactTranslationConfig({...$p(),...HaituoLastTranslationStatus})};
 })""".encode()])
