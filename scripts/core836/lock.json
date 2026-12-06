@@ -162,9 +162,10 @@
  "sealed": {
   "js/caisheng-webview-preload.js": "4ebe092ced5f2365f3e6a99ce1ffe8dbe4b229379202ecb2915a698cd23c32c3",
   "js/haituo-canvas-only.js": "3f0482a8f554bc126e8c2c147d12e571f9aff7b7d81123e26a202946977c10e1",
+  "js/haituo-captcha-relay.js": "00ff34a752054c20deced5e9a35c08b9305c119c70f92d9fe2a7ab1f4c5fc97d",
   "js/haituo-clipboard.js": "8f71bf57f7fac41ac41cfb39e17cba88e1aa1dd63167e3fc897eaca399954c78",
   "js/haituo-context-menu.js": "1ff046a4cb5a50d44459106beeb8035fdc340fefe03be247537cdd996bf9db52",
-  "js/haituo-google.js": "160ed18ba10968ae68a2714b52f120c3befd95a3d78dfa67a3cedc4707fe67a0",
+  "js/haituo-google.js": "0343f290e773154e85a8bbf9ed5fd5df2839f813952ca6ea7ee7cc5a4ae9e220",
   "js/haituo-inprocess-ipc.js": "87785dd14d39fb3b897f5b8105d12147b660e6221c152f5402fd33ab717b973f",
   "js/haituo-inprocess-view-security.js": "4742a71f6a06464dfa395f293ec7ece0ff58926cda73dc1b881ee87a0baa630b",
   "js/haituo-local-chat-records.js": "27477adf704f7c82a6d691ed7d2794aa1ecdf3397a28d2bb3e4ee4fbfaca07ac",
