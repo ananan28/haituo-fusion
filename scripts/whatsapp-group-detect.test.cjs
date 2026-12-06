@@ -79,7 +79,7 @@ function node({tag = 'div', cls = [], attrs = {}, text = '', children = []} = {}
   return el;
 }
 
-function boot(metas) {
+function boot(metas, panel=null) {
   const ctx = {
     console,
     String,
@@ -87,7 +87,7 @@ function boot(metas) {
       groupBackTranslationEnabled: true,
       autoTranslateIncoming: true
     },
-    document: {querySelectorAll() {
+    document: {querySelector(sel) {assert.equal(sel,'#main');return panel},querySelectorAll() {
       return metas;
     }}
   };
@@ -202,4 +202,10 @@ test('group toggle only gates group chats; direct chats follow the receive-backt
 
 test('the old heuristic is gone so 1:1 chats can never be classified as groups by data-pre-plain-text alone', () => {
   assert.ok(!source.includes("return !!document.querySelector('#main [data-pre-plain-text]')"), 'the false-positive heuristic must be removed');
+});
+
+test('group remains identifiable with no sender labels in the visible history',()=>{
+ const ctx=boot([],{querySelector:s=>s.includes('@g.us_')?{}:null});
+ ctx.settings.groupBackTranslationEnabled=false;
+ assert.equal(ctx.incomingTranslationOn(),false);
 });

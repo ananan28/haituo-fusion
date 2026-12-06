@@ -45,6 +45,11 @@ test('two account backends: partition, config, media and request/reply stay with
  assert.throws(()=>sim.onVoiceSurface('database-ready',()=>{}),/Invalid/);
  let voiceEvent;sim.onVoiceSurface('caisheng:activate-voice-control',e=>{voiceEvent=e;return 'activated'});
  assert.equal(invokes.get('haituo-child-invoke')(ev(1),{channel:'caisheng:activate-voice-control',args:[]}), 'activated');assert.strictEqual(voiceEvent.sender,views[1].webContents);
+ let transcribes=0;sim.onVoiceSurface('caisheng:transcribe-audio',(e,media)=>{assert.equal(sim.workspaceFor(e),ids[1]);assert.deepEqual(media.bytes,[9,8]);transcribes++;return 'local transcript'});
+ const voiceReq={channel:'caisheng:transcribe-audio',args:[{bytes:[9,8]}]};
+ assert.equal(await invokes.get('haituo-child-invoke')(ev(1),voiceReq),'local transcript');
+ assert.throws(()=>invokes.get('haituo-child-invoke')({...ev(1),senderFrame:ev(0).senderFrame},voiceReq),/Untrusted/);
+ assert.equal(transcribes,1);
  const p=invokes.get('haituo-child-invoke')(ev(0),{channel:'database-ready',args:[]});const req=children[0].last.id;
  children[1].emit('message',{type:'ht836:result',id:req,ok:true,value:'wrong account'});
  children[0].emit('message',{type:'ht836:result',id:req,ok:true,value:42});assert.equal(await p,42);

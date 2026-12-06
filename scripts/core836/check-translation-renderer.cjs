@@ -32,5 +32,6 @@ async function toolbar(){
  const form=composer({disabled:false,text:'源信息',onApplyTranslation:x=>applied=x,onSendTranslation:()=>{throw Error('Replace must not send')}});
  const button=form.props.children[0].props.children.find(v=>v?.props?.children==='翻译并替换');assert(button);button.props.onClick();await new Promise(r=>setImmediate(r));assert.equal(applied,'Faithful translation');assert.deepEqual(seen,['input']);
 }
+require('node:child_process').execFileSync(process.execPath,['--test',path.join(__dirname,'visible-history.test.cjs')],{stdio:'inherit'});
 toolbar().catch(e=>{console.error(e);process.exitCode=1});
 console.log('Generated Signal 8.36 React mount: direction/group settings, existing translation synchronous in original message, quote exclusion and original composer verified with synthetic props.');

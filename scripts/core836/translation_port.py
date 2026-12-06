@@ -54,7 +54,10 @@ def module():
             bit=kind.encode()+b' '+bit+b';'
         elif not (b'function '+name.encode()+b'(' in bit[:110]):
             raise ValueError('translation declaration changed: '+name)
+        if name=='$p':
+            bit=replace_one(bit,b'e.screenshotEnabled=false;e.screenshotCopyEnabled=false;',b'if(typeof e.screenshotEnabled!=="boolean")e.screenshotEnabled=false;if(typeof e.screenshotCopyEnabled!=="boolean")e.screenshotCopyEnabled=false;')
         if name=='haituoApplyTranslationConfig':
+            bit=replace_one(bit,b'_nativeAppearanceV1111: true,',b'_nativeAppearanceV1111: true,_screenshotDefaultsV144:true,')
             anchor=b'function haituoApplyTranslationConfig(t) {'
             if bit.count(anchor)!=1:raise ValueError('changed settings entry')
             bit=bit.replace(anchor,anchor+b'\n const haituoScreenshotController=deps.screenshotController?.(),caishengSettingsWindow=deps.settingsWindow?.();')
@@ -134,7 +137,7 @@ def render(linked):
     """
     src=subprocess.check_output(['git','show',BASE+':src/app/bundles/preload/main.js'],cwd=ROOT)
     shared={row['key'] for row in json.loads((HERE/'shell-spans.json').read_bytes())}
-    pieces=[coverage()]
+    pieces=[coverage(),(HERE/'visible-history.cjs').read_bytes()]
     for rec in [*json.loads((HERE/'translation-message-spans.json').read_bytes()),*json.loads((HERE/'translation-composer-spans.json').read_bytes())]:
         name=rec['key']
         if name in shared:continue
@@ -146,6 +149,10 @@ def render(linked):
             assert part.count(before)==1
             part=part.replace(before,b'function HaituoIncomingTarget(e,outgoing=false) {if(!outgoing)return "zh-CN";')
         if name=='Ive':
+            part=replace_one(part,b"const outgoing=model?.get('type')==='outgoing'",b"const outgoing=direction==='outgoing'||model?.get('type')==='outgoing'")
+            part=replace_one(part,b"if (!quote && enabled && e.trim()) run();",b"const cancel=!quote && enabled && !saved && e.trim()?htScheduleHistory(reference.current,()=>current.current===identity&&allowed(),()=>run()):null;")
+            part=replace_one(part,b"return ()=>{generation.current++;};",b"return ()=>{cancel?.();generation.current++;};")
+            part=replace_one(part,b"            changed();",b"            if(enabled!==allowed())changed();")
             part=replace_one(part,b'const saved = quote',b'const stored = quote')
             part=replace_one(part,b'const identity =',b'const partial=!!stored && htCopiedSentence(e,targetLanguage,stored.text), saved=partial?null:stored; const identity =')
             part=replace_one(part,b'e,target,force,()=>',b'e,target,force||partial,()=>')
@@ -174,6 +181,12 @@ def render(linked):
     one(b'let t=document.activeElement;if(!(t&&t.attributes&&t.attributes.class',b"""if(document.querySelector('[role="dialog"],[role="menu"],.CaishengPlatformShell__settings'))return;let t=document.activeElement;if(!(t&&t.attributes&&t.attributes.class""")
     one(b'&&L9()){window.reduxActions.nav.popPanelForConversation(),e.preventDefault(),e.stopPropagation();return}}function yUr',b'&&L9()){const panels=Vv(window.reduxStore.getState());if(!panels?.stack?.[panels.watermark]){wUr(e);return}window.reduxActions.nav.popPanelForConversation(),e.preventDefault(),e.stopPropagation();return}}function yUr')
     one(b'const key=JSON.stringify([config.autoTranslateIncoming!==false,config.backTranslationEnabled!==false,config.groupBackTranslationEnabled!==false]);',b'const key=JSON.stringify([config.autoTranslateIncoming!==false,config.backTranslationEnabled!==false,config.groupBackTranslationEnabled!==false,config.myLanguage||"zh",config.__v||0]);')
+    # Serialize inline checkbox writes. An ACK must never restore the full stale
+    # form snapshot: it can arrive after the authoritative config broadcast.
+    one(b'window.SignalContext.caishengIsChildProfile && window.SignalContext.caishengGetTranslationConfig().then(e => {',b'window.SignalContext.caishengIsChildProfile && window.SignalContext.caishengGetTranslationConfig().then(e => {if(Number.isSafeInteger(e?.__v)&&e.__v<x_().__v)return;')
+    one(b'const next=haituoRedactConfigSecrets({ ...cur, ...cfg });',b'if(Number.isSafeInteger(cfg?.__v)&&cfg.__v<cur.__v)return;const next=haituoRedactConfigSecrets({ ...cur, ...cfg });')
+    one(b'let t = { ...e, openAIModel: e.model ?? Pve.openAIModel,',b'if(Number.isSafeInteger(e.__v)&&e.__v<x_().__v)return;let t = { ...e, openAIModel: e.model ?? Pve.openAIModel,')
+    one(b'h(t), kve(t, e).then(', b'h(t);const write=()=>haituoCheckedConfigSet(e);const op=(window.__htSwitchWrites||Promise.resolve()).then(write);window.__htSwitchWrites=op.catch(()=>{});op.then(')
     inputjs=(HERE/'translation-input.cjs').read_bytes()
     if inputjs.count(b'module.exports=function bindTranslationInput')!=1:raise ValueError('changed input adapter')
     inputjs=inputjs[inputjs.index(b'function bindTranslationInput'):].rstrip(b';\n')

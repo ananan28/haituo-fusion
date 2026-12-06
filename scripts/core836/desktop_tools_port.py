@@ -20,7 +20,17 @@ def extend(factory):
     settings=settings[:a]+'<div class="row"><span>接收译文语言</span><span>中文</span></div>'.encode()+settings[b:]
     # Keep data: settings inert, allow only the private action scheme; the body contains key-input controls.
     settings=replace(settings,b'if (!url.startsWith(`haituo-settings://`)) return;\n        event.preventDefault();',b'event.preventDefault();if (!url.startsWith(`haituo-settings://`)) return;')
-    settings=replace(settings,b'if (action === `close`)',b'if(!["close","save","screenshot"].includes(action))return;if (action === `close`)')
+    settings=replace(settings,b'if (action === `close`)',b'if(!["close","save","screenshot","preview"].includes(action))return;if (action === `close`)')
+    # As in 1.6.9, appearance changes apply immediately. Only explicit Save/Screenshot
+    # may send the rest of the form. Whitelist again on receipt, independent of the UI.
+    appearance=b'["chatFontSize","chatTextColor","outgoingBubbleColor","incomingBubbleColor","incomingBubbleLinked","nativeTheme","darkTheme","chatTextGradientIndex","outgoingBubbleGradientIndex"]'
+    settings=replace(settings,b"function send(action){location.href=",b"function send(action){const all=action==='close'?{}:collect();const data=action==='preview'?Object.fromEntries("+appearance+b".map(k=>[k,all[k]])):all;location.href=")
+    settings=replace(settings,b'encodeURIComponent(JSON.stringify(collect()))',b'encodeURIComponent(JSON.stringify(data))')
+    settings=replace(settings,b'const applied = haituoApplyTranslationConfig(payload);',b'const patch=action==="preview"?Object.fromEntries('+appearance+b'.filter(k=>Object.hasOwn(payload,k)).map(k=>[k,payload[k]])):payload;const applied = haituoApplyTranslationConfig(patch);')
+    keys=b'["autoTranslateIncoming","backTranslationEnabled","groupBackTranslationEnabled"]'
+    settings=replace(settings,b'["close","save","screenshot","preview"]',b'["close","save","screenshot","preview","policy"]')
+    settings=replace(settings,b'function collect(){',b"for(const k of "+keys+b"){form.elements[k].onchange=()=>{const patch=Object.fromEntries("+keys+b".map(name=>[name,form.elements[name].checked]));location.href='haituo-settings://policy?value='+encodeURIComponent(JSON.stringify(patch))}}function collect(){")
+    settings=replace(settings,b'const patch=action==="preview"?',b'const patch=action==="policy"?Object.fromEntries('+keys+b'.filter(k=>typeof payload[k]==="boolean").map(k=>[k,payload[k]])):action==="preview"?')
     settings=replace(settings,b'}), place();haituoSettingsVisibility',b'});caishengSettingsWindow.webContents.setWindowOpenHandler(()=>({action:"deny"}));place();haituoSettingsVisibility')
     # Reuse 1.6.9's typed confirmation dialog and platform-specific uninstall entry.
     uninstall=between(src,b"p.ipcMain.handle('haituo:uninstall',async event=>{",b"p.ipcMain.handle('haituo:start-screenshot'")

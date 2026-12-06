@@ -12,7 +12,8 @@ function htCopiedSpans(source,target,result) {
   if(!/^[a-z][a-z0-9\s,;:'’%-]*$/iu.test(body))continue;
   if(seen.has(line))continue;seen.add(line);
   const words=body.match(/[a-z]+(?:['’][a-z]+)?/giu)||[];
-  if(words.length<2||!(/\b(?:you|your|we|our|they|it|i|my|she|he|is|are|was|were|does|did|have|has|can|will|would|could|please)\b/iu.test(body)||/^(?:thank you|good morning|good night|take care)$/iu.test(body)))continue;
+  const directive=/^(?:bring|send|take|leave|pick up|drop off|check|keep|close|open|read|return|print|sign|collect|cancel|finish)\s+(?:the|a|an|this|that|these|those)\s+/iu.test(body) && words.length>=4;
+  if(words.length<2||!(directive||/\b(?:you|your|we|our|they|it|i|my|she|he|is|are|was|were|does|did|have|has|can|will|would|could|please)\b/iu.test(body)||/^(?:thank you|good morning|good night|take care)$/iu.test(body)))continue;
   if(words.length<4&&!/^(?:(?:i|you|we|they|it|he|she)\s+(?:agree|know|understand|see|can|will|do|am|are|is|was|were|did|have|need|want)\b|(?:are|can|do|did|will|would|could)\s+you\b|please\s+|thank you$|good (?:morning|night)$|take care$)/iu.test(body))continue;
   const pattern=body.replace(/[’']/gu,"['’]").replace(/\s+/gu,'\\s+');
   const rx=new RegExp("(?<![a-z'’])"+pattern+"(?![a-z'’])"+(/[.!?。！？]$/u.test(line)?'[.!?。！？]?':''),'giu');
