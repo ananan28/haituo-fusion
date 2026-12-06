@@ -1,0 +1,23 @@
+'use strict';
+const assert=require('node:assert/strict'),create=require(process.argv[2]);
+const id='whatsapp-abc',saved=new Map([['caisheng.lastWorkspace',id],['caisheng.workspaces.v3',JSON.stringify([{id,platformId:'whatsapp',label:'fixture',createdAt:1}])]]);
+global.localStorage={getItem:k=>saved.get(k)??null,setItem:(k,v)=>saved.set(k,v)};
+global.window={SignalContext:{caishengIsChildProfile:false},addEventListener(){}};
+global.document={addEventListener(){}};
+const jsx=(type,props)=>({type,props});
+const React={createContext:value=>({value,Provider:'provider'}),useContext:c=>c.value,useState:x=>[typeof x==='function'?x():x,()=>{}],useRef:x=>({current:x}),useEffect:()=>{},useMemo:f=>f(),createElement:jsx};
+const runtime={jsx,jsxs:jsx,Fragment:'fragment'};
+const wrap=create({o:x=>x,n:f=>{let done=false;return()=>{if(!done){done=true;f()}}}}, {A:()=>React,k:()=>runtime});
+const signal=jsx('nativeSignal',{}), root=wrap(signal);
+const nodes=[];
+function visit(x){if(!x||typeof x!=='object')return;if(Array.isArray(x)){x.forEach(visit);return}nodes.push(x);if(typeof x.type==='function')visit(x.type(x.props));else visit(x.props?.children)}
+visit(root);
+const guest=nodes.filter(x=>x.type==='webview');
+assert.equal(guest.length,1);
+assert.equal(guest[0].props.partition,'persist:caisheng-whatsapp-abc');
+assert.equal(guest[0].props.style.visibility,'visible');
+assert.equal(new URL(guest[0].props.src).hostname,'web.whatsapp.com');
+assert.ok(nodes.includes(signal));
+window.SignalContext.caishengIsChildProfile=true;
+assert.strictEqual(wrap(signal),signal);
+console.log('Original shell render contract: active WA guest and legacy partition; one native Signal subtree; child has no nested shell. Native paint NOT tested.');

@@ -1,0 +1,24 @@
+'use strict';
+const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
+const make = require(process.argv[2]);
+const ipc = new EventEmitter(), calls = [];
+ipc.invoke = async (...args) => { calls.push(args); return 17; };
+ipc.send = (...args) => { calls.push(args); };
+(async () => {
+  const primary = make({ipcRenderer:ipc},{argv:['app']});
+  const child = make({ipcRenderer:ipc},{argv:['app','--caisheng-renderer-profile=synthetic']});
+  assert.equal(primary.caishengIsChildProfile,false);
+  assert.equal(child.caishengIsChildProfile,true);
+  const bounds = {id:'synthetic',x:3,y:12,width:590,height:420};
+  assert.equal(await primary.caishengSyncSignalProfile(bounds),17);
+  assert.deepEqual(calls.pop(),['caisheng:sync-signal-profile',bounds]);
+  assert.equal(await primary.caishengGetWebUnreadCount(42),17);
+  assert.deepEqual(calls.pop(),['caisheng:get-web-unread-count',42]);
+  const changes=[];
+  const off=child.caishengOnTranslationConfig(v=>changes.push(v));
+  ipc.emit('caisheng:translation-config-changed',{}, {on:false});off();
+  ipc.emit('caisheng:translation-config-changed',{}, {on:true});
+  assert.deepEqual(changes,[{on:false}]);
+  console.log('Verified native profile identity, pane bounds IPC, WhatsApp unread IPC, translation config notification and disposal');
+})().catch(e=>{ console.error(e);process.exitCode=1; });

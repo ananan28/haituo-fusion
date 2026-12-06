@@ -1,0 +1,164 @@
+[
+  {
+    "key": "haituoProviderConfigured",
+    "start": 933409,
+    "end": 934393,
+    "kind": null
+  },
+  {
+    "key": "haituoGroupedSettings",
+    "start": 934398,
+    "end": 937400,
+    "kind": null
+  },
+  {
+    "key": "haituoActivePoolProvider",
+    "start": 937406,
+    "end": 937542,
+    "kind": null
+  },
+  {
+    "key": "haituoPoolSaveQueue",
+    "start": 937552,
+    "end": 937589,
+    "kind": "let"
+  },
+  {
+    "key": "haituoSavePoolChange",
+    "start": 937595,
+    "end": 938909,
+    "kind": null
+  },
+  {
+    "key": "haituoCheckedConfigSet",
+    "start": 939073,
+    "end": 939359,
+    "kind": null
+  },
+  {
+    "key": "haituoPoolControls",
+    "start": 939364,
+    "end": 945940,
+    "kind": null
+  },
+  {
+    "key": "haituoShortcutRecorder",
+    "start": 945946,
+    "end": 948250,
+    "kind": null
+  },
+  {
+    "key": "haituoProfileSaveQueue",
+    "start": 948260,
+    "end": 948300,
+    "kind": "let"
+  },
+  {
+    "key": "haituoAdvancedSettingsControls",
+    "start": 948306,
+    "end": 952871,
+    "kind": null
+  },
+  {
+    "key": "haituoProviderOptionLabel",
+    "start": 952877,
+    "end": 953063,
+    "kind": null
+  },
+  {
+    "key": "haituoRedactedSecretV",
+    "start": 953305,
+    "end": 953350,
+    "kind": "const"
+  },
+  {
+    "key": "haituoSecretFieldNames",
+    "start": 953362,
+    "end": 953542,
+    "kind": "const"
+  },
+  {
+    "key": "haituoRedactConfigSecrets",
+    "start": 953891,
+    "end": 955174,
+    "kind": null
+  },
+  {
+    "key": "haituoCachedTranslationConfig",
+    "start": 955179,
+    "end": 955388,
+    "kind": null
+  },
+  {
+    "key": "haituoUnredactConfigSecrets",
+    "start": 955393,
+    "end": 957087,
+    "kind": null
+  },
+  {
+    "key": "haituoNotifyTranslationPolicy",
+    "start": 957092,
+    "end": 957584,
+    "kind": null
+  },
+  {
+    "key": "x_",
+    "start": 957589,
+    "end": 959744,
+    "kind": null
+  },
+  {
+    "key": "kve",
+    "start": 959749,
+    "end": 962359,
+    "kind": null
+  },
+  {
+    "key": "haituoSendConfigPatch",
+    "start": 962585,
+    "end": 963761,
+    "kind": null
+  },
+  {
+    "key": "haituoApplySignalIncomingAppearance",
+    "start": 965662,
+    "end": 968489,
+    "kind": null
+  },
+  {
+    "key": "Mve",
+    "start": 968498,
+    "end": 968501,
+    "kind": "var"
+  },
+  {
+    "key": "Nve",
+    "start": 968503,
+    "end": 968506,
+    "kind": "var"
+  },
+  {
+    "key": "C_",
+    "start": 968508,
+    "end": 968510,
+    "kind": "var"
+  },
+  {
+    "key": "Pve",
+    "start": 968512,
+    "end": 968515,
+    "kind": "var"
+  },
+  {
+    "key": "Fve",
+    "start": 968517,
+    "end": 971392,
+    "kind": "var"
+  },
+  {
+    "key": "haituoApplyNativeRendererAppearance",
+    "start": 10660104,
+    "end": 10661800,
+    "kind": null
+  }
+]

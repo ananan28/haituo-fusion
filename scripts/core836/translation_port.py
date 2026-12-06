@@ -1,0 +1,334 @@
+"""Link 1.6.9 translation routes and their original dependency closure into the 8.36 host.
+
+Spans are UTF-8 byte offsets into Git's immutable main bundle, not offsets into the
+8.36 build. Native UI/child controller bindings differ between the two Signal cores.
+"""
+import json
+import subprocess
+from pathlib import Path
+from port_shell import BASE, ROOT, HERE
+
+def coverage():
+    policy=(ROOT/'src/app/js/haituo-literal.js').read_bytes().split(b'\nmodule.exports=',1)[0]
+    return policy+b'\nconst htPolicy=htLiteralPolicy();\n'+(HERE/'chat-coverage.cjs').read_bytes()
+
+def replace_one(text, old, new):
+    if text.count(old)!=1: raise ValueError('Changed translation coverage boundary: '+repr(old))
+    return text.replace(old,new)
+
+def module():
+    src = subprocess.check_output(['git','show',BASE+':src/app/bundles/main.js'],cwd=ROOT)
+    pieces, routes = [], []
+    for name,start,end,kind in json.loads((HERE/'translation-spans.json').read_bytes()):
+        bit=src[start:end]
+        if name=='haituoRecoverDeferredProtectedReads':
+            # A denied Windows decrypt is not proof that the original key is gone.
+            # Keep the ciphertext at its original path for the next correct-profile launch.
+            start=b'                if (file === Qp && $u === `signal-main` && process.platform === `win32`) try {'
+            stop=b'                if (file === HaituoTranslationCachePath) try {'
+            if bit.count(start)!=1 or bit.count(stop)!=1:raise ValueError('Changed protected recovery path')
+            a=bit.index(start);b=bit.index(stop,a)
+            bit=bit[:a]+"""                if(file===Qp && ['win32','darwin'].includes(process.platform)){
+                    HaituoProtectedReadOk.delete(file);HaituoProtectedBlockedFiles.add(file);
+                    p.dialog.showMessageBox({type:'warning',buttons:['知道了'],title:'旧翻译设置尚未解锁',message:'海拓没有重置旧设置。请退出并确认使用原系统用户和原海拓数据目录，并在 Mac 上解锁原钥匙串，不必重新填写 API。'}).catch(()=>{});
+                }
+""".encode()+bit[b:]
+            # Keep the bytes we validated. Re-reading an unreadable primary from the
+            # generic save routine used to re-lock it before the backup could be installed.
+            bit=replace_one(bit,b'let payload = null;',b"""const snapshot=()=>{try{return m.readFileSync(file,'utf8')}catch(e){if(e.code==='ENOENT')return null;throw e}};
+            const before=snapshot(); let payload = null;""")
+            bit=replace_one(bit,b'let backupValue = null;',b'let backupBytes,backupValue = null;')
+            bit=replace_one(bit,b'JSON.parse((0, m.readFileSync)(backup, `utf8`))',b"JSON.parse(backupBytes=m.readFileSync(backup))")
+            bit=replace_one(bit,b'await haituoRecoverProtectedFile(file, backupValue);',b"""if(file===Qp){
+                    if(snapshot()!==before)break;
+                    const id=require('node:crypto').randomUUID(),tmp=file+'.restore-'+id;
+                    if(before!==null)m.copyFileSync(file,file+'.before-recovery-'+id,m.constants.COPYFILE_EXCL);
+                    try{m.writeFileSync(tmp,backupBytes,{flag:'wx',mode:0o600});m.renameSync(tmp,file)}
+                    finally{try{m.unlinkSync(tmp)}catch(e){if(e.code!=='ENOENT')throw e}}
+                }
+                if((await haituoRecoverProtectedFile(file, backupValue))?.ok===false)break;""")
+            # Decryption yields: a newer foreground save must beat an older async recovery.
+            bit=replace_one(bit,b'if (value) {',b'if(file===Qp && HaituoProtectedReadOk.has(file)&&!HaituoProtectedDeferred.has(file)&&!HaituoProtectedBlockedFiles.has(file))continue; if (value) {')
+            bit=replace_one(bit,b'if (!backupValue) continue;',b'if (!backupValue) continue; if(file===Qp && HaituoProtectedReadOk.has(file)&&!HaituoProtectedDeferred.has(file)&&!HaituoProtectedBlockedFiles.has(file))break;')
+        if name=='haituoProtectedRead':
+            bit=replace_one(bit,b'if (value && typeof value === `object`) {', b'if (value && typeof value === `object` && !Array.isArray(value)) { HaituoProtectedDeferred.delete(file);')
+            bit=replace_one(bit,b'return parsed;',b'HaituoProtectedDeferred.delete(file);return parsed;')
+            bit=replace_one(bit,b'X.warn(`haituoProtectedRead: cannot read',b'HaituoProtectedReadOk.delete(file);HaituoProtectedBlockedFiles.add(file);X.warn(`haituoProtectedRead: cannot read')
+            anchor=b'if (error && error.code === `ENOENT`) {'
+            bit=replace_one(bit,anchor,anchor+b"""
+                if(file===Qp && ['win32','darwin'].includes(process.platform) && haituoListProtectedBackups(file).length){
+                    HaituoProtectedReadOk.delete(file);HaituoProtectedBlockedFiles.add(file);
+                    HaituoProtectedDeferred.set(file,{fallback});return fallback;
+                }
+""")
+            anchor=b'if (parsed && typeof parsed === `object`) {'
+            bit=replace_one(bit,anchor,b"""if(file===Qp && (Array.isArray(parsed)||parsed && 'object'===typeof parsed && 'haituoEncrypted' in parsed)){
+        HaituoProtectedReadOk.delete(file);HaituoProtectedBlockedFiles.add(file);return fallback;
+    }
+    """+anchor)
+        if name=='haituoProtectedWrite':
+            anchor=b'function haituoProtectedWrite(file, value) {'
+            bit=replace_one(bit,anchor,anchor+b"""
+    if(file===Qp && ['win32','darwin'].includes(process.platform) && (HaituoProtectedBlockedFiles.has(file)||HaituoProtectedDeferred.has(file)))return false;
+""")
+            anchor=b'payload || (payload = JSON.stringify(value));'
+            bit=replace_one(bit,anchor,b"""if(!payload && file===Qp && ['win32','darwin'].includes(process.platform)){
+        // Preserve an encrypted original when the OS credential store is locked.
+        try{if(JSON.parse(m.readFileSync(file,'utf8')).haituoEncrypted===1)return false}
+        catch(e){if(e.code!=='ENOENT')return false}
+    }
+    """+anchor)
+        if name=='cachedHaituoTranslate':
+            bit=replace_one(bit,b'if (!t && r[n]',b'if (!t && !htBadChat(e,r[n]) && r[n]')
+            bit=replace_one(bit,b'() => r[n] && typeof',b'() => !htBadChat(e,r[n]) && r[n] && typeof')
+            bit=replace_one(bit,b'r[n] = {',"if(htBadChat(e,a))throw Error('译文中仍有整句未翻译，请重试或切换翻译服务'); r[n] = {".encode())
+        if name=='haituoMyMemoryText':
+            bit=replace_one(bit,b'haituoMyMemoryText(payload)',b'haituoMyMemoryText(payload,source)')
+            bit=replace_one(bit,b'return text;',r"""const norm=v=>String(v||'').normalize('NFKC').trim().replace(/\s+/gu,' ');
+    const score=payload?.responseData?.match;
+    if(score!=null && Number.isFinite(Number(score)) && Number(score)<1)throw Error('翻译记忆仅近似匹配，已拒绝');
+    const matches=Array.isArray(payload.matches)?payload.matches.filter(x=>x?.segment&&norm(x.translation)===norm(text)):[];
+    if(matches.length&&!matches.some(x=>norm(x.segment)===norm(source)))throw Error('翻译记忆不是当前原文，已拒绝');
+    return text;""".encode())
+        if name=='Xp':
+            bit=replace_one(bit,b'haituoMyMemoryText(await Yp(r.href, {}, a))',b'haituoMyMemoryText(await Yp(r.href, {}, a),t)')
+            start=bit.index(b'content: `Translate the message directly')
+            end=bit.index(b'`',start+len(b'content: `'))
+            bit=bit[:start]+b'content: htLiteralPrompt(n)'+bit[end+1:]
+            start=bit.index(b'content: `${typeof e.context')
+            end=bit.index(b'Message to translate:',start)
+            end=bit.index(b'${t}`',end)+len(b'${t}`')
+            bit=bit[:start]+b'content: t'+bit[end:]
+            bit=replace_one(bit,b'if (!o) throw',b'o=htRestoreAcknowledgement(t,n,htPolicy.repair(t,n,o)); if (!o) throw')
+            bit=replace_one(bit,b'if (!o) throw',"if(htInvalidLiteral(t,n,o))throw Error('译文含无关内容或数值不符，请重试或切换翻译服务'); if (!o) throw".encode())
+            bit=replace_one(bit,b'if (!o) throw',b'o=await htRepairCopied(e,o,Xp); if (!o) throw')
+            bit=replace_one(bit,b'&& existing?.text?.trim()',b'&& !htBadChat(part,existing) && existing?.text?.trim()')
+            bit=replace_one(bit,b'cache[key] = {',"if(htBadChat(part,result))throw Error('译文中仍有整句未翻译，请重试或切换翻译服务'); cache[key] = {".encode())
+        if name=='haituoExistingChatTranslation':
+            bit=replace_one(bit,b'if (shared?.text',b'if (!htBadChat(e,shared) && shared?.text')
+            bit=replace_one(bit,b'if (!value?.text',b'if (htBadChat(e,value) || !value?.text')
+        if name=='haituoTranslateAttached':
+            bit=replace_one(bit,b'return existing ||',b'return (!htBadChat(request,existing) && existing) ||')
+            bit=replace_one(bit,b'return HaituoMessageAttachments.translate(',b'const stored=HaituoMessageAttachments.get({platform,account,messageId:request.messageId},request); if(htBadChat(request,stored)){if(request.attachmentOnly)return {text:"",notFound:true};request={...request,forceRefresh:true}} return HaituoMessageAttachments.translate(')
+        if name.startswith('route:'):
+            ch=name.split(':',1)[1]
+            if ch=='translate':
+                anchor=b'let n = $p(), r = haituoUnredactConfigPatch(t ?? {}), selectedProvider = r.provider;'
+                if bit.count(anchor)!=1:raise ValueError('unexpected native message route')
+                bit=bit.replace(anchor,anchor+b"""
+        if(e.senderFrame.url.startsWith('file:') && r.purpose==='chat' && r.localMessageRecord===true){
+            // The message renderer owns the source, target and retry intent. It
+            // does not own API configuration (its localStorage can be stale).
+            const msg={};for(const k of ['text','targetLanguage','purpose','messageId','localMessageRecord','context','forceRefresh','attachmentOnly'])msg[k]=r[k];
+            selectedProvider=msg.forceRefresh===true?'smart-retranslate':n.chatTranslationProvider;
+            r=msg;
+        }""")
+            routes.append(b'install("caisheng:'+ch.encode()+b'",'+bit+b');')
+            continue
+        if kind:
+            if not bit.startswith(name.encode()):raise ValueError('translation binding changed: '+name)
+            bit=kind.encode()+b' '+bit+b';'
+        elif not (b'function '+name.encode()+b'(' in bit[:110]):
+            raise ValueError('translation declaration changed: '+name)
+        if name=='$p':
+            bit=replace_one(bit,b'e.screenshotEnabled=false;e.screenshotCopyEnabled=false;',b'if(typeof e.screenshotEnabled!=="boolean")e.screenshotEnabled=false;if(typeof e.screenshotCopyEnabled!=="boolean")e.screenshotCopyEnabled=false;')
+        if name=='haituoApplyTranslationConfig':
+            bit=replace_one(bit,b'_nativeAppearanceV1111: true,',b'_nativeAppearanceV1111: true,_screenshotDefaultsV144:true,')
+            anchor=b'function haituoApplyTranslationConfig(t) {'
+            if bit.count(anchor)!=1:raise ValueError('changed settings entry')
+            bit=bit.replace(anchor,anchor+b'\n const haituoScreenshotController=deps.screenshotController?.(),caishengSettingsWindow=deps.settingsWindow?.();')
+            bit=replace_one(bit,b'if (haituoScreenshotController) {',"""if(!haituoAppReady())return {ok:false,error:'设置尚在加载，请稍后再保存。'};
+    let undoShortcut; const priorVersion=HaituoConfigVersion;
+    if (haituoScreenshotController) {""".encode())
+            bit=replace_one(bit,b'haituoScreenshotController.configure({ ...current, ...t });',b'{haituoScreenshotController.configure({ ...current, ...t });undoShortcut=()=>haituoScreenshotController.configure(current)}')
+            start=bit.index(b'    Zp = {');end=bit.index(b'    haituoBroadcastTranslationConfig(Zp);',start)
+            draft=bit[start:end].replace(b'    Zp = {',b'    const nextConfig = {').replace(b'Zp.',b'nextConfig.')
+            draft=draft.replace(b'const haituoPersisted = em(Zp);',"""try {
+        if(em(nextConfig)!==true)throw Object.assign(Error(),{code:HaituoProtectedDeferred.has(Qp)?'LOCKED':HaituoProtectedBlockedFiles.has(Qp)?'UNREADABLE':'PROTECT'});
+    }catch(err){
+        HaituoConfigVersion=priorVersion;if(undoShortcut)undoShortcut();
+        const why=({LOCKED:'旧设置暂未解锁，请使用原系统账户，解锁后可在本窗口重试。',UNREADABLE:'旧设置未能完整读取，原文件已保留。',PROTECT:'系统未能安全加密或读取设置，原文件已保留。',EPERM:'系统拒绝替换设置文件，请检查权限或文件占用。',EBUSY:'设置文件正被占用，请稍后重试。',EACCES:'没有设置目录的写入权限。',ENOSPC:'磁盘空间不足。'})[err?.code]||'系统未完成写入，请检查磁盘和目录权限。';
+        return {ok:false,error:'设置未保存。'+why};
+    }
+    Zp=nextConfig;""".encode())
+            bit=bit[:start]+draft+bit[end:]
+            start=bit.index(b'    if (haituoPersisted === !1) return');end=bit.index(b'    return { ok: !0 };',start);bit=bit[:start]+bit[end:]
+        if name=='haituoPublishGlobalSettings':
+            anchor=b'if ($u !== `signal-main`) return;'
+            if bit.count(anchor)!=1:raise ValueError('unexpected settings publication')
+            bit=bit.replace(anchor,anchor+b' latestSettings=config;')
+        pieces.append(bit)
+    return b'\n'.join([b"""(function(deps){
+'use strict';
+const {electron:p, log:X, profile:$u, accounts, workspaceForSession, setTheme:Pm}=deps;
+if(typeof workspaceForSession!=='function'||typeof Pm!=='function'||typeof accounts?.forEachChild!=='function'||typeof accounts?.onChildReady!=='function'||typeof accounts?.onChildMessage!=='function')throw Error('Unexpected 8.36 translation host contract');
+const s=require('node:path'),m=require('node:fs');
+const HaituoWorkspaceBySession={get:workspaceForSession};
+let latestSettings=null, appliedVersion=-1;
+const childPairs=()=>{const result=[];accounts.forEachChild((id,child)=>result.push([id,child]));return result;};
+const Yg={values:()=>childPairs().map(([,child])=>child),[Symbol.iterator]:()=>childPairs()[Symbol.iterator]()};
+const $g=(id,child)=>deps.syncPaneAppearance?.(id,child);
+const install=(channel,cb)=>p.ipcMain.handle(channel,(event,...args)=>{
+ const relayed=accounts.translationOrigin?.(event);
+ if(relayed)event={...event,senderFrame:{url:relayed}};
+ const url=new URL(event.senderFrame?.url||'about:blank');
+ if(url.protocol==='https:'&&(!HaituoWorkspaceBySession.get(event.sender?.session)||!['web.whatsapp.com','web.telegram.org'].includes(url.hostname)||event.senderFrame!==event.sender.mainFrame))throw Error('Unregistered translation guest');
+ if(url.protocol!=='file:'&&url.protocol!=='https:')throw Error('Invalid translation sender');
+ return cb(event,...args);
+});""",coverage(),*pieces,*routes,"""
+const seed=(id,child)=>{
+ if(!latestSettings){if(!haituoAppReady())return;const cfg=$p();if(HaituoProtectedBlockedFiles.has(Qp)||HaituoProtectedDeferred.has(Qp))return;latestSettings={...cfg,__v:Math.max(HaituoConfigVersion,Number(cfg.__v)||0)}}
+ caishengSendChild(child,{type:'haituo-global-settings-update',config:latestSettings});
+};
+if($u==='signal-main'){
+ accounts.setTranslationSync?.({current:()=>latestSettings});
+ accounts.onChildReady(seed);
+ accounts.onChildMessage((id,child,msg)=>{
+  if(msg?.type!=='haituo-global-settings-request')return;
+  try{
+   if(typeof msg.config?.__v==='number'&&msg.config.__v<HaituoConfigVersion)throw Error('设置已被其他窗口更新，请重试');
+   const result=haituoApplyTranslationConfig({...$p(),...msg.config});
+   if(result?.ok===false)throw Error(result.error||'设置保存失败');
+   caishengSendChild(child,{type:'haituo-global-settings-ack',requestId:msg.requestId,ok:true});
+  }catch(err){caishengSendChild(child,{type:'haituo-global-settings-ack',requestId:msg.requestId,ok:false,error:String(err.message||err)});}
+ });
+}else{
+ const apply=cfg=>{
+  if(!cfg||!Number.isSafeInteger(cfg.__v)||cfg.__v<=appliedVersion)return;
+  Zp={...cfg};appliedVersion=HaituoConfigVersion=cfg.__v;
+  if(process.connected)process.send({type:'ht836:config-applied',version:cfg.__v},()=>{});
+  p.nativeTheme.themeSource=Zp.nativeTheme==='light'?'light':'dark';
+  Pm('theme-setting',p.nativeTheme.themeSource);
+  haituoBroadcastTranslationConfig(Zp);
+ };
+ accounts.setTranslationSync?.({apply,version:()=>appliedVersion});
+ process.on('message',msg=>{
+  if(msg?.type==='haituo-global-settings-ack'){
+   const item=haituoPendingGlobalSettings.get(msg.requestId);if(!item)return;
+   clearTimeout(item.timer);haituoPendingGlobalSettings.delete(msg.requestId);
+   msg.ok?item.resolve({ok:true}):item.reject(Error(msg.error||'设置同步失败'));return;
+  }
+  if(msg?.type!=='haituo-global-settings-update'||!msg.config||typeof msg.config!=='object')return;
+  apply(msg.config);
+ });
+}
+p.app.whenReady().then(async()=>{
+ Zp={...Zp,...$p()};
+ await haituoRecoverDeferredProtectedReads();
+ if($u==='signal-main' && !HaituoProtectedBlockedFiles.has(Qp) && !HaituoProtectedDeferred.has(Qp)){
+   const cfg=$p();
+   if(!HaituoProtectedBlockedFiles.has(Qp)&&!HaituoProtectedDeferred.has(Qp)){
+     HaituoConfigVersion=Math.max(HaituoConfigVersion,Number(cfg.__v)||0);
+     Zp={...cfg,__v:haituoNextConfigVersion()};haituoBroadcastTranslationConfig(Zp);haituoPublishGlobalSettings(Zp);
+   }
+ }
+
+}).catch(error=>X.warn('Translation settings startup: '+haituoProtectedDescribeError(error)));
+return {readPublic:()=>haituoRedactTranslationConfig({...$p(),...HaituoLastTranslationStatus})};
+})""".encode()])
+
+if __name__=='__main__':
+    import sys
+    Path(sys.argv[1]).write_bytes(b'module.exports='+module()+b';\n')
+
+def render(linked):
+    """Mount the unchanged 1.6.9 translation component inside the actual Signal message body.
+    Use the shell's original configuration store/listener instead of two competing copies.
+    """
+    src=subprocess.check_output(['git','show',BASE+':src/app/bundles/preload/main.js'],cwd=ROOT)
+    shared={row['key'] for row in json.loads((HERE/'shell-spans.json').read_bytes())}
+    pieces=[coverage(),(HERE/'visible-history.cjs').read_bytes()]
+    for rec in [*json.loads((HERE/'translation-message-spans.json').read_bytes()),*json.loads((HERE/'translation-composer-spans.json').read_bytes())]:
+        name=rec['key']
+        if name in shared:continue
+        shared.add(name)
+        part=src[rec['start']:rec['end']]
+        if name=='HaituoIncomingTarget':
+            # Keep the 1.6.8 outgoing bubble rule; inbound text always targets Chinese.
+            before=b'function HaituoIncomingTarget(e) {'
+            assert part.count(before)==1
+            part=part.replace(before,b'function HaituoIncomingTarget(e,outgoing=false) {if(!outgoing)return "zh-CN";')
+        if name=='Ive':
+            part=replace_one(part,b"const outgoing=model?.get('type')==='outgoing'",b"const outgoing=direction==='outgoing'||model?.get('type')==='outgoing'")
+            part=replace_one(part,b"if (!quote && enabled && e.trim()) run();",b"const cancel=!quote && enabled && !saved && e.trim()?htScheduleHistory(reference.current,()=>current.current===identity&&allowed(),()=>run()):null;")
+            part=replace_one(part,b"return ()=>{generation.current++;};",b"return ()=>{cancel?.();generation.current++;};")
+            part=replace_one(part,b"            changed();",b"            if(enabled!==allowed())changed();")
+            part=replace_one(part,b'const saved = quote',b'const stored = quote')
+            part=replace_one(part,b'const identity =',b'const partial=!!stored && (htInvalidLiteral(e,targetLanguage,stored.text)||htCopiedSentence(e,targetLanguage,stored.text)), saved=partial?null:stored; const identity =')
+            part=replace_one(part,b'e,target,force,()=>',b'e,target,force||partial,()=>')
+            assert part.count(b'function Ive({text: e, messageId,')==1
+            part=part.replace(b'function Ive({text: e, messageId,',b'function Ive({text: e, messageId, direction,')
+            part=part.replace(b'targetLanguage = HaituoIncomingTarget(e)',b'targetLanguage = HaituoIncomingTarget(e,(direction || window.MessageCache?.getById(messageId)?.get("type")) === "outgoing")')
+            assert part.count(b'target=HaituoIncomingTarget(e)')==1
+            part=part.replace(b'target=HaituoIncomingTarget(e)',b'target=targetLanguage')
+        if name=='aor':
+            part=part.replace(b'targetLanguage: `zh-CN`',b'targetLanguage: HaituoIncomingTarget()').replace(b'targetLanguage:`zh-CN`',b'targetLanguage:HaituoIncomingTarget()')
+            # The toolbar replace action also honors the outgoing switch. The
+            # quick-input path already has this gate in the 1.6.9 source.
+            old=b'n(o), m(!0), window.__haituoSignalExpectedText = o.trim(),'
+            if part.count(old)!=1:raise ValueError('Unexpected toolbar back translation path')
+            part=part.replace(old,b'n(o), m(!0); if(x_().backTranslationEnabled===false){window.__haituoHideSignalTranslation?.();return} const policyEpoch=window.__haituoBackPolicyEpoch||0; window.__haituoSignalExpectedText = o.trim(),')
+            old=b'window.__haituoSignalExpectedText === o.trim() ?'
+            if part.count(old)!=2:raise ValueError('Unexpected toolbar result path')
+            part=part.replace(old,b'x_().backTranslationEnabled!==false && policyEpoch===(window.__haituoBackPolicyEpoch||0) && window.__haituoSignalExpectedText === o.trim() ?')
+        pieces.append(part if not rec['kind'] else rec['kind'].encode()+b' '+part+b';')
+    def one(a,b):
+        nonlocal linked
+        if linked.count(a)!=1:raise ValueError('Expected a unique Signal 8.36 translation mount: '+repr(a[:100]))
+        linked=linked.replace(a,b)
+    # Restore the 1.6.9 shortcut using the actual 8.36 navigation actions.
+    one(b'$J(document,{Escape:vUr})',b'$J(document,{Escape:vUr},{ignore:e=>e.repeat||e.isComposing||e.defaultPrevented||(HVn(e)&&!e.target.closest?.(".ql-editor,.CaishengComposerTranslator"))})')
+    one(b'let t=document.activeElement;if(!(t&&t.attributes&&t.attributes.class',b"""if(document.querySelector('[role="dialog"],[role="menu"],.CaishengPlatformShell__settings'))return;let t=document.activeElement;if(!(t&&t.attributes&&t.attributes.class""")
+    one(b'&&L9()){window.reduxActions.nav.popPanelForConversation(),e.preventDefault(),e.stopPropagation();return}}function yUr',b'&&L9()){const panels=Vv(window.reduxStore.getState());if(!panels?.stack?.[panels.watermark]){wUr(e);return}window.reduxActions.nav.popPanelForConversation(),e.preventDefault(),e.stopPropagation();return}}function yUr')
+    one(b'const key=JSON.stringify([config.autoTranslateIncoming!==false,config.backTranslationEnabled!==false,config.groupBackTranslationEnabled!==false]);',b'const key=JSON.stringify([config.autoTranslateIncoming!==false,config.backTranslationEnabled!==false,config.groupBackTranslationEnabled!==false,config.myLanguage||"zh",config.__v||0]);')
+    # Serialize inline checkbox writes. An ACK must never restore the full stale
+    # form snapshot: it can arrive after the authoritative config broadcast.
+    one(b'window.SignalContext.caishengIsChildProfile && window.SignalContext.caishengGetTranslationConfig().then(e => {',b'window.SignalContext.caishengIsChildProfile && window.SignalContext.caishengGetTranslationConfig().then(e => {if(Number.isSafeInteger(e?.__v)&&e.__v<x_().__v)return;')
+    one(b'const next=haituoRedactConfigSecrets({ ...cur, ...cfg });',b'if(Number.isSafeInteger(cfg?.__v)&&cfg.__v<cur.__v)return;const next=haituoRedactConfigSecrets({ ...cur, ...cfg });')
+    one(b'let t = { ...e, openAIModel: e.model ?? Pve.openAIModel,',b'if(Number.isSafeInteger(e.__v)&&e.__v<x_().__v)return;let t = { ...e, openAIModel: e.model ?? Pve.openAIModel,')
+    one(b'h(t), kve(t, e).then(', b'h(t);const write=()=>haituoCheckedConfigSet(e);const op=(window.__htSwitchWrites||Promise.resolve()).then(write);window.__htSwitchWrites=op.catch(()=>{});op.then(')
+    inputjs=(HERE/'translation-input.cjs').read_bytes()
+    if inputjs.count(b'module.exports=function bindTranslationInput')!=1:raise ValueError('changed input adapter')
+    inputjs=inputjs[inputjs.index(b'function bindTranslationInput'):].rstrip(b';\n')
+    preview=src[src.index(b'    function HaituoShowSignalTranslation(text, isError = !1) {'):src.index(b'    function HaituoInstallSignalVoiceTranscription() {')]
+    pieces.append(preview)
+    one(b'DCr();return function(signal)', b'DCr();const w_=e.o(upstream.A()),T_=upstream.k(),haituoSignalReactDOM=e.o(upstream.i()),l6=w_,u6=T_;\n'+b'\n'.join(pieces)+b'\nhtRenderMessage169=Ive;htComposer169=aor;htSettings169=x_;htTranslate169=S_;htBindInput169='+inputjs+b';return function(signal)')
+    one(b'function $b({author:e,bodyRanges:t,',b'let htRenderMessage169,htComposer169,htSettings169,htTranslate169,htBindInput169;function $b({haituoMessageId,author:e,bodyRanges:t,')
+    one(b'renderLocation:p,textLength:h.length}),x]})}var ex,',b'renderLocation:p,textLength:h.length}),x,(p===Yb.Timeline||p===Yb.Quote)&&h.trim()?(0,ex.jsx)(htRenderMessage169,{text:_||h,messageId:haituoMessageId,direction:n,quoted:p===Yb.Quote}):null]})}var ex,')
+    one(b'(0,bEe.jsx)($b,{bodyRanges:e,direction:t,',b'(0,bEe.jsx)($b,{haituoMessageId:o,bodyRanges:e,direction:t,')
+    one(b'getById(e){let t=this.#e.messages.get(e);', b'async haituoGetOrLoadById(id){const model=this.getById(id);if(model)return model;const record=await Xi.getMessageById(id);return record?this.register(new qg(record)):undefined}getById(e){let t=this.#e.messages.get(e);')
+    one(b'let Ee=()=>(we(),!1),De=JM(m,m)', b'''(0,b$.useEffect)(()=>{const quill=le.current,element=quill?.root;if(!o||s||!element)return;
+      return htBindInput169({element,active:()=>!!element.isConnected&&le.current===quill&&ue.current.conversationId===o&&!ue.current.disabled,
+        settings:htSettings169,read:()=>ye().text,replace:value=>{Ce(value,[],true);ue.current.onEditorStateChange?.({bodyRanges:[],conversationId:o,messageText:value,sendCounter:ue.current.sendCounter})},
+        translate:htTranslate169,preview:(...args)=>window.__haituoShowSignalTranslation?.(...args),hide:()=>window.__haituoHideSignalTranslation?.()})},[o,s,Ce]);
+      let Ee=()=>(we(),!1),De=JM(m,m)''')
+    one(b'ue.current.large?!0:(we(),!1)},Me=()=>{let e=le.current', b'ue.current.large?!0:(htEnter(),!1)},Me=()=>{let e=le.current')
+    one(b'let Ee=()=>(we(),!1),De=JM(m,m)', '''const htFlight=b$.useRef(false),htEnter=async()=>{
+      const initial=ye(),source=initial.text.trim(),quill=le.current,ctx=ue.current,config=htSettings169();
+      if(!o||!source||!/[\\u3400-\\u9fff]/u.test(source)||!config.blockChineseOutgoing){we();return}
+      if(htFlight.current||!de.current||ctx.disabled)return;
+      htFlight.current=true;
+      try{
+       const result=(await htTranslate169(source,{...config,targetLanguage:config.targetLanguage||"en"},"input")).trim();
+       if(!quill?.root?.isConnected||le.current!==quill||ue.current.conversationId!==o||ue.current.disabled||ye().text.trim()!==source)return;
+       if(!result||/[\\u3400-\\u9fff]/u.test(result))throw Error("译文为空或仍含中文，已停止发送");
+       Ce(result,[],true);de.current=false;
+       if(!ue.current.onSubmit(result,[],Date.now()))de.current=true;
+       window.__haituoHideSignalTranslation?.();
+      }catch(err){if(le.current===quill&&quill?.root?.isConnected&&ue.current.conversationId===o)window.__haituoShowSignalTranslation?.(err?.message||"翻译失败",true)}
+      finally{htFlight.current=false}
+     };
+     let Ee=()=>(we(),!1),De=JM(m,m)'''.encode())
+    # Retain Signal's current edit/attachment/quote routing. A translated draft
+    # belongs to the conversation where its request started, even if its promise
+    # finishes after switching conversations.
+    one(b'let St=(0,J6.useCallback)((e,t,r)=>xt?','''const htCurrent=J6.useRef(null);(0,J6.useLayoutEffect)(()=>{htCurrent.current=n;return()=>{htCurrent.current=null}},[n]);
+    const htCanApply=()=>{if(!ht.current||htCurrent.current!==n||d)throw Error("This conversation is no longer active")};
+    const htApply=value=>{htCanApply();ht.current.setContents(value,[],true);pe({bodyRanges:[],conversationId:n,messageText:value,sendCounter:ge});ot(!!value)};
+    const htSend=value=>{htCanApply();if(!value.trim()||j.some(item=>item.pending))throw Error("Message or attachment is not ready");
+      if(/[\\u3400-\\u9fff]/u.test(value))throw Error("Translated message still contains Chinese");
+      if(bt){if(!St(value,[],Date.now()))throw Error("Unable to submit edited message")}else C(n,{draftAttachments:j,bodyRanges:[],message:value,timestamp:Date.now(),isViewOnce:ie});
+      htApply("");ct(false)};
+    let St=(0,J6.useCallback)((e,t,r)=>/[\\u3400-\\u9fff]/u.test(e)&&(htSettings169().blockChineseOutgoing?(alert("已禁止发送中文，请先翻译。"),true):!confirm("检测到消息中包含中文，确定直接发送吗？"))?false:xt?'''.encode())
+    one(b'!Ht&&st?(0,X6.jsxs)(`div`,{className:(0,Y6.default)(`CompositionArea__row`,',b'Ht?null:(0,X6.jsx)(htComposer169,{disabled:d||!(ue??"").trim(),text:ue??"",onApplyTranslation:htApply,onSendTranslation:htSend},n),!Ht&&st?(0,X6.jsxs)(`div`,{className:(0,Y6.default)(`CompositionArea__row`,')
+    return linked
