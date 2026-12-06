@@ -1,0 +1,30 @@
+name: Inspect real Mac overwrite on exact verified payload
+on:
+  push:
+    branches: ['qa/1.8.10-mac-overwrite']
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+jobs:
+  inspect:
+    runs-on: macos-15
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 47207348483
+          name: Haituo-1.8.5-candidate-macOS-895e52437a9da85473129561215f3c1f583fb134
+          github-token: ${{ github.token }}
+          path: .build/old185
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 47610460611
+          name: Haituo-1.8.10-packaged-macOS-2deb7e159ab354a19aee10b01ffcb6ef5de60fb0
+          github-token: ${{ github.token }}
+          path: .build/core836-final
+      - run: node scripts/core836/overwrite-185.cjs

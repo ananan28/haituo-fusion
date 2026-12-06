@@ -40,6 +40,16 @@ async function phase(dir,version,readOnly=false){
   for(let i=0;!done&&i<200;i++)await sleep(100);
   assert.ok(done,'Normal app Quit did not finish before update');
   witness(version==='1.8.5'?'old-closed':'new-closed');console.log(version,'installed in same directory: original settings and browser storage readable');
+ }catch(err){
+  console.log('Failed at:',err.message.replace(/[^A-Za-z0-9 .:-]/g,'').slice(0,110));
+  if(mac&&!done){
+    const out=path.join(root,'process-sample.txt');cp.spawnSync('sample',[String(proc.pid),'2','-file',out],{timeout:12000,stdio:'ignore'});
+    if(fs.existsSync(out)){const trace=fs.readFileSync(out,'utf8');console.log('Startup stack categories',Object.fromEntries(['SecItemCopyMatching','SecKeychain','securityd','KeychainPassword','OSCrypt','safeStorage','NSAlert','sqlite3','DPSNextEvent','SecTrust'].map(k=>[k,trace.includes(k)])));fs.unlinkSync(out)}
+    const evidence=path.join(os.homedir(),'Library/Application Support/海拓/logs');try{
+     const logs=fs.readdirSync(evidence).filter(f=>f.endsWith('.log')).map(f=>fs.readFileSync(path.join(evidence,f),'utf8')).join('');
+     console.log('Log categories only:',Object.fromEntries(['decryption failed','keychain','Database startup error','Failed to decrypt','DatabaseError','Failed to get key','Corrupt','Unable to'].map(t=>[t,logs.toLowerCase().includes(t.toLowerCase())])));
+    }catch{}
+  }throw err;
  }finally{
   require('./signals-native.cjs').close();if(!done){if(mac)proc.kill('SIGTERM');else cp.spawnSync('taskkill',['/PID',String(proc.pid),'/T','/F'],{stdio:'ignore'});}
   for(let i=0;!done&&i<100;i++)await sleep(100);if(!done){proc.kill('SIGKILL');throw Error('Installed app did not exit')}
