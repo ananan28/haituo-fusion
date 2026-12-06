@@ -1,7 +1,7 @@
 name: Haituo 1.8.8 on Signal Desktop 8.37
 on:
   push:
-    branches: ['repair/1.8.7-preview', 'repair/windows-profile-recovery', 'audit/1.8.8-voice-completeness']
+    branches: ['repair/1.8.7-preview', 'repair/windows-profile-recovery', 'audit/1.8.7-voice-completeness']
   workflow_dispatch:
 permissions:
   contents: read
@@ -42,6 +42,7 @@ jobs:
           npm install --prefix .build/probe electron@45.4.1 react@19.1.0 react-dom@19.1.0 --no-audit --no-fund
           node -e "const cp=require('node:child_process'),p=require('node:path');const r=cp.spawnSync(require('./.build/probe/node_modules/electron'),['scripts/core836/native-shell-probe.cjs'],{stdio:'inherit',env:{...process.env,PROBE_MODULES:p.resolve('.build/probe/node_modules')}});if(r.error)throw r.error;process.exit(r.status??1)"
       - name: Upgrade original profile in separate Electron launches (native safeStorage and persistent workspace cookie)
+        shell: bash
         run: |
           node --test scripts/core836/upgrade-home.test.cjs
           node scripts/core836/native-upgrade.cjs

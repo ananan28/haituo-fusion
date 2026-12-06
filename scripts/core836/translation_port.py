@@ -50,6 +50,11 @@ def module():
                     HaituoProtectedDeferred.set(file,{fallback});return fallback;
                 }
 """)
+            anchor=b'if (parsed && typeof parsed === `object`) {'
+            bit=replace_one(bit,anchor,b"""if(file===Qp && (Array.isArray(parsed)||parsed && 'object'===typeof parsed && 'haituoEncrypted' in parsed)){
+        HaituoProtectedReadOk.delete(file);HaituoProtectedBlockedFiles.add(file);return fallback;
+    }
+    """+anchor)
         if name=='haituoProtectedWrite':
             anchor=b'function haituoProtectedWrite(file, value) {'
             bit=replace_one(bit,anchor,anchor+b"""
