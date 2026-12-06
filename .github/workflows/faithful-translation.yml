@@ -1,0 +1,35 @@
+name: Literal translation through source WhatsApp IPC with live provider
+on:
+  push:
+    branches: ['qa/faithful-translation-837']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: python scripts/core836/translation_port.py src/app/bundles/fidelity-qa.cjs
+      - name: Verify eight bilingual fixtures
+        env:
+          QA_KEYS: ${{ secrets.HAITUO_TEST_OPENAI_API_KEYS }}
+        run: |
+          cat > fidelity-live.cjs <<'JS'
+          const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),assert=require('node:assert/strict');
+          const install=require('./src/app/bundles/fidelity-qa.cjs'), tmp=fs.mkdtempSync(path.join(os.tmpdir(),'literal-')), routes=new Map();
+          const phrases=[
+           ['zh-CN','I understand what you’re saying.'],['zh-CN','The deposit was for your house, not ours.'],['zh-CN','I might call on Friday, but I haven’t promised.'],['zh-CN','Please refund 12.50 USD, not 125 USD.'],['en','我没有取消周一的会议，只是把它推迟了半小时。'],['en','她说他可能会付押金，不是已经付了。'],['zh-CN','The money was for repairs to her house, not for buying it.'],['en','那笔钱原本要用来买你的房子，不是我们的房子。']
+          ];const key=process.env.QA_KEYS.split(/\r?\n/).map(x=>x.trim()).filter(Boolean)[11];delete process.env.QA_KEYS;assert(key);
+          const net={async fetch(url,opts){assert.equal(String(url),'https://api.openai.com/v1/chat/completions');const body=JSON.parse(opts.body);assert.equal(body.model,'gpt-4.1-mini');assert.equal(body.messages.length,2);assert(phrases.some(x=>x[1]===body.messages[1].content));return fetch(url,{...opts,headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},redirect:'error'})}};
+          const electron={app:{getPath:()=>tmp,isReady:()=>true,whenReady:()=>Promise.resolve()},safeStorage:{isEncryptionAvailable:()=>true,encryptString:s=>Buffer.from(s),decryptString:b=>b.toString()},ipcMain:{handle:(name,fn)=>routes.set(name,fn)},session:{fromPartition:()=>net},webContents:{getAllWebContents:()=>[]},nativeTheme:{},dialog:{showMessageBox:async()=>({})}};
+          const guest={url:'https://web.whatsapp.com/'},host={url:'file:///synthetic/background.html'},event=f=>({senderFrame:f,sender:{session:{},mainFrame:f}});
+          (async()=>{install({electron,log:{info(){},warn(){},error(){}},profile:'signal-main',workspaceForSession:()=> 'wa-test',setTheme(){},accounts:{forEachChild(){},onChildReady(){},onChildMessage(){}}});await new Promise(r=>setImmediate(r));const e={enabled:true,provider:'openai',endpoint:'https://api.openai.com/v1',model:'gpt-4.1-mini',apiKey:'synthetic-sentinel'};await routes.get('caisheng:set-translation-config')(event(host),{chatTranslationProvider:'openai',inputTranslationProvider:'openai',translationPools:{primary:[e],backup:[]}});for(const [i,[target,src]] of phrases.entries()){const req={text:src,provider:'openai',targetLanguage:target,purpose:target==='en'?'input':'chat',messageId:'fixture-'+i};const result=await routes.get('caisheng:translate')(event(guest),req);assert.equal(result.provider,'openai');assert(result.text?.trim());console.log('LITERAL_RESULT',JSON.stringify([i,result.text]));}})().catch(e=>{console.error('Failed:',String(e.message).replace(/sk-[\w-]+/g,'[redacted]'));process.exitCode=1}).finally(()=>fs.rmSync(tmp,{recursive:true,force:true}));
+          JS
+          node fidelity-live.cjs
