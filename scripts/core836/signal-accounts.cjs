@@ -21,7 +21,7 @@ module.exports=function accounts(E,dependencies,makePanes){
  if(/Unknown inprocess IPC channel/.test(m))return 'ROUTE';if(/密钥|未配置|未填写/.test(m))return 'CONFIG';if(/timed out|timeout|超时|网络|fetch failed|ERR_(CONNECTION|INTERNET|NETWORK)/i.test(m))return 'NETWORK';if(/database|sqlite|decrypt|加密|解密/i.test(m))return 'STORE';return 'PROVIDER'}
  const delegatedTranslation=new WeakSet();let translationSync;
  const sessions=new Map(), byContents=new WeakMap(), childReady=new Set(), childMessage=new Set(),voiceSurface=new Map(),refreshing=new Map();
- const panes=makePanes(getRoot,(view,active)=>secureView.publishFocus(view.webContents,active));
+ const panes=makePanes(getRoot,(view,active)=>secureView.publishFocus(view.webContents,active),(view,visible)=>secureView.publishVisibility(view.webContents,visible));
  // The shipped file is embedded one directory above js/, the same module is read from src/app/js by
  // the offline harnesses, so resolve whichever location actually holds it.
  const captcha=require(['../js','../../src/app/js'].map(dir=>require('node:path').join(__dirname,dir,'haituo-captcha-relay.js')).find(require('node:fs').existsSync)).createCaptchaRelay({backend,

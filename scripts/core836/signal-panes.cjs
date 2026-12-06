@@ -1,6 +1,7 @@
 'use strict';
 // The owner is a native View, not a window positioned in screen coordinates.
-function panes(root,focus){
+function panes(root,focus,reveal){
+ if(typeof reveal!=='function')throw Error('Signal panes must report visibility to their renderers');
  const views=new Map(),activation=new WeakMap();let selected=null,box=null;
  function sync(){
   const win=root();if(!win||win.isDestroyed())return;
@@ -8,6 +9,7 @@ function panes(root,focus){
   for(const [id,v] of views){
    if(id!==selected||!box||!win.isVisible()||win.isMinimized()||content.width<=box.x+box.r||content.height<=box.y+box.b){
     if(v.getVisible()){v.setVisible(false);focus(v,false)}
+    reveal(v,false)
    }
   }
   const v=views.get(selected);if(!v||!box||!win.isVisible()||win.isMinimized())return;
@@ -15,7 +17,7 @@ function panes(root,focus){
   if(bounds.width<=0||bounds.height<=0)return;
   v.setBounds(bounds);
   if(win.contentView.children.at(-1)!==v)win.contentView.addChildView(v);
-  const was=v.getVisible();v.setVisible(true);focus(v,win.isFocused());
+  const was=v.getVisible();v.setVisible(true);focus(v,win.isFocused());reveal(v,true);
   if(!was&&win.isFocused())v.webContents.focus();
   // Signal 8.36 gates first-run onboarding on IPC "activate", independently
   // of focus. A child backend deliberately never shows a BrowserWindow.

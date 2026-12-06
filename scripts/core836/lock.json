@@ -167,7 +167,7 @@
   "js/haituo-context-menu.js": "1ff046a4cb5a50d44459106beeb8035fdc340fefe03be247537cdd996bf9db52",
   "js/haituo-google.js": "0343f290e773154e85a8bbf9ed5fd5df2839f813952ca6ea7ee7cc5a4ae9e220",
   "js/haituo-inprocess-ipc.js": "87785dd14d39fb3b897f5b8105d12147b660e6221c152f5402fd33ab717b973f",
-  "js/haituo-inprocess-view-security.js": "4742a71f6a06464dfa395f293ec7ece0ff58926cda73dc1b881ee87a0baa630b",
+  "js/haituo-inprocess-view-security.js": "9aa9e7453340423a6fafd70a20970859a8ec7c222392a3513b4f333fee961359",
   "js/haituo-local-chat-records.js": "27477adf704f7c82a6d691ed7d2794aa1ecdf3397a28d2bb3e4ee4fbfaca07ac",
   "js/haituo-local-chat-view.js": "273f8fac48890e30b58f000e26fc02c9bb9ba9093096e2aee7e88af49bd8b3f6",
   "js/haituo-message-translations.js": "db5b7f9dbf0ab20860b0bfef7eb550a4e8c222bd7fe00fed805fc364bb642c4a",
