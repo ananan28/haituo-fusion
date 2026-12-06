@@ -1,0 +1,54 @@
+name: Diagnose macOS in-place upgrade of byte-verified candidate
+on:
+  push:
+    branches: ['qa/1.8.10-mac-upgrade-witness-96d5']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  upgrade:
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 47613621391
+          github-token: ${{ github.token }}
+          name: Haituo-1.8.10-packaged-macOS-96d50fb76e821a24a70f2c5b4d46b385d2f3a711
+          path: .build/core836-final
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 47207348483
+          github-token: ${{ github.token }}
+          name: Haituo-1.8.5-candidate-macOS-895e52437a9da85473129561215f3c1f583fb134
+          path: .build/old185
+      - name: Observe signed identities and OS authorization UI during unmodified upgrade
+        shell: bash
+        run: |
+          set -eu
+          cat > "$RUNNER_TEMP/witness.swift" <<'SWIFT'
+          import CoreGraphics
+          let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements], kCGNullWindowID) as? [[String:Any]] ?? []
+          let owners = rows.compactMap { $0[kCGWindowOwnerName as String] as? String }
+          print("screenRows=\(rows.count) securityAgent=\(owners.contains("SecurityAgent")) securityUI=\(owners.contains { $0.lowercased().contains("security") || $0.lowercased().contains("keychain") }) haituo=\(owners.contains("海拓"))")
+          SWIFT
+          swiftc "$RUNNER_TEMP/witness.swift" -o "$RUNNER_TEMP/panel-witness"
+          node scripts/core836/overwrite-185.cjs &
+          gate=$!
+          while kill -0 "$gate" 2>/dev/null; do
+            for app in "$TMPDIR"/ht-inplace-*/product/海拓.app "$TMPDIR"/ht-inplace-*/previous.app; do
+              if [ -d "$app" ]; then
+                label=$(basename "$app")
+                req=$(codesign -d -r- "$app" 2>&1 | sed -n 's/^designated => //p' | shasum -a 256 | cut -d' ' -f1)
+                info=$(codesign -dv --verbose=4 "$app" 2>&1 | awk -F= '/^Signature=adhoc/{a++}/^Authority=Developer ID Application/{d++}END{print "adhoc=" a+0,"developerID=" d+0}')
+                echo "$label designatedRequirementDigest=$req $info"
+              fi
+            done
+            "$RUNNER_TEMP/panel-witness"
+            sleep 6
+          done
+          wait "$gate"
