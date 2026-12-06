@@ -1,7 +1,7 @@
-name: Haituo 1.8.10 on Signal Desktop 8.37
+name: Haituo 1.9.1 on Signal Desktop 8.37
 on:
   push:
-    branches: ['repair/1.8.5-core837-settings-voice']
+    branches: ['release/1.9.1-core837-stable']
   workflow_dispatch:
 permissions:
   actions: read
@@ -89,7 +89,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: Haituo-1.8.10-packaged-${{ runner.os }}-${{ github.sha }}
+          name: Haituo-1.9.1-packaged-${{ runner.os }}-${{ github.sha }}
           path: |
             .build/core836-final/*.dmg
             .build/core836-final/*.exe
@@ -112,7 +112,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: 1.8.10-native-verification-${{ runner.os }}-${{ github.sha }}
+          name: 1.9.1-native-verification-${{ runner.os }}-${{ github.sha }}
           path: |
             .build/core-port/native-boot.json
             .build/core836-final/candidate.json
@@ -156,7 +156,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15]
+        os: [macos-15, windows-2022]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 12
     steps:
@@ -166,7 +166,7 @@ jobs:
           node-version: 24.22.3
       - uses: actions/download-artifact@v4
         with:
-          name: Haituo-1.8.10-packaged-${{ runner.os }}-${{ github.sha }}
+          name: Haituo-1.9.1-packaged-${{ runner.os }}-${{ github.sha }}
           path: .build/core836-final
       - uses: actions/download-artifact@v4
         with:
@@ -195,7 +195,7 @@ jobs:
           node-version: 24.22.3
       - uses: actions/download-artifact@v4
         with:
-          name: Haituo-1.8.10-packaged-${{ runner.os }}-${{ github.sha }}
+          name: Haituo-1.9.1-packaged-${{ runner.os }}-${{ github.sha }}
           path: .build/core836-final
       - uses: actions/download-artifact@v4
         with:
@@ -215,13 +215,13 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: Haituo-1.8.10-packaged-${{ runner.os }}-${{ github.sha }}
+          name: Haituo-1.9.1-packaged-${{ runner.os }}-${{ github.sha }}
           path: .build/core836-final
       - name: Supply native-tested candidate installer and matching source (no website publication)
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: Haituo-1.8.10-candidate-${{ runner.os }}-${{ github.sha }}
+          name: Haituo-1.9.1-candidate-${{ runner.os }}-${{ github.sha }}
           path: |
             .build/core836-final/*.dmg
             .build/core836-final/*.exe
