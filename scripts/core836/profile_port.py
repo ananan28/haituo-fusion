@@ -76,6 +76,12 @@ def link_accounts(raw):
     for scheme in (b'attachment',b'asset',b'emoji'):
         at=b'f.protocol.handle(`'+scheme+b'`,'
         swap(at,b'htMediaRegistry.handle(f.protocol,`'+scheme+b'`,')
+    # Signal hands a solved captcha to whichever process owns the notification route, so the token
+    # must reach the one account that is still waiting for it and never be guessed for another.
+    swap(b'await new Promise(e=>{this.#e.push(e)})',
+         b'await new Promise(e=>{this.#e.push(e);htAccounts.captcha.local(t.seq,token=>this.handleCaptcha(token))}).finally(()=>htAccounts.captcha.finished(t.seq))')
+    swap(b'e.key===`captcha`?(pv.handleCaptcha(e.args.captchaId),Cv())',
+         b'e.key===`captcha`?(htAccounts.captcha.route(e.args.captchaId,token=>pv.handleCaptcha(token)),Cv())')
     swap(b'f.ipcMain.on(`get-config`,async e=>{let n=await Av()',b'async function htProfileConfig(){let n=await Av()')
     swap(b'e.returnValue=o.data}),f.ipcMain.on(`locale-data`',b'return o.data}f.ipcMain.on(`get-config`,async e=>{e.returnValue=await htAccounts.guardedSync(e,"get-config",htProfileConfig)}),f.ipcMain.on(`locale-data`')
     for channel,value in ((b'locale-data',b'Wv().messages'),(b'country-display-names',b'Wv().countryDisplayNames'),(b'OS.getClassName',b'n.It.getClassName()'),(b'native-theme:init',b'Vg()'),(b'get-user-data-path',b'f.app.getPath(`userData`)')):

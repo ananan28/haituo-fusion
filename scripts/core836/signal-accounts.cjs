@@ -22,6 +22,14 @@ module.exports=function accounts(E,dependencies,makePanes){
  const delegatedTranslation=new WeakSet();let translationSync;
  const sessions=new Map(), byContents=new WeakMap(), childReady=new Set(), childMessage=new Set(),voiceSurface=new Map(),refreshing=new Map();
  const panes=makePanes(getRoot,(view,active)=>secureView.publishFocus(view.webContents,active));
+ // The shipped file is embedded one directory above js/, the same module is read from src/app/js by
+ // the offline harnesses, so resolve whichever location actually holds it.
+ const captcha=require(['../js','../../src/app/js'].map(dir=>require('node:path').join(__dirname,dir,'haituo-captcha-relay.js')).find(require('node:fs').existsSync)).createCaptchaRelay({backend,
+  isAlive:id=>sessions.get(id)?.child?.connected===true,
+  sendToChild:(id,token)=>sessions.get(id)?.child?.send({type:'haituo-captcha-response',token}),
+  announce:m=>{try{process.send?.(m)}catch{}},
+  showAmbiguity:()=>{if(backend)return;const root=getRoot(),options={type:'warning',message:'验证结果未能匹配到唯一账号',detail:'请在需要验证的 Signal 账号重新点击 Continue，并完成验证后点击网页上的“打开 Signal”。如同时有多个账号要求验证，请逐个完成。'};
+   try{root&&!root.isDestroyed()?E.dialog.showMessageBox(root,options):E.dialog.showMessageBox(options)}catch{}}});
  const entry=()=>getEntry();let count=0,boundRoot,stopping=false;
  function verified(event){return !!event?.senderFrame&&event.senderFrame===event.sender?.mainFrame&&event.senderFrame.url===entry()}
  function host(event){if(backend||event.sender!==getRoot()?.webContents||!verified(event))throw Error('Untrusted Signal account control')}
@@ -56,13 +64,13 @@ module.exports=function accounts(E,dependencies,makePanes){
   if(sessions.has(id))return {ok:true};
   if([...sessions.keys()].some(x=>x.toLowerCase()===id.toLowerCase()))throw Error('Account identifier already in use');
   const root=getRoot(),src=entry(),path=require('node:path'),partition='persist:haituo-signal-'+id;
-  const v=new E.WebContentsView({webPreferences:{nodeIntegration:false,nodeIntegrationInWorker:false,contextIsolation:true,sandbox:false,webviewTag:false,preload:path.join(getPath(),'bundles','preload','wrapper.js'),partition,spellcheck:false,additionalArguments:['--caisheng-inprocess','--caisheng-renderer-profile='+id]}});
+  const v=new E.WebContentsView({webPreferences:{nodeIntegration:false,nodeIntegrationInWorker:false,contextIsolation:true,sandbox:false,backgroundThrottling:false,webviewTag:false,preload:path.join(getPath(),'bundles','preload','wrapper.js'),partition,spellcheck:false,additionalArguments:['--caisheng-inprocess','--caisheng-renderer-profile='+id]}});
   const argv=process.defaultApp?[E.app.getAppPath()]:[];
   let child;try{secureView.install(v.webContents,src,u=>E.shell.openExternal(u));menu.install({electron:E,contents:v.webContents,getWindow:getRoot,log:()=>{}});
    child=require('node:child_process').spawn(process.execPath,[...argv,'--caisheng-profile='+id],{windowsHide:true,serialization:'advanced',stdio:['ignore','ignore','ignore','ipc']});
   }catch(e){v.webContents.close();throw e}
   const rec={id,child,v,wait:new Map(),ready:false};sessions.set(id,rec);byContents.set(v.webContents,rec);
-  const fail=()=>{rec.ready=false;drop(rec);if(child.connected)child.disconnect()};
+  const fail=()=>{rec.ready=false;captcha.released(id);drop(rec);if(child.connected)child.disconnect()};
   child.once('error',fail);
   child.once('disconnect',()=>{rec.ready=false;for(const cb of rec.wait.values())cb(false)});
   child.once('exit',code=>{
@@ -82,6 +90,8 @@ module.exports=function accounts(E,dependencies,makePanes){
     for(const fn of childReady)fn(id,child);await v.webContents.loadURL(src);panes.sync();
    }catch{fail()}return}
    if(m?.type==='ht836:config-applied'){if(Number.isSafeInteger(m.version)&&m.version>=0)rec.confirmedConfig=Math.max(rec.confirmedConfig??-1,m.version);return}
+   if(m?.type==='haituo-captcha-pending'){captcha.claimed(id,m.seq);return}
+   if(m?.type==='haituo-captcha-resolved'){captcha.released(id);return}
    if(m?.type==='ht836:result'){rec.wait.get(m.id)?.(m.ok===true,m.value,m.reason);return}
    if(typeof m?.type==='string'&&!m.type.startsWith('ht836:')){for(const fn of childMessage)fn(id,child,m);return}
    if(m?.type==='ht836:push'&&typeof m.channel==='string'&&Array.isArray(m.args)&&rec.ready&&!v.webContents.isDestroyed())v.webContents.send('haituo-child-push:'+m.channel,{args:m.args});
@@ -105,7 +115,7 @@ module.exports=function accounts(E,dependencies,makePanes){
   E.app.on('before-quit',e=>{if(wantsCoreRestart&&!stopping){e.preventDefault();void close()}});
   let attached=false;const close=async()=>{if(stopping)return;stopping=true;try{await closeDB(attached&&process.connected);E.app.exit(wantsCoreRestart?CORE_RESTART:0)}catch{E.app.exit(1)}};
   process.once('disconnect',close);
-  process.on('message',async m=>{if(m?.type==='ht836:stop'){await close();return}if(m?.type!=='ht836:invoke'||typeof m.channel!=='string'||!Array.isArray(m.args))return;
+  process.on('message',async m=>{if(captcha.receive(m))return;if(m?.type==='ht836:stop'){await close();return}if(m?.type!=='ht836:invoke'||typeof m.channel!=='string'||!Array.isArray(m.args))return;
    const wc=getRoot()?.webContents;if(!wc||wc.isDestroyed())return;
    const ev={sender:wc,senderFrame:wc.mainFrame,reply:(c,...args)=>wc.send(c,...args)};
    if(translated.has(m.channel))delegatedTranslation.add(ev);
@@ -117,7 +127,7 @@ module.exports=function accounts(E,dependencies,makePanes){
    catch(e){if(m.request)await send(process,{type:'ht836:result',id:m.id,ok:false,reason:translated.has(m.channel)?reason(e):undefined}).catch(()=>{})}
   });
  }
- return {backend,noteCoreRestart(){if(backend)wantsCoreRestart=true},coreExitCode:fallback=>backend&&wantsCoreRestart?CORE_RESTART:fallback,windowOptions:g=>backend?{...g,show:false,skipTaskbar:true,focusable:false,hiddenInMissionControl:true}:g,guardedSync,translationOrigin:ev=>backend&&delegatedTranslation.has(ev)?entry():null,
+ return {backend,captcha,noteCoreRestart(){if(backend)wantsCoreRestart=true},coreExitCode:fallback=>backend&&wantsCoreRestart?CORE_RESTART:fallback,windowOptions:g=>backend?{...g,show:false,skipTaskbar:true,focusable:false,hiddenInMissionControl:true}:g,guardedSync,translationOrigin:ev=>backend&&delegatedTranslation.has(ev)?entry():null,
   setTranslationSync(sync){translationSync=sync},
   onVoiceSurface(channel,handler){if(!['caisheng:activate-voice-control','caisheng:capture-voice-media','caisheng:transcribe-audio'].includes(channel)||typeof handler!=='function'||voiceSurface.has(channel))throw Error('Invalid local media control');voiceSurface.set(channel,handler)},
   order(event){host(event);panes.sync()},
