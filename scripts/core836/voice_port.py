@@ -55,11 +55,39 @@ def render(ported):
     old=src('preload/main.js')
     fragment=old[old.index(b'    function HaituoInstallSignalVoiceTranscription()'):old.index(b'    function HaituoFormatMessageParagraphs(')]
     # The local reader chooses the target for a voice transcript as for text.
-    web=(ROOT/'src/app/js/caisheng-webview-preload.js').read_bytes()
-    lang=web[web.index(b'async function recordCompleteVoice('):web.index(b'async function fetchVoiceBlob(')]
+    lang="""
+const haituoVoiceTarget = e => /[\\u3400-\\u9fff]/u.test(e) ? `en` : `zh-CN`;
+async function recordCompleteVoice(audio) {
+    const seconds = Number(audio.duration), source = audio.currentSrc || audio.src;
+    const stream = audio.captureStream(), chunks = [], recorder = new MediaRecorder(stream);
+    let ended = false;
+    const done = new Promise((resolve, reject) => {
+        recorder.ondataavailable = event => event.data.size && chunks.push(event.data);
+        recorder.onerror = () => reject(Error(`语音录制失败`));
+        recorder.onstop = () => ended && chunks.length ? resolve(new Blob(chunks, { type: recorder.mimeType || `audio/webm` })) : reject(Error(`语音未录完整，请等待语音下载完成后重试`));
+    });
+    const finish = () => {
+        ended = Boolean(audio.ended) && (!Number.isFinite(seconds) || Math.abs(audio.currentTime - seconds) < 1.5) && (audio.currentSrc || audio.src) === source;
+        recorder.state !== `inactive` && recorder.stop();
+    };
+    audio.addEventListener(`ended`, finish, { once: !0 });
+    audio.addEventListener(`error`, finish, { once: !0 });
+    try {
+        audio.currentTime = 0;
+        recorder.start(250);
+        await audio.play();
+        await Promise.race([ done, new Promise(resolve => setTimeout(resolve, Number.isFinite(seconds) ? Math.min(2147483000, seconds * 1000 + 30000) : Math.min(120000, Math.max(5000, 1000 * (seconds || 60) + 15000)))) ]);
+        return await done;
+    } finally {
+        audio.removeEventListener(`ended`, finish), audio.removeEventListener(`error`, finish);
+        recorder.state !== `inactive` && recorder.stop(), audio.pause();
+        for (const track of stream.getTracks()) track.stop();
+    }
+}
+""".encode()
     start=fragment.index(b'        const readAudio = async audio =>')
     stop=fragment.index(b'        const scan =',start)
-    fragment=fragment[:start]+b"""        const readAudio = async audio => {
+    fragment=fragment[:start]+("""        const readAudio = async audio => {
             const source=audio.currentSrc||audio.src||audio.querySelector?.('source')?.src;
             if(source)try{
                 const r=await fetch(source,{credentials:'include'});
@@ -68,10 +96,10 @@ def render(ported):
                 }
             }catch{}
             if(typeof audio.captureStream==='function'&&typeof MediaRecorder==='function')return recordCompleteVoice(audio);
-            throw Error('Complete audio unavailable; wait for the download and retry');
+            throw Error('语音文件自动获取失败，请等待语音下载完成后重试');
         };
-"""+fragment[stop:]
-    fragment=once(fragment,b'Ove(transcript.text)',b'HaituoIncomingTarget(transcript.text)')
+""").encode()+fragment[stop:]
+    fragment=once(fragment,b'Ove(transcript.text)',b'haituoVoiceTarget(transcript.text)')
     # Do not start playback if the native mute lease cannot be acquired.
     fragment=once(fragment,b'await voiceMute({ muteOnly: !0 }).catch(() => {});\n                    try {',b'let acquired=false;\n                    try { await voiceMute({muteOnly:true});acquired=true;')
     fragment=once(fragment,b'await voiceMute({ muteOnly: !1 }).catch(() => {});',b'if(acquired)await voiceMute({muteOnly:false}).catch(()=>{});')
