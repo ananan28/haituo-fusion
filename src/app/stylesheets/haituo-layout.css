@@ -72,36 +72,3 @@
 /* The brand name follows the theme; the optional badge keeps its own background. */
 .HaituoBrand strong{color:var(--haituo-fg,#202020)!important;-webkit-text-fill-color:var(--haituo-fg,#202020)!important;text-shadow:none!important}
 .HaituoSettingsCollapse{display:none!important}
-
-/* The 8.36 manifest omits the original translator control defaults. Scope the
-   restored spacing to Signal's composer; never hide the send-policy checkbox. */
-.CaishengComposerTranslator .CaishengComposerTranslator__toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-.CaishengComposerTranslator .CaishengComposerTranslator__toolbar > :is(strong, select, button, label) {
-  flex: 0 0 auto;
-  max-width: 100%;
-  white-space: nowrap;
-}
-.CaishengComposerTranslator .CaishengComposerTranslator__toolbar > :is(button, select) {
-  min-height: 30px;
-  padding: 4px 8px;
-  border: 1px solid var(--haituo-edge);
-  border-radius: 6px;
-}
-.CaishengComposerTranslator .CaishengComposerTranslator__toolbar > label {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 30px;
-}
-.CaishengComposerTranslator .CaishengComposerTranslator__toolbar > label > input[type="checkbox"] {
-  width: 16px;
-  height: 16px;
-  margin: 0;
-  padding: 0;
-  flex: none;
-}

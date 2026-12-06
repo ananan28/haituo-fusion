@@ -84,7 +84,7 @@ function boot(initialStorage={}){
   vm.createContext(ctx);
   vm.runInContext(slice+'\n__preview = haituoInstallChatHoverPreview({document, window, translate, delayMs: 0});',ctx);
   const flush=async()=>{for(let i=0;i<30;i+=1)await new Promise(resolve=>setImmediate(resolve))};
-  const scan=()=>observers[0].callback(rows.map(target=>({type:'attributes',target:Object.assign(target,{nodeType:1})})));
+  const scan=()=>{for(const observer of observers.slice(0,2))observer.callback()};
   const hover=async row=>{for(const fn of listeners.pointerover||[])fn({target:{closest:()=>row}});await flush()};
   const leave=()=>{for(const fn of listeners.pointerout||[])fn({relatedTarget:null})};
   const popup=()=>body.children.find(child=>child.tagName==='SECTION');
