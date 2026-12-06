@@ -202,7 +202,7 @@ function applyTranslatorTheme() {
 
 
 ipcRenderer.on("caisheng:translation-config-changed", (event, next) => {
-    if (next && "object" == typeof next) {
+    if (next && "object" == typeof next && !(Number.isSafeInteger(next.__v)&&next.__v<settings.__v)) {
         const localHidden = settings.hideTranslationBox, localBlock = settings.blockChineseOutgoing;
         settings = { ...settings, ...next, ...haituoPendingValues() };
         settings.chatTextGradientIndex = 0;
@@ -231,7 +231,7 @@ async function refreshSettings() {
     try {
         const wasHidden = !!settings.hideTranslationBox;
         const e = await ipcRenderer.invoke("caisheng:get-translation-config");
-        e && "object" == typeof e && (settings = {
+        e && "object" == typeof e && !(Number.isSafeInteger(e.__v)&&e.__v<settings.__v) && (settings = {
             ...settings,
             ...e, ...haituoPendingValues()
         }), settings.targetLanguage || (settings.targetLanguage = "en"), 
@@ -288,6 +288,8 @@ function isTelegramGroupChat() {
 }
 
 function isWhatsAppGroupConversation() {
+    const root=document.querySelector('#main');
+    if(root?.querySelector('[data-id*="@g.us_"],header [data-icon="default-group"],header [data-testid="default-group"]'))return true;
     const metas = document.querySelectorAll('#main [data-pre-plain-text]');
     for (let i = metas.length - 1; i >= 0 && i >= metas.length - 40; i -= 1) {
         const meta = metas[i];
@@ -326,7 +328,7 @@ function haituoSyncTranslationPolicy() {
     for(const row of document.querySelectorAll('#main [data-id],.bubbles [data-mid]')) {
         if(haituoMessageTranslationOn(row))continue;
         row.querySelectorAll('.haituo-wa-message-translation,.haituo-wa-translation-error').forEach(node=>node.remove());
-        for(const key of ['haituoTranslationDone','haituoTranslationPending','haituoTranslationRetryAt','haituoAttachmentMiss'])delete row.dataset[key];
+        for(const key of ['haituoTranslationDone','haituoTranslationPending','haituoTranslationRetryAt','haituoTranslationRetryCount','haituoAttachmentMiss'])delete row.dataset[key];
     }
     window.dispatchEvent(new Event('haituo-translation-policy-change'));
 }
@@ -1671,7 +1673,14 @@ function haituoInstallMessageScanner() {
         const e = findComposer();
         e && syncPanel(e);
     });
-    let regionScanBusy = !1;
+    let regionScanBusy = !1, activeRequests=0;
+    let retryTimer, retryDue=Infinity;
+    const retryAt=when=>{if(when>=retryDue)return;clearTimeout(retryTimer);retryDue=when;
+        retryTimer=setTimeout(()=>{retryDue=Infinity;scan()},Math.max(1,when-Date.now()))};
+    const waiters=[];
+    const reserve=()=>activeRequests<2?(activeRequests++,Promise.resolve()):new Promise(resolve=>waiters.push(resolve));
+    const release=()=>{const next=waiters.shift();if(next)next();else activeRequests--};
+    const onScreen=item=>{const box=item.e.getBoundingClientRect();return box.height>0&&box.width>0&&box.bottom>72&&box.top<innerHeight-86};
     const t = async (changedNodes=null,cacheOnly=false) => {
         if (regionScanBusy) return;
         regionScanBusy = !0;
@@ -1769,7 +1778,7 @@ function haituoInstallMessageScanner() {
         for (const e of visibleMessages) {
             if(!haituoMessageTranslationOn(e)){
                 e.querySelectorAll('.haituo-wa-message-translation,.haituo-wa-translation-error').forEach(node=>node.remove());
-                for(const key of ['haituoTranslationDone','haituoTranslationPending','haituoTranslationRetryAt','haituoAttachmentMiss'])delete e.dataset[key];
+                for(const key of ['haituoTranslationDone','haituoTranslationPending','haituoTranslationRetryAt','haituoTranslationRetryCount','haituoAttachmentMiss'])delete e.dataset[key];
                 continue;
             }
             // One chat bubble is one translation job. Nested selectable spans and
@@ -1802,6 +1811,7 @@ function haituoInstallMessageScanner() {
                 delete e.dataset.haituoTranslationPending;
                 delete e.dataset.haituoTranslationRetryAt;
                 delete e.dataset.haituoAttachmentMiss;
+                delete e.dataset.haituoTranslationRetryCount;
                 delete e.dataset.haituoTranslationDone;
             }
             const mount = haituoWhatsAppTranslationMount(e, roots);
@@ -1810,7 +1820,9 @@ function haituoInstallMessageScanner() {
             const memoHit=isWhatsApp()&&sessionTranslations.has(memoKey);
             // Virtual rows retain data-* flags after their child DOM is replaced.
             // A memory hit repairs missing DOM regardless of pending/retry flags.
-            if (!memoHit && (e.dataset.haituoTranslationPending === "1" || Number(e.dataset.haituoTranslationRetryAt || 0) > Date.now())) continue;
+            if(!memoHit && e.dataset.haituoTranslationPending==="1")continue;
+            const due=Number(e.dataset.haituoTranslationRetryAt||0);
+            if(!memoHit && due>Date.now()){if(Number.isFinite(due))retryAt(due);continue}
             e.dataset.haituoTranslationPending = "1";
             if (!mount || !e.contains(mount)) {
                 delete e.dataset.haituoTranslationPending;
@@ -1833,10 +1845,10 @@ function haituoInstallMessageScanner() {
                         status = document.createElement('button'); status.type = 'button';
                         status.className = 'haituo-wa-translation-error';
                         Object.assign(status.style,{display:'block',color:'inherit',background:'transparent',border:'0',padding:'5px 0',cursor:'pointer',fontSize:'12px'});
-                        status.onclick = event => { event.preventDefault(); event.stopPropagation(); delete e.dataset.haituoTranslationRetryAt; scan(); };
+                        status.onclick = event => { event.preventDefault(); event.stopPropagation(); delete e.dataset.haituoTranslationRetryAt; delete e.dataset.haituoTranslationRetryCount; scan(); };
                         mount.append(status);
                     }
-                    status.textContent = '翻译失败，自动重试中 · 点击重试'; status.title = item.error;
+                    status.textContent = Number.isFinite(Number(e.dataset.haituoTranslationRetryAt))?'翻译失败，自动重试中 · 点击重试':'翻译失败 · 点击重试'; status.title = item.error;
                 } else status?.remove();
             }
             if (!t || !r || !e.isConnected || !t.isConnected || !mount?.isConnected || !e.contains(mount) || e.dataset.haituoTranslationSource !== n || e.querySelector(".haituo-wa-message-translation")) return;
@@ -1906,7 +1918,9 @@ function haituoInstallMessageScanner() {
         const worker = async () => {
             while (queueIndex < queue.length) {
                 const item = queue[queueIndex++];
-                if(scrolling){delete item.t.dataset.haituoTranslationPending;continue}
+                await reserve();
+                try{
+                if(scrolling||!haituoCurrentWebMessage(item)||!onScreen(item)||item.conversation!==conversationScope()){if(haituoCurrentWebMessage(item))delete item.t.dataset.haituoTranslationPending;continue}
                 if(!haituoMessageTranslationOn(item.e)||item.policyEpoch!==haituoTranslationPolicyEpoch){delete item.t.dataset.haituoTranslationPending;continue}
                 try {
                     item.r = await translateMessage(item.n, !1, item.messageId, item.attachmentOnly, item.target);
@@ -1919,12 +1933,13 @@ function haituoInstallMessageScanner() {
                     }
                 } catch (error) {
                     item.error = error instanceof Error ? error.message : String(error);
-                    const retry = Math.min(3, Number(item.t.dataset.haituoTranslationRetryCount || 0) + 1);
-                    if (item.policyEpoch===haituoTranslationPolicyEpoch && haituoCurrentWebMessage(item)) item.t.dataset.haituoTranslationRetryCount = String(retry), item.t.dataset.haituoTranslationRetryAt = String(Date.now() + [ 0, 600, 1500, 3500 ][retry]);
+                    const retry = Number(item.t.dataset.haituoTranslationRetryCount || 0) + 1;
+                    if (item.policyEpoch===haituoTranslationPolicyEpoch && haituoCurrentWebMessage(item)) item.t.dataset.haituoTranslationRetryCount = String(retry), item.t.dataset.haituoTranslationRetryAt = String(retry<=3?Date.now() + [ 0, 600, 1500, 3500 ][retry]:Infinity), retryAt(Number(item.t.dataset.haituoTranslationRetryAt));
                 } finally {
                     if (item.policyEpoch===haituoTranslationPolicyEpoch && haituoCurrentWebMessage(item)) delete item.t.dataset.haituoTranslationPending;
                 }
                 applyTranslation(item);
+                }finally{release()}
             }
         };
         regionScanBusy = !1;
