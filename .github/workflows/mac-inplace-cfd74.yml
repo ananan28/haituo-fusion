@@ -1,0 +1,47 @@
+name: Verify existing Mac installer from both prior releases
+on:
+  push:
+    branches: ['qa/mac-inplace-cfd74c73']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  upgrade:
+    runs-on: macos-15
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: 1.8.5
+            id: '47207348483'
+            sha: 895e52437a9da85473129561215f3c1f583fb134
+          - version: 1.8.9
+            id: '47606876444'
+            sha: 7f13b8d0c8f7af604273aecdba018d92189bcbe5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: cfd74c733c079565f450bb1738430d65daad1f1f
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 47673389131
+          github-token: ${{ github.token }}
+          name: Haituo-1.8.10-packaged-macOS-cfd74c733c079565f450bb1738430d65daad1f1f
+          path: .build/core836-final
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ matrix.id }}
+          github-token: ${{ github.token }}
+          name: Haituo-${{ matrix.version }}-candidate-macOS-${{ matrix.sha }}
+          path: .build/old185
+      - name: Verify target provenance and perform unmodified in-place upgrade
+        env:
+          HAITUO_UPGRADE_FROM: ${{ matrix.version }}
+        run: |
+          node -e "const c=require('./.build/core836-final/candidate.json');require('node:assert/strict').equal(c.commit,'cfd74c733c079565f450bb1738430d65daad1f1f')"
+          node scripts/core836/overwrite-185.cjs
