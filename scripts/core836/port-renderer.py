@@ -49,13 +49,13 @@ with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
                     (b'.CaishengPlatformShell .module-message__text,.CaishengPlatformShell .MessageText,.CaishengMessageTranslation__result{font-size:${size}px!important;line-height:1.4!important}',b''),
                     (b'role:`status`,children:visible.error',br"""role:`status`,children:String(visible.error).replace(/^(?:Error invoking remote method 'haituo-child-invoke': (?:Error: )?)+/u,"")"""),
                     (b'type: `range`, min: 12, max: 24, step: 1,\n                            value: m.chatFontSize',b'type: `range`, min: 6, max: 24, step: 1,\n                            value: m.chatFontSize')]:
-        if transformed.count(old)!=1:raise ValueError('Unexpected Signal font setting')
+        if transformed.count(old)!=1:raise ValueError('Unexpected Signal font setting: '+repr(old[:80]))
         transformed=transformed.replace(old,new)
     testfile = tmp/'main.js'
     testfile.write_bytes(transformed)
     subprocess.run(['node','--check',str(testfile)],check=True)
     bridge = tmp/'bridge.cjs'
-    bridge.write_bytes(b'module.exports=(u,process)=>({'+api+b'});')
+    bridge.write_bytes(b'module.exports=(d,process)=>({'+api+b'});')
     subprocess.run(['node',str(ROOT/'scripts/core836/check-bridge.cjs'),str(bridge)],check=True)
     testfile.replace(out)
 print('8.36 candidate native SignalContext port validated; native host and UI not certified.')
