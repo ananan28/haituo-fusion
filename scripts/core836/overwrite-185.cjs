@@ -46,6 +46,22 @@ function diagnose(pid){
  const sample=p.stdout||'';
  return {running:true,sampled:sample.includes('Call graph'),keychain:/SecKeychainFindGenericPassword|SecItemCopyMatching|SecKeychainItemCopyContent/.test(sample),modal:/runModalForWindow|runModalSession|NSAlert.*runModal/.test(sample)};
 }
+function compareInstalledIdentity(oldApp,newApp){
+ function inspect(bundle){
+  const result=cp.spawnSync('/usr/bin/codesign',['-d','--verbose=4','-r-',bundle],{encoding:'utf8',timeout:5000});
+  assert.equal(result.status,0,'Cannot inspect installed signing identity');
+  const info=(result.stdout||'')+'\n'+(result.stderr||'');
+  const dr=info.match(/^designated => (.+)$/m)?.[1]?.trim();assert(dr,'Missing designated requirement');
+  const plist=cp.spawnSync('/usr/bin/plutil',['-convert','json','-o','-',path.join(bundle,'Contents/Info.plist')],{encoding:'utf8'});
+  assert.equal(plist.status,0,'Cannot inspect installed bundle identity');
+  return {dr,adhoc:/^Signature=adhoc$/m.test(info),team:info.match(/^TeamIdentifier=(.*)$/m)?.[1],props:JSON.parse(plist.stdout)};
+ }
+ const old=inspect(oldApp),next=inspect(newApp);
+ const meets=bundle=>cp.spawnSync('/usr/bin/codesign',['--verify','--test-requirement',old.dr,bundle],{encoding:'utf8',timeout:10000}).status;
+ assert.equal(meets(oldApp),0,'Old installation must satisfy its own signing requirement');
+ const status=meets(newApp);assert(Number.isInteger(status),'Could not compare installed requirements');
+ console.log('Installed identity comparison',JSON.stringify({oldAdHoc:old.adhoc,newAdHoc:next.adhoc,teamEqual:old.team===next.team,newMeetsOldRequirement:status===0,requirementEqual:old.dr===next.dr,plistEqual:Object.fromEntries(['CFBundleIdentifier','CFBundleExecutable','CFBundleName','CFBundleDisplayName','CrProductDirName'].map(k=>[k,old.props[k]===next.props[k]]))}));
+}
 async function phase(dir,version,readOnly=false){
  const meta=JSON.parse(fs.readFileSync(path.join(dir,'candidate.json'))),file=path.join(dir,meta.installer);
  assert.equal(meta.version,version);assert.equal(crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex'),meta.sha256);
@@ -54,6 +70,7 @@ async function phase(dir,version,readOnly=false){
  let exe;if(readOnly){exe=mac?require('./boot-smoke.cjs').resolveRuntime(path.join(dest,'海拓.app'),'darwin').binary:path.join(dest,'海拓.exe')}else if(mac){
   const mnt=fs.mkdtempSync(path.join(root,'mnt'));run('hdiutil',['attach','-readonly','-nobrowse','-mountpoint',mnt,file]);
   const bundle=path.join(dest,'海拓.app');try{if(fs.existsSync(bundle))fs.renameSync(bundle,path.join(root,'previous.app'));run('ditto',[path.join(mnt,'海拓.app'),bundle])}finally{run('hdiutil',['detach',mnt])}
+  if(version!==oldVersion)compareInstalledIdentity(path.join(root,'previous.app'),bundle);
   exe=require('./boot-smoke.cjs').resolveRuntime(bundle,'darwin').binary;
  }else{run(file,['/S','/D='+dest]);exe=path.join(dest,'海拓.exe')}
  witness(version+' prelaunch');console.log('Starting installed app',version,readOnly?'reopen':'first launch');const args=['--remote-debugging-address=127.0.0.1','--remote-debugging-port=19347'];
