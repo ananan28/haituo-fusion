@@ -39,6 +39,36 @@ jobs:
           github-token: ${{ github.token }}
           name: Haituo-${{ matrix.version }}-candidate-macOS-${{ matrix.sha }}
           path: .build/old185
+      - name: Add read-only, redacted startup witnesses to disposable test harness
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('scripts/core836/overwrite-185.cjs')
+          s=p.read_text()
+          start="proc.once('exit',()=>done=true);"
+          probe="""const evidence={openedDb:false,keychainWait:false,sqlError:false,keyRejected:false,appDialog:false};
+           const markers={sqlError:/SQLITE_(?:NOTADB|CANTOPEN|CORRUPT|READONLY)|Database startup error/i,keyRejected:/Existing profile open stopped|KEY_UNLOCK|KEY_UNAVAILABLE|KEY_CONFLICT/};
+           const seen=b=>{const line=String(b);for(const [k,re] of Object.entries(markers))if(re.test(line))evidence[k]=true};
+           proc.stderr.on('data',seen);proc.stdout.on('data',seen);
+           const sampleNow=()=>{
+            if(done)return;
+            const snapshot=cp.spawnSync('/usr/sbin/lsof',['-a','-p',String(proc.pid),'-Fn'],{encoding:'utf8',timeout:3500});
+            if(snapshot.status===0&&/\\/sql\\/db\\.sqlite(?:-wal|-shm)?(?:\\r?\\n|$)/.test(snapshot.stdout||''))evidence.openedDb=true;
+            const tmp=path.join(root,'private-sample-'+proc.pid);
+            const x=cp.spawnSync('/usr/bin/sample',[String(proc.pid),'1','-file',tmp],{stdio:'ignore',timeout:6000});
+            try{if(x.status===0){const stack=fs.readFileSync(tmp,'utf8');if(/SecItemCopyMatching|SecKeychainFindGenericPassword/.test(stack))evidence.keychainWait=true;if(/runModalForWindow|NSAlert.*runModal/.test(stack))evidence.appDialog=true}}finally{fs.rmSync(tmp,{force:true})}
+            console.log('Upgrade witness',version,JSON.stringify(evidence));
+           };
+           const sampling=setInterval(sampleNow,15000);proc.once('exit',()=>{done=true;clearInterval(sampling)});
+           """
+          assert s.count(start)==1
+          s=s.replace("{stdio:'ignore'});let done=false;", "{stdio:['ignore','pipe','pipe']});let done=false;").replace(start,probe)
+          anchor=" }finally{\n  require('./signals-native.cjs').close()"
+          assert s.count(anchor)==1
+          s=s.replace(anchor," }catch(err){console.log('FIRST_FAIL',version,JSON.stringify(evidence),err.message);throw err}finally{\n  clearInterval(sampling);\n  require('./signals-native.cjs').close()")
+          p.write_text(s)
+          PY
+          node --check scripts/core836/overwrite-185.cjs
       - name: Verify target provenance and perform unmodified in-place upgrade
         env:
           HAITUO_UPGRADE_FROM: ${{ matrix.version }}
