@@ -4,12 +4,22 @@ async function translateGoogle(requestJSON,{text,target='zh-CN',provider='google
  if(!['google-free','google-cloud'].includes(provider))throw Error('Google 翻译类型无效');
  if(provider==='google-cloud'&&!apiKey.trim())throw Error('请配置 Google Cloud 专用 API Key');
  const chunks=[];const chars=Array.from(String(text||''));if(!chars.length)throw Error('待翻译文字为空');
- for(let i=0;i<chars.length;i+=1000)chunks.push(chars.slice(i,i+1000).join(''));
+ for(let i=0;i<chars.length;){
+  let end=Math.min(i+1000,chars.length);
+  if(end<chars.length){
+   let cut=-1,space=-1;
+   for(let j=i;j<end;j++){if(/\s/u.test(chars[j]))space=j+1;
+    if(/[。！？\n]/u.test(chars[j])||(/[.!?]/u.test(chars[j])&&/\s/u.test(chars[j+1]||'')))cut=j+1}
+   end=cut>i+450?cut:space>i?space:end;
+  }
+  chunks.push(chars.slice(i,end).join(''));i=end;
+ }
  const output=[];
  for(const q of chunks){let value;
   if(provider==='google-cloud'){const data=await requestJSON('https://translation.googleapis.com/language/translate/v2',{method:'POST',headers:{'Content-Type':'application/json','X-Goog-Api-Key':apiKey.trim()},body:JSON.stringify({q,target,format:'text'})},timeout);value=decode(data?.data?.translations?.[0]?.translatedText)}
   else {const u=new URL('https://translate.googleapis.com/translate_a/single');u.search=new URLSearchParams({client:'gtx',sl:'auto',tl:target,dt:'t',q}).toString();const data=await requestJSON(u.href,{},timeout);value=(data?.[0]||[]).map(s=>typeof s?.[0]==='string'?s[0]:'').join('')}
-  if(!value?.trim())throw Error('Google 未返回译文，请重试或切换翻译服务');output.push(value);
+  if(!value?.trim())throw Error('Google 未返回译文，请重试或切换翻译服务');if(output.length&&(/\s$/u.test(chunks[output.length-1])||/^\s/u.test(q))&&!/\s$/u.test(output.at(-1))&&/^\p{Script=Latin}/u.test(value))value=' '+value;
+  output.push(value);
  }
  return output.join('');
 }

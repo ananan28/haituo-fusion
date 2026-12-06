@@ -24,3 +24,25 @@ test('an echoed repair must fail, not overwrite the message with partial text',a
 test('a translated result makes no further provider call',async()=>{
  const v='今天你的腿感觉如何？没有昨天那么疼了，是吗？';assert.equal(await repair({text:s,purpose:'chat',targetLanguage:'zh'},v,()=>assert.fail()),v);
 });
+const invalid=vm.runInNewContext(fs.readFileSync(require.resolve('./chat-coverage.cjs'),'utf8')+';htInvalidLiteral');
+for(const [name,source,lang,out,want] of [
+ ['do not translate a full echo twice','I will check tomorrow.','zh','I will check tomorrow.\n我明天查。',true],
+ ['unrelated English not present in the source','Not today.','zh','今天不行。I hope this helps.',true],
+ ['preserve quoted song title','Play "Here I Am".','zh','播放“Here I Am”。',false],
+ ['preserve technical identifiers','Send A/B-42 to New York via FedEx.','zh','用 FedEx 把 A/B-42 寄到 New York。',false],
+ ['unchanged percentage','不超过 0.5%','en','No more than 0.5%.',false],
+ ['incorrect percentage','不超过 0.5%','en','No more than 5%.',true],
+ ['no English ban on sending','明天能来吗？','en','Can you come tomorrow?',false]
+])test(name,()=>assert.equal(invalid(source,lang,out),want));
+test('WhatsApp automatic and manual bubble requests send only this message, even with unrelated visible English history',async()=>{
+ const src=fs.readFileSync('src/app/js/caisheng-webview-preload.js','utf8');
+ const a=src.indexOf('async function translateMessage('),b=src.indexOf('function formatMessageParagraphs(',a);
+ const requests=[],run=vm.runInNewContext(src.slice(a,b)+';translateMessage',{settings:{chatTranslationProvider:'google-free'},recentMessageNodes:()=>{throw Error('history was read')},ipcRenderer:{invoke:async(_,req)=>{requests.push(req);return {text:'我不一定会去。'}}}});
+ for(const force of [false,true])assert.equal(await run('I might not go.',force,'abc',false,'zh-CN'),'我不一定会去。');
+ assert.equal(requests.length,2);for(const r of requests){assert.equal(r.text,'I might not go.');assert.equal('context' in r,false)}
+});
+test('Google long messages do not split a word or fuse the two translated sentences',async()=>{
+ const {translateGoogle}=require('../../src/app/js/haituo-google.js');const input='x'.repeat(988)+'. '+ 'Percentages stay unchanged.',parts=[];
+ const value=await translateGoogle(async u=>{parts.push(new URL(u).searchParams.get('q'));return [[[parts.length===1?'First.':'Second.']]]},{text:input,target:'en'});
+ assert.equal(parts.join(''),input);assert.equal(parts[1].trim(),'Percentages stay unchanged.');assert.equal(value.trim().replace(/\s+/g,' '),'First. Second.');
+});

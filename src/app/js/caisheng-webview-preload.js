@@ -592,7 +592,7 @@ function polishOutgoingEnglish(source, text) {
 }
 
 async function translateMessage(e, t = !1, messageId, attachmentOnly = !1, n = haituoMessageTarget()) {
-    const context = recentMessageNodes().slice(-10).map(node => String(node.innerText || node.textContent || "").trim()).filter(Boolean).join("\n").slice(-6000), o = await ipcRenderer.invoke("caisheng:translate", {
+    const o = await ipcRenderer.invoke("caisheng:translate", {
         text: e,
         targetLanguage: n,
         provider: t ? "smart-retranslate" : settings.chatTranslationProvider || "google-free",
@@ -601,7 +601,6 @@ async function translateMessage(e, t = !1, messageId, attachmentOnly = !1, n = h
         apiKey: settings.apiKey,
         groqApiKey: settings.groqApiKey,
         deepLApiKey: settings.deepLApiKey,
-        context,
         forceRefresh: !!t,
         messageId, attachmentOnly
     });
@@ -1183,9 +1182,9 @@ function showPanel(e) {
         if (!source || !composer || quickActionPending || busy.has(composer)) return;
         const nativeBefore = read(composer), outgoingMode = !!settings.blockChineseOutgoing;
         quickActionPending = !0; busy.add(composer);
-        quickTranslate.disabled = quickRetranslate.disabled = a.disabled = s.disabled = !0, toast(direct ? "正在发送原文…" : forceAi ? "正在结合上下文重新翻译…" : "正在翻译…");
+        quickTranslate.disabled = quickRetranslate.disabled = a.disabled = s.disabled = !0, toast(direct ? "正在发送原文…" : forceAi ? "正在重新直译这条消息…" : "正在翻译…");
         try {
-            const context = recentMessageNodes().slice(-10).map(node => String(node.innerText || node.textContent || "").trim()).filter(Boolean).join("\n").slice(-6000), result = direct ? { text: source } : forceAi ? await ipcRenderer.invoke("caisheng:translate", { text: source, targetLanguage: settings.targetLanguage || "en", provider: "smart-retranslate", purpose: "input", apiKey: settings.apiKey, groqApiKey: settings.groqApiKey, deepLApiKey: settings.deepLApiKey, context, forceRefresh: !0 }) : { text: await translate(source) }, translated = String(result?.text || "").trim();
+            const result = direct ? { text: source } : forceAi ? await ipcRenderer.invoke("caisheng:translate", { text: source, targetLanguage: settings.targetLanguage || "en", provider: "smart-retranslate", purpose: "input", apiKey: settings.apiKey, groqApiKey: settings.groqApiKey, deepLApiKey: settings.deepLApiKey, forceRefresh: !0 }) : { text: await translate(source) }, translated = String(result?.text || "").trim();
             if (!translated || !direct && HAN.test(translated)) throw new Error("译文仍含中文，未填入消息框");
             if (!composer.isConnected || findComposer() !== composer || read(composer) !== nativeBefore || sendAfter && outgoingMode !== !!settings.blockChineseOutgoing) throw new Error("消息框已变化，未覆盖或发送；请重试");
             haituoWithoutQuickComposerSync(() => {
@@ -1810,7 +1809,7 @@ function haituoInstallMessageScanner() {
                 continue;
             }
             const candidates = [ ...e.querySelectorAll(textRootSelector) ]
-                .filter(node => node instanceof HTMLElement && !isQuoted(node) && !node.closest(".haituo-wa-message-translation,.haituo-voice-result,.haituo-wa-translation-error"));
+                .filter(node => node instanceof HTMLElement && (!isWhatsApp()||node.closest("[data-id]")===e) && !isQuoted(node) && !node.closest(".haituo-wa-message-translation,.haituo-voice-result,.haituo-wa-translation-error"));
             const bodies=isWhatsApp()?candidates.filter(node=>node.matches('.selectable-text,[data-testid="selectable-text"],[data-testid="msg-text"],[data-testid="conversation-text"]')):[];
             const sourceNodes=bodies.length?bodies:candidates;
             const roots = sourceNodes.filter(node => !sourceNodes.some(parent => parent !== node && parent.contains(node)));
@@ -1922,7 +1921,7 @@ function haituoInstallMessageScanner() {
                     const a = t.currentTarget;
                     a.disabled = !0, a.textContent = "…";
                     try {
-                        const result=await translateMessage(n,!0,item.messageId,false,item.target);if(isWhatsApp())sessionTranslations.set(item.memoKey,result);translationText.textContent=formatMessageParagraphs(n,result);a.textContent="✨";
+                        const result=await translateMessage(n,!0,item.messageId,false,item.target);if(!haituoCurrentWebMessage(item)||item.conversation!==conversationScope()||!e.contains(translationText)||!haituoMessageTranslationOn(e))return;if(isWhatsApp())sessionTranslations.set(item.memoKey,result);translationText.textContent=formatMessageParagraphs(n,result);a.textContent="✨";
                     } catch (e) {
                         toast(e instanceof Error ? e.message : "智能重新翻译失败", !0), a.textContent = "✨";
                     } finally {
