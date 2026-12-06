@@ -45,43 +45,49 @@ def link_accounts(raw):
     library=embed('signal-accounts.cjs')
     panes=embed('signal-panes.cjs')
     # Capture invoke handlers before the first 8.36 registration.
-    at=b'm=e.o(m);let g=require(`node:diagnostics_channel`)'
+    at=b'h=e.o(h);let _=require(`node:diagnostics_channel`)'
     dep=b'''{
-      getRoot:()=>Q,getEntry:()=>Kv([$, `background.html`]),getPath:()=>$,
-      media:htProfileMedia,mediaFiles:(session,userDataPath)=>Fg({session,userDataPath,installPath:$,isWindows:n.It.isWindows()}),
+      getRoot:()=>Q,getEntry:()=>Gv([$, `background.html`]),getPath:()=>$,
+      media:htProfileMedia,mediaFiles:(session,userDataPath)=>Pg({session,userDataPath:m.realpathSync(userDataPath),unresolvedUserDataPath:userDataPath,installPath:m.realpathSync($),unresolvedInstallPath:$,isWindows:n.Rt.isWindows()}),
       secureView:require('../js/haituo-inprocess-view-security.js'),menu:require('../js/haituo-context-menu.js'),
       dispatch:(ch,args,ev)=>htProfileCapture.dispatch(ch,args,ev),
-      readyConfig:async()=>({'get-config':await htProfileConfig(),'get-user-data-path':f.app.getPath('userData'),'locale-data':Wv().messages,'country-display-names':Wv().countryDisplayNames,'OS.getClassName':n.It.getClassName(),'native-theme:init':Vg()}),
-      closeDB:async alive=>{if(Ry){await Ry;if(alive)await Ky();ip();await Ev.close()}}
+      readyConfig:async()=>({'get-config':await htProfileConfig(),'get-user-data-path':p.app.getPath('userData'),'locale-data':Uv().messages,'country-display-names':Uv().countryDisplayNames,'OS.getClassName':n.Rt.getClassName(),'native-theme:init':Bg()}),
+      closeDB:async alive=>{if(Ry){await Ry;if(alive)await Ky();rp();await Tv.close()}}
     }'''
     injected=b"""const htIsBackend=process.argv.some(x=>x.startsWith('--caisheng-profile=')&&x!=='--caisheng-profile=signal-main'),
     htProfileMedia=require('../js/haituo-signal-media.js'),htMediaRegistry=htProfileMedia.createRegistry(),
-    htProfileCapture=htIsBackend?require('../js/haituo-inprocess-ipc.js').capture(f.ipcMain):null;
+    htProfileCapture=htIsBackend?require('../js/haituo-inprocess-ipc.js').capture(p.ipcMain):null;
     if(htIsBackend)htProfileMedia.serve(process,htMediaRegistry.handlers);
-    const htAccounts="""+library+b'(f,'+dep+b','+panes+b');'
-    swap(at,b'm=e.o(m);'+injected+b'let g=require(`node:diagnostics_channel`)')
+    const htAccounts="""+library+b'(p,'+dep+b','+panes+b');'
+    swap(at,b'h=e.o(h);'+injected+b'let _=require(`node:diagnostics_channel`)')
     # For internal core restarts, retain its existing shutdown semantics and
     # signal the owner only via a reserved exit status. A normal stop/crash
     # must never respawn the profile. Normal renderer restarts use refresh().
-    swap(b'function Tm(){if(!n.It.isAppImage()',b'function Tm(){if(htAccounts.backend){htAccounts.noteCoreRestart();return}if(!n.It.isAppImage()')
-    swap(b'f.app.relaunch(),f.app.exit(1);return}let l=t.J',b'htAccounts.backend?(htAccounts.noteCoreRestart(),f.app.exit(htAccounts.coreExitCode(1))):(f.app.relaunch(),f.app.exit(1));return}let l=t.J')
-    swap(b'onDatabaseInitializationError: Quitting application`),f.app.exit(1)',b'onDatabaseInitializationError: Quitting application`),f.app.exit(htAccounts.coreExitCode(1))')
+    swap(b'function wm(){if(!n.Rt.isAppImage()',b'function wm(){if(htAccounts.backend){htAccounts.noteCoreRestart();return}if(!n.Rt.isAppImage()')
+    swap(b'p.app.relaunch(),p.app.exit(1);return}let l=t.J',b'htAccounts.backend?(htAccounts.noteCoreRestart(),p.app.exit(htAccounts.coreExitCode(1))):(p.app.relaunch(),p.app.exit(1));return}let l=t.J')
+    swap(b'onDatabaseInitializationError: Quitting application`),p.app.exit(1)',b'onDatabaseInitializationError: Quitting application`),p.app.exit(htAccounts.coreExitCode(1))')
     # The userData is already isolated. Keep the upstream per-directory single-instance lock.
-    swap(b'Q=new f.BrowserWindow(g),Q.webContents.on(',b'Q=new f.BrowserWindow(htAccounts.windowOptions(g)),htAccounts.backend&&htAccounts.hide(Q),Q.webContents.on(')
-    swap(b'await ny(Q,a.y()===a.v.Test?',b'!htAccounts.backend&&await ny(Q,a.y()===a.v.Test?')
+    swap(b'Q=new p.BrowserWindow(g),Q.webContents.on(',b'Q=new p.BrowserWindow(htAccounts.windowOptions(g)),htAccounts.backend&&htAccounts.hide(Q),Q.webContents.on(')
+    swap(b'await ty(Q,a.y()===a.v.Test?',b'!htAccounts.backend&&await ty(Q,a.y()===a.v.Test?')
     swap(b'e===`timeout`&&(Z.info(`sql.initialize is taking more than three seconds;',b'!htAccounts.backend&&e===`timeout`&&(Z.info(`sql.initialize is taking more than three seconds;')
     # Match the desktop shell: only the host owns a tray. Leaving Pv undefined
     # also prevents later settings / unread updates from creating a child icon.
-    tray=b'Pv=new uh({i18n:Wv().i18n}),Pv.setMainWindow(Q),Pv.setEnabled(n.J(await Fv.get()))'
+    tray=b'Nv=new lh({i18n:Uv().i18n}),Nv.setMainWindow(Q),Nv.setEnabled(n.X(await Pv.get()))'
     swap(b'Uy=!0,Wy(),'+tray,b'htAccounts.backend&&await htAccounts.ready();Uy=!0,Wy(),!htAccounts.backend&&('+tray+b')')
-    swap(b'!m&&zv&&zv.maximized&&Q.maximize(),!m&&zv&&zv.fullscreen&&Q.setFullScreen(!0)',
-         b'!htAccounts.backend&&!m&&zv&&zv.maximized&&Q.maximize(),!htAccounts.backend&&!m&&zv&&zv.fullscreen&&Q.setFullScreen(!0)')
+    swap(b'!m&&Rv&&Rv.maximized&&Q.maximize(),!m&&Rv&&Rv.fullscreen&&Q.setFullScreen(!0)',
+         b'!htAccounts.backend&&!m&&Rv&&Rv.maximized&&Q.maximize(),!htAccounts.backend&&!m&&Rv&&Rv.fullscreen&&Q.setFullScreen(!0)')
     for scheme in (b'attachment',b'asset',b'emoji'):
-        at=b'f.protocol.handle(`'+scheme+b'`,'
-        swap(at,b'htMediaRegistry.handle(f.protocol,`'+scheme+b'`,')
-    swap(b'f.ipcMain.on(`get-config`,async e=>{let n=await Av()',b'async function htProfileConfig(){let n=await Av()')
-    swap(b'e.returnValue=o.data}),f.ipcMain.on(`locale-data`',b'return o.data}f.ipcMain.on(`get-config`,async e=>{e.returnValue=await htAccounts.guardedSync(e,"get-config",htProfileConfig)}),f.ipcMain.on(`locale-data`')
-    for channel,value in ((b'locale-data',b'Wv().messages'),(b'country-display-names',b'Wv().countryDisplayNames'),(b'OS.getClassName',b'n.It.getClassName()'),(b'native-theme:init',b'Vg()'),(b'get-user-data-path',b'f.app.getPath(`userData`)')):
-        at=b'f.ipcMain.on(`'+channel+b'`,e=>{e.returnValue='+value+b'})'
+        at=b'p.protocol.handle(`'+scheme+b'`,'
+        swap(at,b'htMediaRegistry.handle(p.protocol,`'+scheme+b'`,')
+    swap(b'p.ipcMain.on(`get-config`,async e=>{let n=await kv()',b'async function htProfileConfig(){let n=await kv()')
+    swap(b'e.returnValue=o.data}),p.ipcMain.on(`locale-data`',b'return o.data}p.ipcMain.on(`get-config`,async e=>{e.returnValue=await htAccounts.guardedSync(e,"get-config",htProfileConfig)}),p.ipcMain.on(`locale-data`')
+    for channel,value in ((b'locale-data',b'Uv().messages'),(b'country-display-names',b'Uv().countryDisplayNames'),(b'OS.getClassName',b'n.Rt.getClassName()'),(b'native-theme:init',b'Bg()')):
+        at=b'p.ipcMain.on(`'+channel+b'`,e=>{e.returnValue='+value+b'})'
         swap(at,at.replace(b'='+value,b'=htAccounts.guardedSync(e,`'+channel+b'`,()=>'+value+b')'))
+    # The beta supplies userDataPath in get-config. Retain the legacy sync
+    # channel only on the root/registered child's top frame for the old UI.
+    anchor=b'p.ipcMain.on(`locale-data`,'
+    if b'p.ipcMain.on(`get-user-data-path`' in raw:raise ValueError('Unexpected duplicate legacy path handler')
+    swap(anchor,b'p.ipcMain.on(`get-user-data-path`,e=>{if(e.senderFrame===e.sender.mainFrame&&(e.sender===Q?.webContents||htAccounts.workspaceFor(e)))e.returnValue=htAccounts.guardedSync(e,"get-user-data-path",()=>p.app.getPath("userData"));else e.returnValue=null}),'+anchor)
     return raw
+
