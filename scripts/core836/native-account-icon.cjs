@@ -10,9 +10,19 @@ async function run(){
  if(process.platform==='darwin')assert.equal(app.dock.isVisible(),false,'A backend must have no Dock icon');
  if(process.platform==='win32'){
   const raw=w.getNativeWindowHandle(),hwnd=raw.length===8?raw.readBigUInt64LE():BigInt(raw.readUInt32LE());
-  const script=`Add-Type 'using System; using System.Runtime.InteropServices; public class HTIcon { [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd); }'; if([HTIcon]::IsWindowVisible([IntPtr]${hwnd})){exit 1}`;
-  const r=require('node:child_process').spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{timeout:15000});
-  assert.equal(r.status,0,'Backend HWND must be invisible: '+String(r.stderr));
+  // Python is provisioned by this workflow. ctypes calls the existing user32
+  // exports directly, avoiding PowerShell Add-Type/C# compilation at probe time.
+  const script=[
+   'import ctypes,sys',
+   'from ctypes import wintypes',
+   'u=ctypes.WinDLL("user32",use_last_error=True)',
+   'for f in (u.IsWindow,u.IsWindowVisible): f.argtypes=[wintypes.HWND]; f.restype=wintypes.BOOL',
+   'handle=wintypes.HWND(int(sys.argv[1]))',
+   'sys.exit(2 if not u.IsWindow(handle) else (1 if u.IsWindowVisible(handle) else 0))'
+  ].join('\n');
+  const r=require('node:child_process').spawnSync('python',['-I','-c',script,String(hwnd)],{encoding:'utf8',timeout:15000,windowsHide:true});
+  if(r.error)throw Error('Backend HWND inspection failed: '+r.error.code);
+  assert.equal(r.status,0,'Backend HWND must exist and be invisible (1=visible, 2=invalid): '+r.status+' '+r.stderr);
  }
  console.log('Native Signal backend window stayed hidden on '+process.platform+(process.platform==='darwin'?'; Dock icon absent':'; verified via user32'));
  w.destroy();app.exit(0);
