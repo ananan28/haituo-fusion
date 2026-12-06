@@ -73,6 +73,7 @@ jobs:
           node --test scripts/backtranslation-switches.test.cjs scripts/startup-keyboard.test.cjs scripts/translation-queue.test.cjs scripts/translate-core.test.cjs
           python scripts/core836/test_package_candidate.py
           python scripts/core836/check-baseline-routes.py
+          node scripts/core836/check-wired-modules.cjs
           node scripts/core836/check-translation-renderer.cjs .build/core-port/candidate/bundles/preload/main.js
           python scripts/core836/desktop_tools_port.py .build/desktop-check.cjs
           node scripts/core836/check-desktop-tools.cjs .build/desktop-check.cjs
