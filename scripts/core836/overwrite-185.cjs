@@ -16,6 +16,27 @@ function witness(stage){
  console.log(stage,{settingsExist:!!raw,encrypted:sealed,sameCiphertext:!!before&&!!raw&&raw.equals(before),localState:states.map((v,i)=>({exists:!!v,same:!!v&&v===previousState?.[i]}))});
  if(stage==='old-closed'){before=raw;previousState=states}
 }
+function macPid(exe){
+ const out=cp.spawnSync('/bin/ps',['-axww','-o','pid=,comm='],{encoding:'utf8'});
+ const row=(out.stdout||'').split('\n').map(l=>/^\s*(\d+)\s+(.+)$/.exec(l)).find(m=>m&&m[2]===exe);
+ return row?Number(row[1]):null;
+}
+let oldDb;
+function databaseIdentity(pid){
+ const rows=(cp.spawnSync('/bin/ps',['-axo','pid=,ppid='],{encoding:'utf8'}).stdout||'').trim().split('\n').map(l=>l.trim().split(/\s+/).map(Number));
+ const family=new Set([pid]);for(let n=0;n<=rows.length;n++){const size=family.size;for(const [child,parent] of rows)if(family.has(parent))family.add(child);if(size===family.size)break}
+ const out=cp.spawnSync('/usr/sbin/lsof',['-a','-p',[...family].join(','),'-Fn'],{encoding:'utf8',timeout:5000});
+ const names=(out.stdout||'').split('\n').filter(l=>l.startsWith('n/')&&l.endsWith('/sql/db.sqlite'));
+ const keys=new Set(names.map(l=>{const st=fs.statSync(l.slice(1));assert(st.isFile()&&st.size>0);return st.dev+':'+st.ino}));
+ return keys.size===1?[...keys][0]:null;
+}
+function diagnose(pid){
+ if(!pid)return {running:false};
+ // Classify stack symbols only; never publish the sample, paths, or arguments.
+ const p=cp.spawnSync('/usr/bin/sample',[String(pid),'1','10','-file','/dev/stdout'],{encoding:'utf8',timeout:6000,maxBuffer:16*1024*1024});
+ const sample=p.stdout||'';
+ return {running:true,sampled:sample.includes('Call graph'),keychain:/SecKeychainFindGenericPassword|SecItemCopyMatching|SecKeychainItemCopyContent/.test(sample),modal:/runModalForWindow|runModalSession|NSAlert.*runModal/.test(sample)};
+}
 async function phase(dir,version,readOnly=false){
  const meta=JSON.parse(fs.readFileSync(path.join(dir,'candidate.json'))),file=path.join(dir,meta.installer);
  assert.equal(meta.version,version);assert.equal(crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex'),meta.sha256);
@@ -26,13 +47,21 @@ async function phase(dir,version,readOnly=false){
   const bundle=path.join(dest,'海拓.app');try{if(fs.existsSync(bundle))fs.renameSync(bundle,path.join(root,'previous.app'));run('ditto',[path.join(mnt,'海拓.app'),bundle])}finally{run('hdiutil',['detach',mnt])}
   exe=require('./boot-smoke.cjs').resolveRuntime(bundle,'darwin').binary;
  }else{run(file,['/S','/D='+dest]);exe=path.join(dest,'海拓.exe')}
- witness(version+' prelaunch');console.log('Starting installed app',version,readOnly?'reopen':'first launch');const proc=cp.spawn(exe,['--remote-debugging-address=127.0.0.1','--remote-debugging-port=19347'],{stdio:'ignore'});let done=false,primaryError=false,stage="wait-main-page";
+ witness(version+' prelaunch');console.log('Starting installed app',version,readOnly?'reopen':'first launch');const args=['--remote-debugging-address=127.0.0.1','--remote-debugging-port=19347'];
+ // Launch the installed app as Finder does so normal macOS authorization UI is available.
+ // -W waits for this instance. No authorization prompts are dismissed or approved here.
+ const proc=mac?cp.spawn('/usr/bin/open',['-n','-W',path.join(dest,'海拓.app'),'--args',...args],{stdio:'ignore'}):cp.spawn(exe,args,{stdio:'ignore'});
+ const signalProcess=sig=>{if(!mac)return proc.kill(sig);const pid=macPid(exe);if(pid)try{process.kill(pid,sig)}catch(e){if(e.code!=='ESRCH')throw e}};let done=false,primaryError=false,stage="wait-main-page";
  proc.once('exit',()=>done=true);
  try{
   const {listing,connect,until,close}=require('./signals-native.cjs');
   const page=await until(async()=>{try{return (await listing())[0]}catch{return null}},90000,'Installed app did not open');console.log('Main page ready',version);const client=await connect(page);
   stage="wait-preload";const ctx=await until(()=>client.ownContext(),45000,'Installed preload unavailable');
   const ev=async expr=>{const r=await client.rpc('Runtime.evaluate',{contextId:ctx,expression:expr,awaitPromise:true,returnByValue:true});assert.ok(!r.exceptionDetails,'Renderer call failed');return r.result.value};
+  if(mac){
+   stage="verify-open-database";const db=await until(()=>{const pid=macPid(exe);return pid&&databaseIdentity(pid)},15000,'Installed app did not open its encrypted profile database');
+   if(!oldDb){assert(version===oldVersion&&!readOnly);oldDb=db}else assert.equal(db,oldDb,'Upgrade opened a different database file');
+  }
   stage="write-or-read-settings";
   if(version===oldVersion&&!readOnly){
     assert.equal((await ev('window.SignalContext.caishengSetTranslationConfig('+JSON.stringify({chatFontSize:18,incomingBubbleLinked:false,incomingBubbleColor:'#124569',outgoingBubbleColor:'#652431',groqApiKey:tokens})+')')).ok,true);
@@ -43,9 +72,9 @@ async function phase(dir,version,readOnly=false){
   for(let i=0;!done&&i<200;i++)await sleep(100);
   assert.ok(done,'Normal app Quit did not finish before update');
   witness(version===oldVersion?'old-closed':'new-closed');console.log(version,'installed in same directory: original settings and browser storage readable');
- }catch(err){primaryError=true;console.error('First upgrade failure:',version,readOnly?'reopen':'first launch',stage,err.code||err.name);throw err}finally{
-  require('./signals-native.cjs').close();if(!done){if(mac)proc.kill('SIGTERM');else cp.spawnSync('taskkill',['/PID',String(proc.pid),'/T','/F'],{stdio:'ignore'});}
-  for(let i=0;!done&&i<100;i++)await sleep(100);if(!done){proc.kill('SIGKILL');if(!primaryError)throw Error('Installed app did not exit');console.error('Cleanup also required a forced exit on the disposable runner')}
+ }catch(err){primaryError=true;if(mac)console.error("Startup witness",JSON.stringify(diagnose(macPid(exe))));console.error('First upgrade failure:',version,readOnly?'reopen':'first launch',stage,err.code||err.name);throw err}finally{
+  require('./signals-native.cjs').close();if(!done){if(mac)signalProcess('SIGTERM');else cp.spawnSync('taskkill',['/PID',String(proc.pid),'/T','/F'],{stdio:'ignore'});}
+  for(let i=0;!done&&i<100;i++)await sleep(100);if(!done){signalProcess('SIGKILL');if(mac)proc.kill('SIGKILL');if(!primaryError)throw Error('Installed app did not exit');console.error('Cleanup also required a forced exit on the disposable runner')}
  }
 }
 (async()=>{await phase(path.join(cwd,'.build/old185'),oldVersion);await phase(path.join(cwd,'.build/old185'),oldVersion,true);await phase(path.join(cwd,'.build/core836-final'),'1.9.1');await phase(path.join(cwd,'.build/core836-final'),'1.9.1',true)})().catch(e=>{console.error(e.message);process.exitCode=1});
