@@ -1,0 +1,91 @@
+name: Verify pinned official beta inputs and compare 1.8.5 voice baseline
+on:
+  push:
+    branches: ['port/1.8.5-signal-8.38.0-beta.1-voice']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inputs:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: signalapp/Signal-Desktop
+          ref: v8.38.0-beta.1
+          path: .official-source
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Fetch only the architecture-specific official beta, verify native publisher and embedded version
+        shell: bash
+        run: |
+          set -eu
+          git merge-base --is-ancestor 895e52437a9da85473129561215f3c1f583fb134 HEAD
+          test "$(git -C .official-source rev-parse HEAD)" = 8e56d694f8aadada2662a01403f414420e1057f0
+          python - <<'PY'
+          import json, pathlib, sys, subprocess as sp, hashlib, zipfile, shutil, struct, platform, plistlib
+          p=pathlib.Path
+          pkg=json.loads(p('.official-source/package.json').read_bytes())
+          version='8.38.0-beta.1'
+          assert pkg['version']==version and pkg['dependencies']['@signalapp/libsignal-client']=='0.108.8'
+          mac=sys.platform=='darwin'; osarch='mac-arm64' if mac else 'win-x64'
+          assert platform.machine().lower() in (['arm64'] if mac else ['amd64','x86_64'])
+          ext='zip' if mac else 'exe';tmp=p('beta-input');tmp.mkdir()
+          for prefix in ['signal-desktop-beta','signal-desktop']:
+              name=f'{prefix}-{osarch}-{version}.{ext}'; url='https://updates.signal.org/desktop/'+name; dest=tmp/name
+              res=sp.run(['curl','--fail','--silent','--show-error','--location','--proto','=https','--proto-redir','=https','--retry','2','--max-time','240','-o',str(dest),url])
+              if res.returncode==0:break
+          else:raise SystemExit('Requested exact official beta input unavailable')
+          if mac:
+              sp.run(['ditto','-x','-k',str(dest),str(tmp/'dist')],check=True)
+              app,=(tmp/'dist').glob('*.app')
+              sp.run(['codesign','--verify','--deep','--strict','-R=anchor apple generic and certificate leaf[subject.OU] = "U68MSDN6DR"',str(app)],check=True)
+              info=plistlib.loads((app/'Contents/Info.plist').read_bytes());assert info['CFBundleIdentifier']=='org.whispersystems.signal-desktop-beta'
+              asar=app/'Contents/Resources/app.asar'
+          else:
+              sp.run(['powershell','-NoProfile','-Command',"$s=Get-AuthenticodeSignature '"+str(dest)+"'; if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch 'Signal Messenger') {throw 'Unexpected publisher or invalid signature'}"],check=True)
+              sp.run(['7z','x','-y','-o'+str(tmp/'nsis'),str(dest),'$PLUGINSDIR/app-64.7z','resources/app.asar'],check=True,stdout=sp.DEVNULL)
+              asar=tmp/'nsis/resources/app.asar'
+              if not asar.exists():sp.run(['7z','x','-y','-o'+str(tmp/'nsis'),str(tmp/'nsis/$PLUGINSDIR/app-64.7z'),'resources/app.asar'],check=True,stdout=sp.DEVNULL)
+          raw=asar.read_bytes();_,h,_,n=struct.unpack_from('<4I',raw);root=json.loads(raw[16:16+n]);start=8+h
+          def read(path):
+              node=root
+              for part in path.split('/'):node=node['files'][part]
+              assert not node.get('unpacked');a=start+int(node['offset']);return raw[a:a+node['size']]
+          manifest=json.loads(read('package.json'))
+          assert manifest['version']==version
+          lib=json.loads(read('node_modules/@signalapp/libsignal-client/package.json'));assert lib['version']=='0.108.8'
+          digest=lambda data:hashlib.sha256(data).hexdigest()
+          evidence={'source':'8e56d694f8aadada2662a01403f414420e1057f0','version':version,'osarch':osarch,'url':url,'bytes':dest.stat().st_size,'archiveSHA256':digest(dest.read_bytes()),'asarSHA256':digest(raw),'libsignal':lib['version'],'mainSHA256':digest(read('bundles/main.js'))}
+          print(json.dumps(evidence));(tmp/'verified.json').write_text(json.dumps(evidence,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Official-beta-input-receipt-${{ runner.os }}
+          path: beta-input/verified.json
+          if-no-files-found: error
+  voice185:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Reproduce frozen 1.8.5 WhatsApp long audio baseline (not a paid service test)
+        run: |
+          npm install --prefix .build/probe electron@45.4.1 --no-audit --no-fund
+          node -e "const c=require('node:child_process').spawnSync(require('./.build/probe/node_modules/electron'),['scripts/core836/check-wa-voice.cjs'],{stdio:'inherit',timeout:60000});if(c.error)throw c.error;process.exit(c.status??1)"
