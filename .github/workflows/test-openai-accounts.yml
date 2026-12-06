@@ -1,0 +1,22 @@
+name: Check funded OpenAI accounts with bounded synthetic requests
+on:
+  push:
+    branches: ['qa/multi-openai-accounts']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Check each distinct account, logging only list position and status
+        env:
+          HAITUO_TEST_OPENAI_API_KEYS: ${{ secrets.HAITUO_TEST_OPENAI_API_KEYS }}
+        run: node scripts/core836/probe-openai-accounts.cjs
