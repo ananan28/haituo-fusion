@@ -49,7 +49,7 @@ function htInvalidLiteral(source,target,out){
  if(typeof source!=='string'||typeof out!=='string'||!out.trim())return false;
  const norm=t=>t.normalize('NFKC').toLowerCase().replace(/’/gu,"'").replace(/\s+/gu,' ').trim();
  const src=norm(source);
- if(htAlteredAcknowledgement(source,target,out))return true;
+ if(htAlteredAcknowledgement(source,target,out)||htPolicy.wrongAmount(source,out)||htPolicy.repair(source,target,out)!==out)return true;
  const masked=out.replace(/```[\s\S]*?```|`[^`\n]*`|https?:\/\/[^\s<>]+|[\w.+-]+@[\w.-]+\.[a-z]{2,}/giu,' ');
  // Both sides explicitly use percent notation: a changed value is unambiguous.
  // Leave spelled-out and reformatted values to the translator.

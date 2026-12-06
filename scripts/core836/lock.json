@@ -160,7 +160,7 @@
     "js/haituo-canvas-only.js": "3f0482a8f554bc126e8c2c147d12e571f9aff7b7d81123e26a202946977c10e1",
     "js/haituo-clipboard.js": "8f71bf57f7fac41ac41cfb39e17cba88e1aa1dd63167e3fc897eaca399954c78",
     "js/haituo-context-menu.js": "1ff046a4cb5a50d44459106beeb8035fdc340fefe03be247537cdd996bf9db52",
-    "js/haituo-google.js": "024a965b0d4d887e4349aa0bd8d11aafb095bda774605c8898d627beed842f3d",
+    "js/haituo-google.js": "0343f290e773154e85a8bbf9ed5fd5df2839f813952ca6ea7ee7cc5a4ae9e220",
     "js/haituo-inprocess-ipc.js": "87785dd14d39fb3b897f5b8105d12147b660e6221c152f5402fd33ab717b973f",
     "js/haituo-inprocess-view-security.js": "4742a71f6a06464dfa395f293ec7ece0ff58926cda73dc1b881ee87a0baa630b",
     "js/haituo-local-chat-records.js": "27477adf704f7c82a6d691ed7d2794aa1ecdf3397a28d2bb3e4ee4fbfaca07ac",
@@ -192,7 +192,8 @@
     "native/haituo-uninstall-macos.sh": "f4b331c772d42b09591d41e461c2ba6a7b6b1fa033d977e58c6808162ff2829a",
     "native/ocr-dark-line.png": "c6a50f1c15b783535d6daa61f22f6061bf010b45f7cb802918c62ee80c57fe57",
     "native/ocr-fixture.png": "373949355f1fe12dda015d80be806bb0c974c0d67049e4917866d0a9ae7de814",
-    "stylesheets/haituo-layout.css": "7d46c06cea323b160ab95954caecdd90126fc48587fbc8dd2cbd80de4755a9ba"
+    "stylesheets/haituo-layout.css": "7d46c06cea323b160ab95954caecdd90126fc48587fbc8dd2cbd80de4755a9ba",
+    "js/haituo-literal.js": "047002f49124b11d039df4b9f3220ea94469e005993b45ce06834e6b2c25f72a"
   },
   "officialCommit": "e94e95ec9507b91625ef7ea211331042af35ad6d",
   "libsignal": "0.108.0",

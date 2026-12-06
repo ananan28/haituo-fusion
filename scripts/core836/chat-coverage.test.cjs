@@ -24,7 +24,7 @@ test('an echoed repair must fail, not overwrite the message with partial text',a
 test('a translated result makes no further provider call',async()=>{
  const v='今天你的腿感觉如何？没有昨天那么疼了，是吗？';assert.equal(await repair({text:s,purpose:'chat',targetLanguage:'zh'},v,()=>assert.fail()),v);
 });
-const invalid=vm.runInNewContext(fs.readFileSync(require.resolve('./chat-coverage.cjs'),'utf8')+';htInvalidLiteral');
+const invalid=vm.runInNewContext(fs.readFileSync(require.resolve('./chat-coverage.cjs'),'utf8')+';htInvalidLiteral',{htPolicy:require('../../src/app/js/haituo-literal.js')});
 for(const [name,source,lang,out,want] of [
  ['do not translate a full echo twice','I will check tomorrow.','zh','I will check tomorrow.\n我明天查。',true],
  ['unrelated English not present in the source','Not today.','zh','今天不行。I hope this helps.',true],
@@ -45,4 +45,21 @@ test('Google long messages do not split a word or fuse the two translated senten
  const {translateGoogle}=require('../../src/app/js/haituo-google.js');const input='x'.repeat(988)+'. '+ 'Percentages stay unchanged.',parts=[];
  const value=await translateGoogle(async u=>{parts.push(new URL(u).searchParams.get('q'));return [[[parts.length===1?'First.':'Second.']]]},{text:input,target:'en'});
  assert.equal(parts.join(''),input);assert.equal(parts[1].trim(),'Percentages stay unchanged.');assert.equal(value.trim().replace(/\s+/g,' '),'First. Second.');
+});
+test('Google free and Cloud keep purpose distinct from ownership; quoted or conditional clauses are not rewritten',async()=>{
+ const p=require('../../src/app/js/haituo-literal.js'),{translateGoogle,translateGoogleBlocks}=require('../../src/app/js/haituo-google.js');
+ const s='The deposit was for your house, not ours.',bad='押金是你的房子，不是我们的。',good=p.repair(s,'zh-CN',bad);
+ assert.match(good,/用于你的房子/);assert.match(good,/用于我们的房子/);assert(!good.includes('买'));
+ assert.equal(p.repair('If '+s,'zh-CN',bad),bad);
+ assert.equal(await translateGoogle(async()=>[[[bad,s]]],{text:s}),good);
+ assert.equal((await translateGoogleBlocks(async()=>({data:{translations:[{translatedText:bad}]}}),[{original:s}],{provider:'google-cloud',apiKey:'offline'}))[0].translation,good);
+ await assert.rejects(translateGoogle(async()=>[[['今天','Today.']]],{text:'Today. Not tomorrow.'}),/不完整/);
+ assert.equal(p.wrongAmount('Refund 12.50 USD, not 125 USD.','退还125美元，而非125美元。'),true);
+ assert.equal(p.wrongAmount('Refund 12.50 USD.','退还12.5美元。'),false);
+});
+test('free Google 429 stops repeated requests during Retry-After',async()=>{
+ const {translateGoogle}=require('../../src/app/js/haituo-google.js');let calls=0;
+ const send=async()=>{calls++;const e=Error('limited');e.status=429;e.retryAfterMs=10000;throw e};
+ for(const text of ['Hello','Another message'])await assert.rejects(translateGoogle(send,{text}),e=>e.status===429&&e.retryAfterMs>0);
+ assert.equal(calls,1);
 });

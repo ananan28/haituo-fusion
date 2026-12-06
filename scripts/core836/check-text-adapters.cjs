@@ -11,10 +11,10 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('nod
  if(prov==='mymemory'){assert.equal(url.searchParams.get('langpair'),expect==='en'?'zh-CN|en':'en|zh-CN');assert.equal(url.searchParams.get('q'),source);return {responseStatus:200,responseData:{translatedText:ans()}}}
  if(prov==='libre'){assert.equal(b.target,expect);assert.equal(b.q,source);return {translatedText:ans()}}
  if(prov==='microsoft'){assert.equal(url.searchParams.get('to'),expect);assert.equal(b[0].Text,source);return [{translations:[{text:ans()}]}]}
- assert.equal(o.headers.Authorization,'Bearer offline');assert(b.messages[0].content.includes('directly and faithfully'));assert(b.messages[0].content.includes('target language: '+expect));assert.equal(b.messages.length,2);assert.equal(b.messages[1].content,source);assert(!JSON.stringify(b.messages).includes('UNRELATED_HISTORY'));return {choices:[{finish_reason:mode==='truncate'?'length':'stop',message:{content:ans()}}]};
+ assert.equal(o.headers.Authorization,'Bearer offline');assert(b.messages[0].content.includes('faithfully into '+expect));assert(b.messages[0].content.includes('Keep the scope of negation'));assert.equal(b.messages.length,2);assert.equal(b.messages[1].content,source);assert(!JSON.stringify(b.messages).includes('UNRELATED_HISTORY'));return {choices:[{finish_reason:mode==='truncate'?'length':'stop',message:{content:ans()}}]};
  };
- function ans(){if(mode==='invented')return '师父的意思我明白但是……';if(mode==='extra')return '我五点到。 I hope this helps.';return expect==='en'?'I will arrive at 5.':'我五点到。'}
- const local=vm.runInNewContext(slice('function htCopiedSpans','const qp =')+slice('function haituoProviderEndpointValue','async function haituoTranslationFetch')+slice('function haituoSplitTranslationText','let Zp =')+';Xp',{URL,require:requireFrom,HaituoNetwork:requireFrom('../js/haituo-network.js'),Yp:json});
+ function ans(){if(mode==='amount')return '退还125美元，而非125美元。';if(mode==='wrong-purpose')return '押金是你的房子，不是我们的。';if(mode==='invented')return '师父的意思我明白但是……';if(mode==='extra')return '我五点到。 I hope this helps.';return expect==='en'?'I will arrive at 5.':'我五点到。'}
+ const local=vm.runInNewContext(slice('function htLiteralPolicy','const qp =')+slice('function haituoProviderEndpointValue','async function haituoTranslationFetch')+slice('function haituoSplitTranslationText','let Zp =')+';Xp',{URL,require:requireFrom,HaituoNetwork:requireFrom('../js/haituo-network.js'),Yp:json});
  for(prov of ['google-free','google-cloud','deepl','mymemory','libre','microsoft','openai','deepseek','groq','qwen','glm']){
  for(const purpose of ['input','chat']){expect=purpose==='input'?'en':'zh-CN';source=expect==='en'?'我五点到。':'I will arrive at 5.'; calls=0;mode='normal';const req={text:source,context:'UNRELATED_HISTORY',purpose,provider:prov,apiKey:'offline',googleCloudApiKey:'offline',endpoint:prov==='libre'?'https://fixture.invalid':undefined,targetLanguage:expect};
  const result=await local(req);assert.equal(result.text,ans());assert.equal(result.provider,prov);assert.equal(calls,1);if(expect==='zh-CN'){mode='extra';await assert.rejects(local(req),/译文含无关内容/)}
@@ -22,5 +22,9 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('nod
  expect='zh-CN';source='I understand what you’re saying.';mode='invented';
  const ack=await local({text:source,purpose:'chat',targetLanguage:expect,provider:prov,apiKey:'offline',googleCloudApiKey:'offline',endpoint:prov==='libre'?'https://fixture.invalid':undefined});
  assert.equal(ack.text,'我明白你的意思。');
+ for(const [raw,bad] of [['The deposit was for your house, not ours.','wrong-purpose'],['Refund 12.50 USD, not 125 USD.','amount']]){
+  source=raw;mode=bad;const req={text:raw,purpose:'chat',targetLanguage:'zh-CN',provider:prov,apiKey:'offline',googleCloudApiKey:'offline',endpoint:prov==='libre'?'https://fixture.invalid':undefined};
+  if(mode==='amount')await assert.rejects(local(req),/数值不符/);else assert.match((await local(req)).text,/用于你的房子.*用于我们的房子/);
+ }
  console.log(prov,'input zh->en + chat en->zh: OK (stubbed service)');}
 })().catch(e=>{console.error(e);process.exitCode=1});

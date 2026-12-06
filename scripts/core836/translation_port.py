@@ -9,7 +9,8 @@ from pathlib import Path
 from port_shell import BASE, ROOT, HERE
 
 def coverage():
-    return (HERE/'chat-coverage.cjs').read_bytes()
+    policy=(ROOT/'src/app/js/haituo-literal.js').read_bytes().split(b'\nmodule.exports=',1)[0]
+    return policy+b'\nconst htPolicy=htLiteralPolicy();\n'+(HERE/'chat-coverage.cjs').read_bytes()
 
 def replace_one(text, old, new):
     if text.count(old)!=1: raise ValueError('Changed translation coverage boundary: '+repr(old))
@@ -98,7 +99,7 @@ def module():
             end=bit.index(b'Message to translate:',start)
             end=bit.index(b'${t}`',end)+len(b'${t}`')
             bit=bit[:start]+b'content: t'+bit[end:]
-            bit=replace_one(bit,b'if (!o) throw',b'o=htRestoreAcknowledgement(t,n,o); if (!o) throw')
+            bit=replace_one(bit,b'if (!o) throw',b'o=htRestoreAcknowledgement(t,n,htPolicy.repair(t,n,o)); if (!o) throw')
             bit=replace_one(bit,b'if (!o) throw',"if(htInvalidLiteral(t,n,o))throw Error('译文含无关内容或数值不符，请重试或切换翻译服务'); if (!o) throw".encode())
             bit=replace_one(bit,b'if (!o) throw',b'o=await htRepairCopied(e,o,Xp); if (!o) throw')
             bit=replace_one(bit,b'&& existing?.text?.trim()',b'&& !htBadChat(part,existing) && existing?.text?.trim()')
