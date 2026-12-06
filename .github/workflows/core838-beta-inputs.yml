@@ -71,6 +71,18 @@ jobs:
           lib=json.loads(read('node_modules/@signalapp/libsignal-client/package.json'));assert lib['version']=='0.108.8'
           digest=lambda data:hashlib.sha256(data).hexdigest()
           evidence={'source':'8e56d694f8aadada2662a01403f414420e1057f0','version':version,'osarch':osarch,'url':url,'bytes':dest.stat().st_size,'archiveSHA256':digest(dest.read_bytes()),'asarSHA256':digest(raw),'libsignal':lib['version'],'mainSHA256':digest(read('bundles/main.js'))}
+          pins={'mac-arm64':'7853ffac19fb10792d9668a445df841e80e57c4efda346ef0239e71d44c17c03','win-x64':'8e6a2e0a5c2f2f4c56e146a1ac65e9fa557f603e5ec26170957c06bd7d02e417'}
+          assert evidence['archiveSHA256']==pins[osarch], 'Archive changed after native publisher verification'
+          staged=p('.build/core-port')/version
+          index={}
+          def collect(node,rel=''):
+              for key,item in node['files'].items():
+                  path=rel+key
+                  if 'files' in item:collect(item,path+'/');continue
+                  if not path.startswith(('bundles/','config/')) or not path.endswith(('.js','.json')):continue
+                  data=read(path);out=staged/path;out.parent.mkdir(parents=True,exist_ok=True);out.write_bytes(data);index[path]=[len(data),digest(data)]
+          collect(root)
+          lockpath=p('scripts/core836/lock.json');lock=json.loads(lockpath.read_bytes());lock.update(signal=version,upstream=index);lockpath.write_text(json.dumps(lock))
           print(json.dumps(evidence));(tmp/'verified.json').write_text(json.dumps(evidence,indent=2))
           PY
       - uses: actions/upload-artifact@v4
@@ -78,6 +90,27 @@ jobs:
           name: Official-beta-input-receipt-${{ runner.os }}
           path: beta-input/verified.json
           if-no-files-found: error
+      - name: Preserve exact signed inputs needed to adapt desktop integration
+        uses: actions/upload-artifact@v4
+        with:
+          name: Official-beta-bundles-${{ runner.os }}
+          path: .build/core-port/8.38.0-beta.1/
+          include-hidden-files: true
+          retention-days: 3
+          if-no-files-found: error
+      - name: Verify complete Signal voice read with 1.8.5 integration
+        shell: bash
+        run: |
+          python -c "import sys,pathlib;sys.path.insert(0,'scripts/core836');import voice_port;pathlib.Path('.build/voice-hook.cjs').write_bytes(voice_port.render(b'htRenderMessage169=Ive;'))"
+          node scripts/core836/check-signal-voice-read.cjs .build/voice-hook.cjs
+      - name: Link original host and renderer against the verified beta
+        shell: bash
+        run: |
+          python - <<'PY'
+          import subprocess as sp,sys
+          results=[sp.run([sys.executable,'scripts/core836/'+task]).returncode for task in ('port-host.py','port-renderer.py')]
+          if any(results):raise SystemExit('Unable to link all original 1.8.5 boundaries: '+str(results))
+          PY
   voice185:
     runs-on: macos-15
     steps:
