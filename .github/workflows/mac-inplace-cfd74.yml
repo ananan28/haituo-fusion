@@ -41,6 +41,22 @@ jobs:
           path: .build/old185
       - name: Add read-only, redacted startup witnesses to disposable test harness
         run: |
+          cat > "$RUNNER_TEMP/classify.swift" <<'SWIFT'
+          import AppKit
+          import ApplicationServices
+          guard AXIsProcessTrusted(),CommandLine.arguments.count==2,let pid=Int32(CommandLine.arguments[1]) else { print("unreadable"); exit(0) }
+          let tokens:[(String,String)]=[("重试解锁","key-retry"),("未能解锁原","key-retry"),("旧翻译设置","settings-unlock"),("设置已从备份恢复","settings-recovery"),("数据库","database"),("数据库启动错误","database"),("copy error and quit","error-dialog"),("delete data and restart","database-reset-offered"),("删除数据并重新启动","database-reset-offered"),("复制出错信息并退出","error-dialog"),("key_unlock","key-unlock"),("key_unavailable","key-unavailable"),("key_conflict","key-conflict"),("db_missing","db-missing"),("db_empty","db-empty"),("config_read","config-read"),("profile_io","profile-io")]
+          func attr(_ e:AXUIElement,_ key:CFString)->CFTypeRef?{var value:CFTypeRef?; guard AXUIElementCopyAttributeValue(e,key,&value) == .success else{return nil};return value}
+          var found=Set<String>(),remaining=90
+          func visit(_ e:AXUIElement,_ depth:Int){guard remaining>0,depth<9 else{return};remaining-=1
+           let role=attr(e,kAXRoleAttribute as CFString) as? String ?? ""
+           if ["AXButton","AXStaticText","AXWindow","AXSheet","AXDialog"].contains(role){var fields=[kAXTitleAttribute,kAXDescriptionAttribute];if role=="AXStaticText"{fields.append(kAXValueAttribute)};for k in fields{if let text=attr(e,k as CFString) as? String{for (piece,tag) in tokens where text.lowercased().contains(piece){found.insert(tag)}}}}
+           if let children=attr(e,kAXChildrenAttribute as CFString) as? [AXUIElement]{for c in children{visit(c,depth+1)}}}
+          let app=AXUIElementCreateApplication(pid)
+          if let wins=attr(app,kAXWindowsAttribute as CFString) as? [AXUIElement]{for win in wins{visit(win,0)}}
+          print(found.isEmpty ? "no-recognized-dialog" : found.sorted().joined(separator:","))
+          SWIFT
+          swiftc "$RUNNER_TEMP/classify.swift" -o "$RUNNER_TEMP/ht-classify"
           python3 - <<'PY'
           from pathlib import Path
           p=Path('scripts/core836/overwrite-185.cjs')
@@ -54,6 +70,7 @@ jobs:
             if(done)return;
             const snapshot=cp.spawnSync('/usr/sbin/lsof',['-a','-p',String(proc.pid),'-Fn'],{encoding:'utf8',timeout:3500});
             if(snapshot.status===0&&/\\/sql\\/db\\.sqlite(?:-wal|-shm)?(?:\\r?\\n|$)/.test(snapshot.stdout||''))evidence.openedDb=true;
+            const tags=cp.spawnSync(path.join(process.env.RUNNER_TEMP,'ht-classify'),[String(proc.pid)],{encoding:'utf8',timeout:3500});const label=(tags.stdout||'').trim();if(/^[a-z,-]{1,160}$/.test(label))console.log('MAC_DIALOG',version,label);
             const tmp=path.join(root,'private-sample-'+proc.pid);
             const x=cp.spawnSync('/usr/bin/sample',[String(proc.pid),'1','-file',tmp],{stdio:'ignore',timeout:6000});
             try{if(x.status===0){const stack=fs.readFileSync(tmp,'utf8');if(/SecItemCopyMatching|SecKeychainFindGenericPassword/.test(stack))evidence.keychainWait=true;if(/runModalForWindow|NSAlert.*runModal/.test(stack))evidence.appDialog=true}}finally{fs.rmSync(tmp,{force:true})}
