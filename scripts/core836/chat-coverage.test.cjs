@@ -34,12 +34,28 @@ for(const [name,source,lang,out,want] of [
  ['incorrect percentage','不超过 0.5%','en','No more than 5%.',true],
  ['no English ban on sending','明天能来吗？','en','Can you come tomorrow?',false]
 ])test(name,()=>assert.equal(invalid(source,lang,out),want));
-test('WhatsApp automatic and manual bubble requests send only this message, even with unrelated visible English history',async()=>{
+test('WhatsApp bubble requests translate this message with bounded visible context and auto direction',async()=>{
  const src=fs.readFileSync('src/app/js/caisheng-webview-preload.js','utf8');
  const a=src.indexOf('async function translateMessage('),b=src.indexOf('function formatMessageParagraphs(',a);
- const requests=[],run=vm.runInNewContext(src.slice(a,b)+';translateMessage',{settings:{chatTranslationProvider:'google-free'},recentMessageNodes:()=>{throw Error('history was read')},ipcRenderer:{invoke:async(_,req)=>{requests.push(req);return {text:'我不一定会去。'}}}});
- for(const force of [false,true])assert.equal(await run('I might not go.',force,'abc',false,'zh-CN'),'我不一定会去。');
- assert.equal(requests.length,2);for(const r of requests){assert.equal(r.text,'I might not go.');assert.equal('context' in r,false)}
+ const nodes=[...Array(14)].map((_,i)=>({innerText:'  history '+i+'  '})).concat([{innerText:'   '},{innerText:''}]);
+ const visible=nodes.slice(-10).map(n=>String(n.innerText).trim()).filter(Boolean);
+ const sandbox=o=>vm.runInNewContext(src.slice(a,b)+';translateMessage',{settings:{chatTranslationProvider:'google-free',targetLanguage:'en-US'},recentMessageNodes:()=>o,ipcRenderer:{invoke:async(_,req)=>{requests.push(req);return {text:'我不一定会去。'}}}});
+ const requests=[],run=sandbox(nodes);
+ const cases=[[false,'google-free'],[true,'smart-retranslate']];
+ for(const [force,provider] of cases)assert.equal(await run('I might not go.',force,'abc',false),'我不一定会去。');
+ assert.equal(requests.length,2);
+ for(const [i,[force,provider]] of cases.entries()){
+  const r=requests[i];
+  assert.equal(r.text,'I might not go.');assert.equal(r.targetLanguage,'zh-CN');assert.equal(r.provider,provider);
+  assert.equal(r.forceRefresh,!!force);assert.equal(r.messageId,'abc');assert.equal(r.purpose,'chat');assert.equal(r.attachmentOnly,false);
+  assert.deepEqual(r.context.split('\n'),visible,'the ten newest visible bubbles, blanks dropped');
+ }
+ await run('你好，今天怎么样？',false,'m2');
+ assert.equal(requests.at(-1).targetLanguage,'en-US','a Chinese message is answered in the operator language');
+ assert.equal(requests.at(-1).messageId,'m2');
+ const huge=[{innerText:'x'.repeat(4000)},{innerText:'y'.repeat(4000)},{innerText:'你好'}];
+ await sandbox(huge)('你好',false,'m3');
+ assert.equal(requests.at(-1).context.length,6000);assert(requests.at(-1).context.endsWith('你好'));
 });
 test('Google long messages do not split a word or fuse the two translated sentences',async()=>{
  const {translateGoogle}=require('../../src/app/js/haituo-google.js');const input='x'.repeat(988)+'. '+ 'Percentages stay unchanged.',parts=[];
