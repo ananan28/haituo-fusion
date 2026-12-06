@@ -289,7 +289,20 @@ function isTelegramGroupChat() {
 
 function isWhatsAppGroupConversation() {
     const root=document.querySelector('#main');
-    if(root?.querySelector('[data-id*="@g.us_"],header [data-icon="default-group"],header [data-testid="default-group"]'))return true;
+    const header=root?.querySelector('header,[data-testid="conversation-header"]');
+    const title=haituoWAStableTitle(header), selected=root?.ownerDocument?.querySelector('#pane-side [aria-selected="true"]');
+    const row=root?.querySelector('[data-id]:not([data-id=""])'), firstId=row?.getAttribute?.('data-id')||'';
+    const jid=/^(?:true|false)_([^_]+@(g\.us|c\.us|s\.whatsapp\.net|lid))_/i.exec(firstId);
+    const previous=isWhatsAppGroupConversation.active;
+    const same=previous && root===previous.root && title===previous.title &&
+        !(selected&&previous.selected&&selected!==previous.selected) &&
+        (header===previous.header || !!(firstId&&firstId===previous.firstId));
+    const record=group=>{isWhatsAppGroupConversation.active={root,header,title,selected:selected||(same&&previous.selected),firstId,group};return group};
+    if(jid)return record(jid[2].toLowerCase()==='g.us');
+    if(root?.querySelector('[data-id*="@g.us_"],header [data-icon="default-group"],header [data-testid="default-group"]'))return record(true);
+    if(same&&previous.group)return true;
+    const lines=String(header?.innerText||'').split(/\r?\n/u).slice(1);
+    if(lines.some(line=>/(?:\+\d[\d ()-]{4,}.*[,，、].*\+\d)|(?:^|\s)\d+\s*(?:members?\b|位成员|名成员)/iu.test(line)))return record(true);
     const metas = document.querySelectorAll('#main [data-pre-plain-text]');
     for (let i = metas.length - 1; i >= 0 && i >= metas.length - 40; i -= 1) {
         const meta = metas[i];
@@ -297,13 +310,19 @@ function isWhatsAppGroupConversation() {
         const body = meta.querySelector('.selectable-text,[data-testid="selectable-text"],[data-testid="msg-text"]');
         if (!body) continue;
         const author = [ ...meta.querySelectorAll('span[dir="auto"]') ].find(span => {
-            if (span.closest('.selectable-text,[data-testid="selectable-text"],[data-testid="msg-text"],[data-testid="quoted-message"]')) return !1;
+            if (span.closest('.haituo-wa-message-translation,.haituo-voice-result,.selectable-text,[data-testid="selectable-text"],[data-testid="msg-text"],[data-testid="quoted-message"]')) return !1;
             if (span.closest('[data-testid*="forward" i],[data-icon*="forward" i]')) return !1;
             return !!String(span.textContent || "").trim();
         });
-        if (author) return !0;
+        if (author) return record(true);
     }
-    return !1;
+    return record(false);
+}
+
+// Use the chat title only: the next header line can change from members to "typing".
+function haituoWAStableTitle(header){
+ const label=header?.querySelector?.('[data-testid="conversation-info-header-chat-title"],[data-testid="conversation-header-title"],span[title]');
+ return String(label?.getAttribute?.('title')||label?.textContent||header?.innerText||header?.textContent||'').trim().split(/\r?\n/u)[0].trim();
 }
 
 function isGroupConversation() {
@@ -1665,7 +1684,7 @@ function haituoInstallMessageScanner() {
     // Session-only renderer memo; no chat-ID parser or disk cache is involved.
     const sessionTranslations=new Map,accountScope=new URL(window.location.href).searchParams.get('haituoWorkspace')||'isolated-webview';
     const messageContainer=()=>document.querySelector('#main [data-testid="conversation-panel-messages"]')||document.querySelector('#main');
-    const conversationScope=()=>{const root=document.querySelector('#main'),header=root?.querySelector('header,[data-testid="conversation-header"]');return String(header?.querySelector('[title]')?.getAttribute('title')||header?.innerText||header?.textContent||'current-conversation').trim()};
+    const conversationScope=()=>{const root=document.querySelector('#main'),header=root?.querySelector('header,[data-testid="conversation-header"]');return haituoWAStableTitle(header)||'current-conversation'};
     const sessionKey=(text,target)=>JSON.stringify([accountScope,conversationScope(),target,String(text).normalize('NFKC').replace(/\s+/gu,' ').trim()]);
     // Resident cache is disabled; use the ordinary 1.6.4 message observer.
     installWhatsAppNotificationBridge(), installWhatsAppUnreadObserver();
@@ -1792,10 +1811,13 @@ function haituoInstallMessageScanner() {
             }
             const candidates = [ ...e.querySelectorAll(textRootSelector) ]
                 .filter(node => node instanceof HTMLElement && !isQuoted(node) && !node.closest(".haituo-wa-message-translation,.haituo-voice-result,.haituo-wa-translation-error"));
-            const roots = candidates.filter(node => !candidates.some(parent => parent !== node && parent.contains(node)));
+            const bodies=isWhatsApp()?candidates.filter(node=>node.matches('.selectable-text,[data-testid="selectable-text"],[data-testid="msg-text"],[data-testid="conversation-text"]')):[];
+            const sourceNodes=bodies.length?bodies:candidates;
+            const roots = sourceNodes.filter(node => !sourceNodes.some(parent => parent !== node && parent.contains(node)));
             const n = roots.map(node => {
-                if (!node.querySelector(quoteSelector)) return node.innerText?.trim() || "";
-                const copy=node.cloneNode(true);copy.querySelectorAll(quoteSelector).forEach(quote=>quote.remove());
+                const exclude=quoteSelector+",.haituo-wa-message-translation,.haituo-wa-translation-error,.haituo-voice-result";
+                if (!node.querySelector(exclude)) return node.innerText?.trim() || "";
+                const copy=node.cloneNode(true);copy.querySelectorAll(exclude).forEach(quote=>quote.remove());
                 return copy.textContent?.trim() || "";
             }).filter(Boolean).join("\n\n").trim();
             if (!n || /^\d{1,2}:\d{2}$/.test(n) || /^https?:\/\/\S+$/iu.test(n)) continue;

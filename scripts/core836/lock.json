@@ -156,7 +156,7 @@
     ]
   },
   "sealed": {
-    "js/caisheng-webview-preload.js": "aa4f179cd6a7347f4a3634ef5b7f59d245c814f5c8393c334f0a92fad681e91a",
+    "js/caisheng-webview-preload.js": "3d044e7a023d8235337c490de068e348157630eb7a9d8c85fc74db75eb2be09f",
     "js/haituo-canvas-only.js": "3f0482a8f554bc126e8c2c147d12e571f9aff7b7d81123e26a202946977c10e1",
     "js/haituo-clipboard.js": "8f71bf57f7fac41ac41cfb39e17cba88e1aa1dd63167e3fc897eaca399954c78",
     "js/haituo-context-menu.js": "1ff046a4cb5a50d44459106beeb8035fdc340fefe03be247537cdd996bf9db52",
