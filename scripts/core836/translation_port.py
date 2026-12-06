@@ -184,39 +184,39 @@ def render(linked):
     one(b'renderLocation:p,textLength:h.length}),x]})}var PT,',b'renderLocation:p,textLength:h.length}),x,(p===AT.Timeline||p===AT.Quote)&&h.trim()?(0,PT.jsx)(htRenderMessage169,{text:_||h,messageId:haituoMessageId,direction:n,quoted:p===AT.Quote}):null]})}var PT,')
     one(b'(0,RGe.jsx)(jGe,{bodyRanges:e,direction:t,',b'(0,RGe.jsx)(jGe,{haituoMessageId:o,bodyRanges:e,direction:t,')
     one(b'getById(e){let t=this.#e.messages.get(e);', b'async haituoGetOrLoadById(id){const model=this.getById(id);if(model)return model;const record=await Ga.getMessageById(id);return record?this.register(new t_(record)):undefined}getById(e){let t=this.#e.messages.get(e);')
-    one(b'let Te=()=>(Ce(),!1),Ee=KM(m,m)', b'''(0,v$.useEffect)(()=>{const quill=ce.current,element=quill?.root;if(!o||s||!element)return;
-      return htBindInput169({element,active:()=>!!element.isConnected&&ce.current===quill&&le.current.conversationId===o&&!le.current.disabled,
-        settings:htSettings169,read:()=>ve().text,replace:value=>{Se(value,[],true);le.current.onEditorStateChange?.({bodyRanges:[],conversationId:o,messageText:value,sendCounter:le.current.sendCounter})},
-        translate:htTranslate169,preview:(...args)=>window.__haituoShowSignalTranslation?.(...args),hide:()=>window.__haituoHideSignalTranslation?.()})},[o,s,Se]);
-      let Te=()=>(Ce(),!1),Ee=KM(m,m)''')
-    one(b'le.current.large?!0:(Ce(),!1)},je=()=>{let e=ce.current', b'le.current.large?!0:(htEnter(),!1)},je=()=>{let e=ce.current')
-    one(b'let Te=()=>(Ce(),!1),Ee=KM(m,m)', '''const htFlight=v$.useRef(false),htEnter=async()=>{
-      const initial=ve(),source=initial.text.trim(),quill=ce.current,ctx=le.current,config=htSettings169();
-      if(!o||!source||!/[\\u3400-\\u9fff]/u.test(source)||!config.blockChineseOutgoing){Ce();return}
-      if(htFlight.current||!ue.current||ctx.disabled)return;
+    one(b'let Oe=()=>(Ee(),!1),ke=HN(m,m)', b'''(0,iQ.useEffect)(()=>{const quill=fe.current,element=quill?.root;if(!o||s||!element)return;
+      return htBindInput169({element,active:()=>!!element.isConnected&&fe.current===quill&&pe.current.conversationId===o&&!pe.current.disabled,
+        settings:htSettings169,read:()=>xe().text,replace:value=>{Te(value,[],true);pe.current.onEditorStateChange?.({bodyRanges:[],conversationId:o,messageText:value,sendCounter:pe.current.sendCounter})},
+        translate:htTranslate169,preview:(...args)=>window.__haituoShowSignalTranslation?.(...args),hide:()=>window.__haituoHideSignalTranslation?.()})},[o,s,Te]);
+      let Oe=()=>(Ee(),!1),ke=HN(m,m)''')
+    one(b'pe.current.large?!0:(Ee(),!1)},Pe=()=>{let e=fe.current', b'pe.current.large?!0:(htEnter(),!1)},Pe=()=>{let e=fe.current')
+    one(b'let Oe=()=>(Ee(),!1),ke=HN(m,m)', '''const htFlight=iQ.useRef(false),htEnter=async()=>{
+      const initial=xe(),source=initial.text.trim(),quill=fe.current,ctx=pe.current,config=htSettings169();
+      if(!o||!source||!/[\\u3400-\\u9fff]/u.test(source)||!config.blockChineseOutgoing){Ee();return}
+      if(htFlight.current||!me.current||ctx.disabled)return;
       htFlight.current=true;
       try{
        const result=(await htTranslate169(source,{...config,targetLanguage:config.targetLanguage||"en"},"input")).trim();
-       if(!quill?.root?.isConnected||ce.current!==quill||le.current.conversationId!==o||le.current.disabled||ve().text.trim()!==source)return;
+       if(!quill?.root?.isConnected||fe.current!==quill||pe.current.conversationId!==o||pe.current.disabled||xe().text.trim()!==source)return;
        if(!result||/[\\u3400-\\u9fff]/u.test(result))throw Error("译文为空或仍含中文，已停止发送");
-       Se(result,[],true);ue.current=false;
-       if(!le.current.onSubmit(result,[],Date.now()))ue.current=true;
+       Te(result,[],true);me.current=false;
+       if(!pe.current.onSubmit(result,[],Date.now()))me.current=true;
        window.__haituoHideSignalTranslation?.();
-      }catch(err){if(ce.current===quill&&quill?.root?.isConnected&&le.current.conversationId===o)window.__haituoShowSignalTranslation?.(err?.message||"翻译失败",true)}
+      }catch(err){if(fe.current===quill&&quill?.root?.isConnected&&pe.current.conversationId===o)window.__haituoShowSignalTranslation?.(err?.message||"翻译失败",true)}
       finally{htFlight.current=false}
      };
-     let Te=()=>(Ce(),!1),Ee=KM(m,m)'''.encode())
+     let Oe=()=>(Ee(),!1),ke=HN(m,m)'''.encode())
     # Retain Signal's current edit/attachment/quote routing. A translated draft
     # belongs to the conversation where its request started, even if its promise
     # finishes after switching conversations.
-    one(b'let xt=(0,Z6.useCallback)((e,t,r)=>bt?','''const htCurrent=Z6.useRef(null);(0,Z6.useLayoutEffect)(()=>{htCurrent.current=n;return()=>{htCurrent.current=null}},[n]);
-    const htCanApply=()=>{if(!mt.current||htCurrent.current!==n||d)throw Error("This conversation is no longer active")};
-    const htApply=value=>{htCanApply();mt.current.setContents(value,[],true);fe({bodyRanges:[],conversationId:n,messageText:value,sendCounter:he});at(!!value)};
-    const htSend=value=>{htCanApply();if(!value.trim()||j.some(item=>item.pending))throw Error("Message or attachment is not ready");
+    one(b'let Tt=(0,J6.useCallback)((e,t,r)=>wt?','''const htCurrent=J6.useRef(null);(0,J6.useLayoutEffect)(()=>{htCurrent.current=n;return()=>{htCurrent.current=null}},[n]);
+    const htCanApply=()=>{if(!vt.current||htCurrent.current!==n||d)throw Error("This conversation is no longer active")};
+    const htApply=value=>{htCanApply();vt.current.setContents(value,[],true);ge({bodyRanges:[],conversationId:n,messageText:value,sendCounter:ye});lt(!!value)};
+    const htSend=value=>{htCanApply();if(!value.trim()||M.some(item=>item.pending))throw Error("Message or attachment is not ready");
       if(/[\\u3400-\\u9fff]/u.test(value))throw Error("Translated message still contains Chinese");
-      if(yt){if(!xt(value,[],Date.now()))throw Error("Unable to submit edited message")}else C(n,{draftAttachments:j,bodyRanges:[],message:value,timestamp:Date.now(),isViewOnce:re});
-      htApply("");st(false)};
-    let xt=(0,Z6.useCallback)((e,t,r)=>/[\\u3400-\\u9fff]/u.test(e)&&(htSettings169().blockChineseOutgoing?(alert("已禁止发送中文，请先翻译。"),true):!confirm("检测到消息中包含中文，确定直接发送吗？"))?false:bt?'''.encode())
-    one(b'!Vt&&ot?(0,$6.jsxs)(`div`,{className:(0,Q6.default)(`CompositionArea__row`,',b'Vt?null:(0,$6.jsx)(htComposer169,{disabled:d||!(le??"").trim(),text:le??"",onApplyTranslation:htApply,onSendTranslation:htSend},n),!Vt&&ot?(0,$6.jsxs)(`div`,{className:(0,Q6.default)(`CompositionArea__row`,')
+      if(Ct){if(!Tt(value,[],Date.now()))throw Error("Unable to submit edited message")}else w(n,{draftAttachments:M,bodyRanges:[],message:value,timestamp:Date.now(),isViewOnce:se});
+      htApply("");dt(false)};
+    let Tt=(0,J6.useCallback)((e,t,r)=>/[\\u3400-\\u9fff]/u.test(e)&&(htSettings169().blockChineseOutgoing?(alert("已禁止发送中文，请先翻译。"),true):!confirm("检测到消息中包含中文，确定直接发送吗？"))?false:wt?'''.encode())
+    one(b'!Wt&&ut?(0,X6.jsxs)(`div`,{className:(0,Y6.default)(`CompositionArea__row`,',b'Wt?null:(0,X6.jsx)(htComposer169,{disabled:d||!(pe??"").trim(),text:pe??"",onApplyTranslation:htApply,onSendTranslation:htSend},n),!Wt&&ut?(0,X6.jsxs)(`div`,{className:(0,Y6.default)(`CompositionArea__row`,')
     return linked
 
