@@ -1,0 +1,32 @@
+name: Real Google Free literal translation checks
+on:
+  push:
+    branches: ['qa/google-literal-837']
+permissions:
+  contents: read
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Synthetic bilingual phrases using real Google Free endpoint
+        shell: bash
+        run: |
+          node <<'JS'
+          const assert=require('node:assert/strict'), {translateGoogle}=require('./src/app/js/haituo-google.js'),{requestJSON}=require('./src/app/js/haituo-network.js');
+          const phrases=[['zh-CN','The deposit was for your house, not ours.'],['zh-CN','I understand what you’re saying.'],['en','她说他可能会付押金，不是已经付了。']];
+          (async()=>{let failed=0;for(const [i,[target,text]] of phrases.entries()){try{
+            const out=await translateGoogle((url,opts,ms)=>{assert.equal(new URL(url).hostname,'translate.googleapis.com');return requestJSON(fetch,url,{...opts,redirect:'error'},ms,undefined,1)},{text,target});
+            console.log('GOOGLE_RESULT',JSON.stringify([i,out]));
+            if(i===0)assert(/用于|用在|用来|用於|为了|為了/.test(out)&&/你的房子|您的房子/.test(out)&&/我们|我們/.test(out));
+            if(i===1)assert(/明白|理解|懂/.test(out)&&!/师父|但是/.test(out));
+            if(i===2)assert(/might|may|perhaps|possibly/i.test(out)&&/not|didn.t|hasn.t/i.test(out));
+          }catch(e){console.log('GOOGLE_FAILURE',i,e.status||e.code||'semantic',String(e.message).slice(0,240));failed++;if(e.status===429)break}
+          await new Promise(r=>setTimeout(r,3500));}if(failed)process.exitCode=1})().catch(()=>{process.exitCode=1})
+          JS
