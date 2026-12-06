@@ -18,6 +18,10 @@ def replace_one(text, old, new):
 def module():
     src = subprocess.check_output(['git','show',BASE+':src/app/bundles/main.js'],cwd=ROOT)
     pieces, routes = [], []
+    restore=(HERE/'recover-defaults.cjs').read_bytes()
+    if restore.count(b'module.exports=')!=1:raise ValueError('Unexpected recovery helper')
+    restore=b'const htRestoreDefaults=(function(){'+restore.replace(b'module.exports=',b'return ')+b'\n})();'
+
     for name,start,end,kind in json.loads((HERE/'translation-spans.json').read_bytes()):
         bit=src[start:end]
         if name=='haituoRecoverDeferredProtectedReads':
@@ -27,15 +31,21 @@ def module():
             stop=b'                if (file === HaituoTranslationCachePath) try {'
             if bit.count(start)!=1 or bit.count(stop)!=1:raise ValueError('Changed protected recovery path')
             a=bit.index(start);b=bit.index(stop,a)
-            bit=bit[:a]+"""                if(file===Qp && process.platform==='win32'){
+            bit=bit[:a]+"""                if(file===Qp && ['win32','darwin'].includes(process.platform)){
                     HaituoProtectedReadOk.delete(file);HaituoProtectedBlockedFiles.add(file);
-                    p.dialog.showMessageBox({type:'warning',buttons:['知道了'],title:'旧翻译设置尚未解锁',message:'海拓没有重置旧设置。请退出并确认使用原 Windows 用户和原海拓数据目录，不必重新填写 API。'}).catch(()=>{});
+                    p.dialog.showMessageBox({type:'warning',buttons:['知道了'],title:'旧翻译设置尚未解锁',message:'海拓没有重置旧设置。请退出并确认使用原系统用户和原海拓数据目录，并在 Mac 上解锁原钥匙串，不必重新填写 API。'}).catch(()=>{});
                 }
 """.encode()+bit[b:]
+            anchor=b'await haituoRecoverProtectedFile(file, backupValue);'
+            bit=replace_one(bit,anchor,b"""if(file===Qp){
+                    try{m.copyFileSync(file,file+'.before-recovery-'+require('node:crypto').randomUUID(),m.constants.COPYFILE_EXCL)}
+                    catch(e){if(e.code!=='ENOENT')throw e}
+                }
+                """+anchor)
         if name=='haituoProtectedRead':
             anchor=b'if (error && error.code === `ENOENT`) {'
             bit=replace_one(bit,anchor,anchor+b"""
-                if(file===Qp && process.platform==='win32' && haituoListProtectedBackups(file).length){
+                if(file===Qp && ['win32','darwin'].includes(process.platform) && haituoListProtectedBackups(file).length){
                     HaituoProtectedReadOk.delete(file);HaituoProtectedBlockedFiles.add(file);
                     HaituoProtectedDeferred.set(file,{fallback});return fallback;
                 }
@@ -43,8 +53,15 @@ def module():
         if name=='haituoProtectedWrite':
             anchor=b'function haituoProtectedWrite(file, value) {'
             bit=replace_one(bit,anchor,anchor+b"""
-    if(file===Qp && process.platform==='win32' && (HaituoProtectedBlockedFiles.has(file)||HaituoProtectedDeferred.has(file)))return false;
+    if(file===Qp && ['win32','darwin'].includes(process.platform) && (HaituoProtectedBlockedFiles.has(file)||HaituoProtectedDeferred.has(file)))return false;
 """)
+            anchor=b'payload || (payload = JSON.stringify(value));'
+            bit=replace_one(bit,anchor,b"""if(!payload && file===Qp && ['win32','darwin'].includes(process.platform)){
+        // Preserve an encrypted original when the OS credential store is locked.
+        try{if(JSON.parse(m.readFileSync(file,'utf8')).haituoEncrypted===1)return false}
+        catch(e){if(e.code!=='ENOENT')return false}
+    }
+    """+anchor)
         if name=='cachedHaituoTranslate':
             bit=replace_one(bit,b'if (!t && r[n]',b'if (!t && !htBadChat(e,r[n]) && r[n]')
             bit=replace_one(bit,b'() => r[n] && typeof',b'() => !htBadChat(e,r[n]) && r[n] && typeof')
@@ -108,7 +125,7 @@ const install=(channel,cb)=>p.ipcMain.handle(channel,(event,...args)=>{
  if(url.protocol==='https:'&&(!HaituoWorkspaceBySession.get(event.sender?.session)||!['web.whatsapp.com','web.telegram.org'].includes(url.hostname)||event.senderFrame!==event.sender.mainFrame))throw Error('Unregistered translation guest');
  if(url.protocol!=='file:'&&url.protocol!=='https:')throw Error('Invalid translation sender');
  return cb(event,...args);
-});""",coverage(),*pieces,*routes,"""
+});""",coverage(),restore,*pieces,*routes,"""
 const seed=(id,child)=>{
  if(!latestSettings){const cfg=$p();latestSettings={...cfg,__v:Math.max(HaituoConfigVersion,Number(cfg.__v)||0)}}
  caishengSendChild(child,{type:'haituo-global-settings-update',config:latestSettings});
@@ -148,6 +165,9 @@ if($u==='signal-main'){
 p.app.whenReady().then(async()=>{
  Zp={...Zp,...$p()};
  await haituoRecoverDeferredProtectedReads();
+ if($u==='signal-main' && ['win32','darwin'].includes(process.platform) && await htRestoreDefaults(Qp,m,haituoDecryptProtectedPayload,haituoListProtectedBackups,async()=> (await p.dialog.showMessageBox({type:'question',title:'找到旧海拓翻译配置',message:'当前没有配置 API。是否恢复之前备份中的整套翻译设置？',detail:'将保留目前设置的完整备份；不会修改登录账号。',buttons:['保持现状','恢复旧设置'],defaultId:0,cancelId:0})).response===1)){
+   const cfg=$p();Zp={...cfg};await haituoApplyTranslationConfig(cfg);
+ }
 }).catch(error=>X.warn('Translation settings startup: '+haituoProtectedDescribeError(error)));
 return {readPublic:()=>haituoRedactTranslationConfig({...$p(),...HaituoLastTranslationStatus})};
 })""".encode()])

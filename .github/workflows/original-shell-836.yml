@@ -1,7 +1,7 @@
-name: Haituo 1.8.7 on Signal Desktop 8.37
+name: Haituo 1.8.8 on Signal Desktop 8.37
 on:
   push:
-    branches: ['repair/1.8.7-preview', 'audit/1.8.7-voice-completeness']
+    branches: ['repair/1.8.7-preview', 'repair/windows-profile-recovery', 'audit/1.8.8-voice-completeness']
   workflow_dispatch:
 permissions:
   contents: read
@@ -41,6 +41,10 @@ jobs:
         run: |
           npm install --prefix .build/probe electron@45.4.1 react@19.1.0 react-dom@19.1.0 --no-audit --no-fund
           node -e "const cp=require('node:child_process'),p=require('node:path');const r=cp.spawnSync(require('./.build/probe/node_modules/electron'),['scripts/core836/native-shell-probe.cjs'],{stdio:'inherit',env:{...process.env,PROBE_MODULES:p.resolve('.build/probe/node_modules')}});if(r.error)throw r.error;process.exit(r.status??1)"
+      - name: Upgrade original profile in separate Electron launches (native safeStorage and persistent workspace cookie)
+        run: |
+          node --test scripts/core836/upgrade-home.test.cjs
+          node scripts/core836/native-upgrade.cjs
       - uses: actions/upload-artifact@v4
         if: success()
         with:
@@ -95,7 +99,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: Haituo-1.8.7-packaged-${{ runner.os }}-${{ github.sha }}
+          name: Haituo-1.8.8-packaged-${{ runner.os }}-${{ github.sha }}
           path: |
             .build/core836-final/*.dmg
             .build/core836-final/*.exe
@@ -118,7 +122,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: 1.8.7-native-verification-${{ runner.os }}-${{ github.sha }}
+          name: 1.8.8-native-verification-${{ runner.os }}-${{ github.sha }}
           path: |
             .build/core-port/native-boot.json
             .build/core836-final/candidate.json
@@ -128,7 +132,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: Haituo-1.8.7-candidate-${{ runner.os }}-${{ github.sha }}
+          name: Haituo-1.8.8-candidate-${{ runner.os }}-${{ github.sha }}
           path: |
             .build/core836-final/*.dmg
             .build/core836-final/*.exe
