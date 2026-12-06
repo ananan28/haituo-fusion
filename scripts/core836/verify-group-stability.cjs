@@ -27,10 +27,12 @@ function fixture(raw){
  })()`;
 }
 module.exports=fixture;
-if(require.main===module){const e=require('electron');e.app.whenReady().then(async()=>{const w=new e.BrowserWindow({show:true,width:900,height:700,webPreferences:{sandbox:true}});try{
- const old=require('node:child_process').execFileSync('git',['show','02942c4202d3f6573872fc7a38bc1d4e0a4b9562:src/app/js/caisheng-webview-preload.js'],{encoding:'utf8'});
+if(process.versions.electron){const e=require('electron');let phase='startup';
+ console.log('GROUP_GATE',phase);const timer=setTimeout(()=>{console.error('Group gate timed out:',phase);e.app.exit(1)},30000);timer.unref();
+ e.app.on('window-all-closed',()=>{});e.app.whenReady().then(async()=>{const w=new e.BrowserWindow({show:true,width:900,height:700,webPreferences:{sandbox:true}});try{
+ phase='previous preload';console.log('GROUP_GATE',phase);const old=require('node:child_process').execFileSync('git',['show','02942c4202d3f6573872fc7a38bc1d4e0a4b9562:src/app/js/caisheng-webview-preload.js'],{encoding:'utf8'});
  await w.loadURL('data:text/html,<meta charset=utf-8>');try{await w.webContents.executeJavaScript(fixture(old));throw Error('Previous build did not reproduce')}
  catch(e){if(!String(e.message).includes('Group translation flicker:'))throw e;console.log('PREVIOUS_GROUP_REGRESSION',e.message)}
- await w.loadURL('data:text/html,<meta charset=utf-8>');const r=await w.webContents.executeJavaScript(fixture(fs.readFileSync(path.join(process.argv[2],'js/caisheng-webview-preload.js'),'utf8')));
+ phase='shipped preload';console.log('GROUP_GATE',phase);await w.loadURL('data:text/html,<meta charset=utf-8>');const r=await w.webContents.executeJavaScript(fixture(fs.readFileSync(path.join(process.argv[2],'js/caisheng-webview-preload.js'),'utf8')));
  fs.writeFileSync(path.join(process.argv[3],'group-stability.json'),JSON.stringify(r));}finally{w.destroy()}
  }).then(()=>e.app.exit(0),err=>{console.error(err);e.app.exit(1)})}
