@@ -22,7 +22,7 @@ if len(src) != size or hashlib.sha256(src).hexdigest() != digest:
     sys.exit('Unexpected upstream Signal preload')
 begin = b'            caishengIsChildProfile:'
 end = b'            async getLocalizedEmojiList(e)'
-anchor = b'timers:new Te,Emojify:be,async getLocalizedEmojiList(e)'
+anchor = b'timers:new Ee,Emojify:xe,async getLocalizedEmojiList(e)'
 if any(OLD.count(m) != 1 for m in (begin, end)) or src.count(anchor) != 1 or b'caishengIsChildProfile:' in src:
     sys.exit('Non-unique or changed renderer entry point')
 api = OLD[OLD.index(begin):OLD.index(end)]
@@ -42,7 +42,7 @@ with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
     transformed+=b'\n'+preview+b'\n'
     for old,new in [(b'Math.max(12, Math.min(24, Number(config?.chatFontSize)',b'Math.max(6, Math.min(24, Number(config?.chatFontSize)'),
                     # This span is the shared Signal 8.36 body (plain text and rich runs).
-                    (b'(0,qb.jsxs)(`span`,{children:[e&&(0,qb.jsxs)(qb.Fragment',b'(0,qb.jsxs)(`span`,{className:(p===Hb.Timeline||p===Hb.Quote)?"haituo-signal-message-body":undefined,children:[e&&(0,qb.jsxs)(qb.Fragment'),
+                    (b'(0,ex.jsxs)(`span`,{children:[e&&(0,ex.jsxs)(ex.Fragment',b'(0,ex.jsxs)(`span`,{className:(p===Yb.Timeline||p===Yb.Quote)?"haituo-signal-message-body":undefined,children:[e&&(0,ex.jsxs)(ex.Fragment'),
                     (b'html body .module-message__text,html body .MessageText,html body .module-message-body__text{line-height:1.34!important;height:auto!important}${fontSize > 18 ? `html body .module-message__container--incoming:has(.module-message__text),html body .module-message__container--outgoing:has(.module-message__text){min-width:${Math.min(300, 160 + (fontSize - 18) * 18)}px!important;box-sizing:border-box!important}` : ``}',
                      b'html body .haituo-signal-message-body,html body .CaishengMessageTranslation__result{font-size:${fontSize}px!important;line-height:1.4!important}'),
                     (b'const size=Math.max(12,Math.min(24,Number(cfg.chatFontSize)||15));',b''),

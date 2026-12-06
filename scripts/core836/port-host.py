@@ -14,7 +14,7 @@ from port_shell import between, ROOT, BASE, HERE
 rel='bundles/main.js'
 old=subprocess.check_output(['git','show',BASE+':src/app/'+rel],cwd=ROOT)
 cfg=json.loads((HERE/'lock.json').read_bytes())
-raw=(ROOT/'.build/core-port/8.36.0'/rel).read_bytes()
+raw=(ROOT/'.build/core-port/8.37.0'/rel).read_bytes()
 size,digest=cfg['upstream'][rel]
 if len(raw)!=size or hashlib.sha256(raw).hexdigest()!=digest:raise SystemExit('Unverified upstream main')
 handlers=between(old,b'    function haituoMediaPermissionHandler(',b'    Z.webContents.on(`will-attach-webview`, haituoAttachWebviewHandler)')
@@ -44,13 +44,13 @@ raw=swap(raw,anchor,b'const htGuestSessions=new WeakMap();const htWorkspaces='+w
 # Upstream readiness also dispatches URIs. Keep it and the independent build-expiry path.
 # With the upstream updater disabled its constructor no longer registers renderer IPC.
 # The renderer maps a missing handler to Cannot_Update, so handle both retry actions here.
-manual=b'async function oy(){try{$_.info(`starting force update`),await nh()}catch(e){$_.error(`Error during force update:`,t.co(e))}}'
+manual=b'async function oy(){try{$_.info(`starting force update`),await nh()}catch(e){$_.error(`Error during force update:`,t.fo(e))}}'
 notice="""let htUpdateNotice;async function oy(){
  if(htAccounts.backend)return;
  try{if(!htUpdateNotice){
    const options={type:'info',title:'海拓更新',message:'请使用海拓安装包更新',detail:'Signal 随海拓一起更新，无需单独安装 Signal Desktop。',buttons:['知道了']};
    htUpdateNotice=(Q&&!Q.isDestroyed()?f.dialog.showMessageBox(Q,options):f.dialog.showMessageBox(options)).finally(()=>{htUpdateNotice=undefined});
- }await htUpdateNotice}catch(e){$_.error('Haituo update notice failed:',t.co(e))}
+ }await htUpdateNotice}catch(e){$_.error('Haituo update notice failed:',t.fo(e))}
 }
 if(ih()){for(const channel of ['updater/force-check','start-update']){
  f.ipcMain.handle(channel,event=>{if(Q&&event.sender===Q.webContents)return oy()})

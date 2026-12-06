@@ -1,4 +1,5 @@
 """Build on the target OS, unpack the FINAL installer and verify runnable payload. Never publish."""
+from platform_lock import load as platform_lock
 import argparse
 import hashlib
 import json
@@ -22,10 +23,10 @@ APP = INPUT / 'macos/staging/app'
 CAND = ROOT / '.build/core-port/candidate'
 OUT = ROOT / '.build/core836-final'
 DONOR = '9915aa5b18c20661e57eaa914b3f0bbda5064879'
-VERSION = '1.8.5'
-CORE = '8.36.0'
-ELEC = '44.1.0'
-LOCK = json.loads((HERE/'lock.json').read_bytes())
+VERSION = '1.8.10'
+CORE = '8.37.0'
+ELEC = '45.4.1'
+LOCK = platform_lock()
 PATCHED = {'bundles/main.js', 'bundles/preload/main.js', 'bundles/preload/wrapper.js'}
 META = {'main':'bundles/main.js','version':CORE,'signalProtocolVersion':CORE,'haituoVersion':VERSION}
 HOOK = b'HAITUO_WINDOWS_RUNTIME'
@@ -89,12 +90,18 @@ def expected(app, target):
     # Do not use the just-unpacked tarball to define its own expected bindings.
     # All these production files have independently tracked counterparts in the pinned 8.36 donor.
     lib='node_modules/@signalapp/libsignal-client/dist'
-    reference=INPUT/'src/app'
+    reference=ROOT/'.build/official-app'
     refs={p.relative_to(reference).as_posix():digest(p) for p in (reference/lib).rglob('*.js')}
     require(set(refs)=={p.relative_to(app).as_posix() for p in (app/lib).rglob('*.js')},'Libsignal binding set differs from pin')
     expected.update(refs)
+    if target=='macos':
+        # Check that the production runtime JS supply actually survives packaging.
+        for path in (reference/'node_modules').rglob('*'):
+            if path.is_file() and path.suffix in {'.js','.mjs','.cjs'}:
+                expected[path.relative_to(reference).as_posix()]=digest(path)
     for path in (app/'node_modules').rglob('*.node'):
-        expected[path.relative_to(app).as_posix()]=digest(path)
+        rel=path.relative_to(app).as_posix()
+        expected[rel]=LOCK['platformArchives'][target]['unpacked'][rel][1]
     require(any(k.startswith('node_modules/@signalapp/libsignal-client/dist/') for k in expected),'libsignal bindings missing')
     require(set(p.relative_to(app).as_posix() for p in (app/'js').rglob('*') if p.is_file())
             == {k for k in LOCK['sealed'] if k.startswith('js/')},'Unexpected or missing runtime JS integration')
@@ -210,7 +217,18 @@ def build(source):
     # The pinned functions here package an existing directory. NEVER call prepare() again:
     # doing so would silently swap the adapted candidate back to the donor shell.
     api=runpy.run_path(str(INPUT/'scripts/build.py'))
-    require(api['CFG']['tools']['electron']==ELEC,'Wrong Electron')
+    require(LOCK['electron']==ELEC,'Wrong Electron pin')
+    api['CFG']['tools']['electron']=ELEC
+    if target=='macos':
+        # This directory is already a complete official production distribution.
+        # Running npm dependency pruning against publisher workspace metadata attempts
+        # to install/remove modules that Signal bundled at compile time.
+        original_run=api['run']
+        def run_pinned(args,**kwargs):
+            if len(args)>1 and str(args[0])=='node' and '@electron/packager/' in str(args[1]):
+                args=[*args,'--no-prune']
+            return original_run(args,**kwargs)
+        api['macos'].__globals__['run']=run_pinned
     api['CFG']['versions'][target]=VERSION
     pkgpath=APP/'package.json'
     pkg=json.loads(pkgpath.read_bytes())
@@ -242,6 +260,7 @@ def build(source):
         record={'status':'bytes-verified-only','releaseApproval':False,'commit':commit,'baseline':LOCK['base'],
                 'donor':DONOR,'version':VERSION,'core':CORE,'electron':ELEC,'target':target,'shippedRuntime':runtime,
                 'installer':name,'sha256':digest(final),'asar':digest(archive),'files':rows,
+                'upstreamSignalCommit':LOCK['officialCommit'],'upstreamArchive':LOCK['platformArchives'][target]['sha256'],
                 'nativeAccountAcceptance':'UNTESTED_BY_PACKAGING'}
         if source:
             from source_snapshot import create

@@ -11,10 +11,16 @@ def attach(raw):
     new=b'''const htArg=process.argv.filter(x=>x.startsWith('--caisheng-profile='));if(htArg.length>1)throw Error('Ambiguous Signal account');const htId=htArg.length?htArg[0].slice('--caisheng-profile='.length):'signal-main';if(!/^signal-[a-zA-Z0-9_-]{1,64}$/.test(htId))throw Error('Invalid Signal account');let cd;if(htId!=='signal-main'?cd=s.join(f.app.getPath('appData'),'Haituo','SignalProfiles',htId):r.t.has(`storagePath`)?'''
     if raw.count(a)!=1:raise ValueError('8.36 config initialization changed')
     raw=raw.replace(a,new)
+    helper=(HERE/'upgrade-home.cjs').read_bytes()
+    if helper.count(b'module.exports=')!=1:raise ValueError('Unexpected profile selector export')
+    factory=b'(function(){'+helper.replace(b'module.exports=',b'return ')+b'\n})()'
+    at=b'let cd;if(htId!=='
+    if raw.count(at)!=1:raise ValueError('Profile selection must precede Signal config and SQL')
+    raw=raw.replace(at,b"if(htId==='signal-main'&&!r.t.has('storagePath')&&!r.t.has('storageProfile'))"+factory+b"(f.app,require('node:fs'),s,process.platform);"+at)
     # Verify a flag on a trusted child is the ONLY change from the 8.36 wrapper.
     rel='bundles/preload/wrapper.js'
     original=subprocess.check_output(['git','show',BASE+':src/app/'+rel],cwd=ROOT)
-    upstream=(ROOT/'.build/core-port/8.36.0'/rel).read_bytes()
+    upstream=(ROOT/'.build/core-port/8.37.0'/rel).read_bytes()
     length,digest=json.loads((HERE/'lock.json').read_bytes())['upstream'][rel]
     if len(upstream)!=length or hashlib.sha256(upstream).hexdigest()!=digest:raise ValueError('Unexpected 8.36 wrapper')
     hook=b"process.argv.includes(`--caisheng-inprocess`)&&require('../../js/haituo-inprocess-ipc.js').wrapRenderer(t.ipcRenderer);"
@@ -45,11 +51,11 @@ def link_accounts(raw):
     at=b'm=e.o(m);let g=require(`node:diagnostics_channel`)'
     dep=b'''{
       getRoot:()=>Q,getEntry:()=>Kv([$, `background.html`]),getPath:()=>$,
-      media:htProfileMedia,mediaFiles:(session,userDataPath)=>Fg({session,userDataPath,installPath:$,isWindows:n.It.isWindows()}),
+      media:htProfileMedia,mediaFiles:async(session,profileDir)=>{const [userDataPath,installPath]=await Promise.all([W_(profileDir),W_($)]);Fg({session,userDataPath,unresolvedUserDataPath:profileDir,installPath,unresolvedInstallPath:$,isWindows:n.It.isWindows()})},
       secureView:require('../js/haituo-inprocess-view-security.js'),menu:require('../js/haituo-context-menu.js'),
       dispatch:(ch,args,ev)=>htProfileCapture.dispatch(ch,args,ev),
       readyConfig:async()=>({'get-config':await htProfileConfig(),'get-user-data-path':f.app.getPath('userData'),'locale-data':Wv().messages,'country-display-names':Wv().countryDisplayNames,'OS.getClassName':n.It.getClassName(),'native-theme:init':Vg()}),
-      closeDB:async alive=>{if(Ry){await Ry;if(alive)await Ky();ip();await Ev.close()}}
+      closeDB:async alive=>{if(zy){await zy;if(alive)await qy();ip();await Ev.close()}}
     }'''
     injected=b"""const htIsBackend=process.argv.some(x=>x.startsWith('--caisheng-profile=')&&x!=='--caisheng-profile=signal-main'),
     htProfileMedia=require('../js/haituo-signal-media.js'),htMediaRegistry=htProfileMedia.createRegistry(),
@@ -70,7 +76,7 @@ def link_accounts(raw):
     # Match the desktop shell: only the host owns a tray. Leaving Pv undefined
     # also prevents later settings / unread updates from creating a child icon.
     tray=b'Pv=new uh({i18n:Wv().i18n}),Pv.setMainWindow(Q),Pv.setEnabled(n.J(await Fv.get()))'
-    swap(b'Uy=!0,Wy(),'+tray,b'htAccounts.backend&&await htAccounts.ready();Uy=!0,Wy(),!htAccounts.backend&&('+tray+b')')
+    swap(b'Wy=!0,Gy(),'+tray,b'htAccounts.backend&&await htAccounts.ready();Wy=!0,Gy(),!htAccounts.backend&&('+tray+b')')
     swap(b'!m&&zv&&zv.maximized&&Q.maximize(),!m&&zv&&zv.fullscreen&&Q.setFullScreen(!0)',
          b'!htAccounts.backend&&!m&&zv&&zv.maximized&&Q.maximize(),!htAccounts.backend&&!m&&zv&&zv.fullscreen&&Q.setFullScreen(!0)')
     for scheme in (b'attachment',b'asset',b'emoji'):

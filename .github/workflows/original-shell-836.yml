@@ -1,9 +1,10 @@
-name: Haituo 1.8.5 on Signal Desktop 8.36
+name: Haituo 1.8.10 on Signal Desktop 8.37
 on:
   push:
-    branches: ['release/1.8.5']
+    branches: ['repair/1.8.5-core837-settings-voice']
   workflow_dispatch:
 permissions:
+  actions: read
   contents: read
 env:
   MACOSX_DEPLOYMENT_TARGET: '13.0'
@@ -31,14 +32,15 @@ jobs:
           python-version: "3.12"
       - uses: actions/setup-node@v4
         with:
-          node-version: 24.19.0
-      - run: python scripts/core836/stage.py .upstream-inputs/src/app
+          node-version: 24.22.3
+      - run: python scripts/core836/official_input.py
+      - run: python scripts/core836/stage.py .build/official-app
       - run: python scripts/core836/port-renderer.py
       - run: python scripts/core836/port-host.py
       - name: Paint the original shell's real Electron guest (offline content)
         shell: bash
         run: |
-          npm install --prefix .build/probe electron@44.1.0 react@19.1.0 react-dom@19.1.0 --no-audit --no-fund
+          npm install --prefix .build/probe electron@45.4.1 react@19.1.0 react-dom@19.1.0 --no-audit --no-fund
           node -e "const cp=require('node:child_process'),p=require('node:path');const r=cp.spawnSync(require('./.build/probe/node_modules/electron'),['scripts/core836/native-shell-probe.cjs'],{stdio:'inherit',env:{...process.env,PROBE_MODULES:p.resolve('.build/probe/node_modules')}});if(r.error)throw r.error;process.exit(r.status??1)"
       - uses: actions/upload-artifact@v4
         if: success()
@@ -49,7 +51,7 @@ jobs:
           if-no-files-found: error
       - name: Verify native Signal backend does not present a desktop icon
         run: node -e "const c=require('node:child_process').spawn(require('./.build/probe/node_modules/electron'),['scripts/core836/native-account-icon.cjs','--caisheng-profile=signal-icon-fixture'],{stdio:['ignore','inherit','inherit','ipc'],timeout:45000});c.on('error',e=>{throw e});c.on('exit',code=>process.exit(code??1))"
-      - name: Prepare full 8.36 application with original desktop shell
+      - name: Prepare full 8.37 application with original desktop shell
         run: python scripts/core836/assemble-smoke.py
       - name: Verify packaged Signal updater policy and main-window manual actions
         run: node scripts/core836/check-update-policy.cjs .upstream-inputs/macos/staging/app/config/production.json
@@ -65,6 +67,8 @@ jobs:
         run: |
           python scripts/core836/translation_port.py .build/translation-check.cjs
           node scripts/core836/check-translation.cjs .build/translation-check.cjs
+          node scripts/core836/check-text-adapters.cjs .build/translation-check.cjs src/app
+          node scripts/core836/check-signal-voice-read.cjs .build/core-port/candidate/bundles/preload/main.js
           node scripts/core836/check-child-translation.cjs .build/translation-check.cjs
           node --test scripts/core836/chat-coverage.test.cjs scripts/core836/translation-input.test.cjs scripts/core836/existing-profile-key.test.cjs scripts/core836/signal-accounts.test.cjs
           node scripts/core836/check-escape-language.cjs .build/core-port/candidate/bundles/preload/main.js
@@ -77,6 +81,16 @@ jobs:
       - name: Build candidate, extract installer, verify shipped bytes and source snapshot
         id: packaged
         run: python scripts/core836/package-candidate.py --source
+      - uses: actions/download-artifact@v4
+        with:
+          name: Haituo-1.8.5-candidate-${{ runner.os }}-895e52437a9da85473129561215f3c1f583fb134
+          run-id: 47207348483
+          github-token: ${{ github.token }}
+          path: .build/old185
+      - name: Install 1.8.5 then overwrite with candidate and verify persisted settings
+        run: node scripts/core836/overwrite-185.cjs
+      - name: Check native encrypted configuration and persistent WhatsApp cookies
+        run: node scripts/core836/native-upgrade.cjs
       - name: Exercise child translations through the installed app before delivery
         env:
           HAITUO_NATIVE_GATE: child-translation
@@ -85,7 +99,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: Haituo-1.8.5-packaged-${{ runner.os }}-${{ github.sha }}
+          name: Haituo-1.8.10-packaged-${{ runner.os }}-${{ github.sha }}
           path: |
             .build/core836-final/*.dmg
             .build/core836-final/*.exe
@@ -108,7 +122,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: 1.8.5-native-verification-${{ runner.os }}-${{ github.sha }}
+          name: 1.8.10-native-verification-${{ runner.os }}-${{ github.sha }}
           path: |
             .build/core-port/native-boot.json
             .build/core836-final/candidate.json
@@ -118,7 +132,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: Haituo-1.8.5-candidate-${{ runner.os }}-${{ github.sha }}
+          name: Haituo-1.8.10-candidate-${{ runner.os }}-${{ github.sha }}
           path: |
             .build/core836-final/*.dmg
             .build/core836-final/*.exe
@@ -148,12 +162,13 @@ jobs:
           python-version: "3.12"
       - uses: actions/setup-node@v4
         with:
-          node-version: 24.19.0
-      - run: python scripts/core836/stage.py .upstream-inputs/src/app
+          node-version: 24.22.3
+      - run: python scripts/core836/official_input.py
+      - run: python scripts/core836/stage.py .build/official-app
       - run: python scripts/core836/port-renderer.py
       - run: python scripts/core836/port-host.py
       - name: Verify actual WhatsApp page inside original workspace
         shell: bash
         run: |
-          npm install --prefix .build/probe electron@44.1.0 react@19.1.0 react-dom@19.1.0 --no-audit --no-fund
+          npm install --prefix .build/probe electron@45.4.1 react@19.1.0 react-dom@19.1.0 --no-audit --no-fund
           node -e "const cp=require('node:child_process'),p=require('node:path');const r=cp.spawnSync(require('./.build/probe/node_modules/electron'),['scripts/core836/native-shell-probe.cjs','--live-whatsapp'],{stdio:'inherit',env:{...process.env,PROBE_MODULES:p.resolve('.build/probe/node_modules')}});if(r.error)throw r.error;process.exit(r.status??1)"

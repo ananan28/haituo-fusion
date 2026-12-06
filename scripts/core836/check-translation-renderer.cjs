@@ -2,7 +2,7 @@
 // Execute the exact emitted message + composer components. No external provider,
 // native-paint claims, or changes to the packaged renderer.
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),Module=require('node:module');
-const text=fs.readFileSync(process.argv[2],'utf8'), prefix='const wrap169=',start=text.indexOf(prefix),end=text.indexOf('(e,n);iBr=n.k()',start);
+const text=fs.readFileSync(process.argv[2],'utf8'), prefix='const wrap169=',start=text.indexOf(prefix),end=text.indexOf('(e,n);cHr=n.k()',start);
 assert(start>0&&end>start);const scope=text.slice(start+prefix.length,end);
 const filename=path.resolve(__dirname,'../../src/app/bundles/preload/__translationui.cjs'),f=new Module(filename,module);f.filename=filename;f.paths=Module._nodeModulePaths(path.dirname(filename));
 f._compile('let htRenderMessage169,htComposer169,htSettings169,htTranslate169,htBindInput169;module.exports=(a,b)=>{('+scope+')(a,b);return {message:htRenderMessage169,composer:htComposer169,settings:htSettings169}}',filename);

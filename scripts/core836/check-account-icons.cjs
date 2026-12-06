@@ -4,7 +4,7 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),{EventEmitter}=require('node:events');
 const src=fs.readFileSync(process.argv[2],'utf8'),factoryText=fs.readFileSync(require.resolve('./signal-accounts.cjs'),'utf8');
 function between(a,b){const i=src.indexOf(a),j=src.indexOf(b,i+a.length);assert(i>=0&&j>i,a);return src.slice(i+a.length,j)}
-const tray=between('Uy=!0,Wy(),',',await eb([`config.json`');
+const tray=between('Wy=!0,Gy(),',',await tb([`config.json`');
 const change=between('r=n.q(e);','Z.info(`refresh-auto-launch: new value`').replace(/,$/,';');
 assert(src.includes('new f.BrowserWindow(htAccounts.windowOptions(g))'));
 (async()=>{const awaitable=[];for(const platform of ['win32','darwin']){

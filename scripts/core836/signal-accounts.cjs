@@ -77,7 +77,8 @@ module.exports=function accounts(E,dependencies,makePanes){
    if(m?.type==='ht836:ready'){if(rec.ready)return;try{
     const expected=path.join(E.app.getPath('appData'),'Haituo','SignalProfiles',id);
     if(m.sync?.['get-config']?.userDataPath!==expected||m.sync['get-user-data-path']!==expected||![...syncChannels].every(k=>Object.hasOwn(m.sync,k)))throw Error('Account profile mismatch');
-    rec.sync=m.sync;rec.ready=true;rec.media=media.install(v.webContents.session,child);mediaFiles(v.webContents.session,expected);
+    rec.sync=m.sync;rec.ready=true;rec.media=media.install(v.webContents.session,child);await mediaFiles(v.webContents.session,expected);
+    if(sessions.get(id)!==rec||rec.stopped||v.webContents.isDestroyed())return;
     for(const fn of childReady)fn(id,child);await v.webContents.loadURL(src);panes.sync();
    }catch{fail()}return}
    if(m?.type==='ht836:config-applied'){if(Number.isSafeInteger(m.version)&&m.version>=0)rec.confirmedConfig=Math.max(rec.confirmedConfig??-1,m.version);return}
@@ -118,7 +119,7 @@ module.exports=function accounts(E,dependencies,makePanes){
  }
  return {backend,noteCoreRestart(){if(backend)wantsCoreRestart=true},coreExitCode:fallback=>backend&&wantsCoreRestart?CORE_RESTART:fallback,windowOptions:g=>backend?{...g,show:false,skipTaskbar:true,focusable:false,hiddenInMissionControl:true}:g,guardedSync,translationOrigin:ev=>backend&&delegatedTranslation.has(ev)?entry():null,
   setTranslationSync(sync){translationSync=sync},
-  onVoiceSurface(channel,handler){if(!['caisheng:activate-voice-control','caisheng:capture-voice-media'].includes(channel)||typeof handler!=='function'||voiceSurface.has(channel))throw Error('Invalid local media control');voiceSurface.set(channel,handler)},
+  onVoiceSurface(channel,handler){if(!['caisheng:activate-voice-control','caisheng:capture-voice-media','caisheng:transcribe-audio'].includes(channel)||typeof handler!=='function'||voiceSurface.has(channel))throw Error('Invalid local media control');voiceSurface.set(channel,handler)},
   order(event){host(event);panes.sync()},
   async refresh(event,id){host(event);if(id==='signal-main'){getRoot().webContents.reload();return {ok:true}}validated(id);
    return restartOwned(id)},

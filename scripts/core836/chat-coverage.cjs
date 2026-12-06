@@ -12,7 +12,8 @@ function htCopiedSpans(source,target,result) {
   if(!/^[a-z][a-z0-9\s,;:'’%-]*$/iu.test(body))continue;
   if(seen.has(line))continue;seen.add(line);
   const words=body.match(/[a-z]+(?:['’][a-z]+)?/giu)||[];
-  if(words.length<2||!(/\b(?:you|your|we|our|they|it|i|my|she|he|is|are|was|were|does|did|have|has|can|will|would|could|please)\b/iu.test(body)||/^(?:thank you|good morning|good night|take care)$/iu.test(body)))continue;
+  const directive=/^(?:bring|send|take|leave|pick up|drop off|check|keep|close|open|read|return|print|sign|collect|cancel|finish)\s+(?:the|a|an|this|that|these|those)\s+/iu.test(body) && words.length>=4;
+  if(words.length<2||!(directive||/\b(?:you|your|we|our|they|it|i|my|she|he|is|are|was|were|does|did|have|has|can|will|would|could|please)\b/iu.test(body)||/^(?:thank you|good morning|good night|take care)$/iu.test(body)))continue;
   if(words.length<4&&!/^(?:(?:i|you|we|they|it|he|she)\s+(?:agree|know|understand|see|can|will|do|am|are|is|was|were|did|have|need|want)\b|(?:are|can|do|did|will|would|could)\s+you\b|please\s+|thank you$|good (?:morning|night)$|take care$)/iu.test(body))continue;
   const pattern=body.replace(/[’']/gu,"['’]").replace(/\s+/gu,'\\s+');
   const rx=new RegExp("(?<![a-z'’])"+pattern+"(?![a-z'’])"+(/[.!?。！？]$/u.test(line)?'[.!?。！？]?':''),'giu');
@@ -22,7 +23,44 @@ function htCopiedSpans(source,target,result) {
  return unique;
 }
 function htCopiedSentence(source,target,result){return htCopiedSpans(source,target,result).length>0}
-function htBadChat(req,result){return req.purpose==='chat'&&htCopiedSentence(req.text,req.targetLanguage,result?.text)}
+// Narrow, complete English acknowledgements only. An actual qualification,
+ // address, quote, negation or follow-up sentence must go through the provider.
+function htAcknowledgement(source,target){
+ return /^zh(?:[-_]|$)/i.test(target||'zh-CN') && /^I (?:understand|get) (?:what you(?:['’]re| are) saying|what you mean|your point)[.!]?$/iu.test(String(source||'').trim());
+}
+function htAlteredAcknowledgement(src,target,out){
+ return htAcknowledgement(src,target) && typeof out==='string' && /师[父傅]|師[父傅]|老师|老師|陛下|主人|但是|可是|不过|不過|然而|但[，。…\s]|(?:…|\.{3})/u.test(out);
+}
+function htRestoreAcknowledgement(src,target,out){
+ return htAlteredAcknowledgement(src,target,out)?'我明白你的意思。':out;
+}
+// Reject identifiable extra output. Never erase Latin words on script alone.
+function htInvalidLiteral(source,target,out){
+ if(typeof source!=='string'||typeof out!=='string'||!out.trim())return false;
+ const norm=t=>t.normalize('NFKC').toLowerCase().replace(/’/gu,"'").replace(/\s+/gu,' ').trim();
+ const src=norm(source);
+ if(htAlteredAcknowledgement(source,target,out))return true;
+ const masked=out.replace(/```[\s\S]*?```|`[^`\n]*`|https?:\/\/[^\s<>]+|[\w.+-]+@[\w.-]+\.[a-z]{2,}/giu,' ');
+ // Both sides explicitly use percent notation: a changed value is unambiguous.
+ // Leave spelled-out and reformatted values to the translator.
+ const rates=s=>[...s.normalize('NFKC').matchAll(/(?<![\d.,+-])([+-]?\d+(?:[.,]\d+)?)\s*%/gu)].map(m=>Number(m[1].replace(',','.'))).sort((a,b)=>a-b);
+ const a=rates(source),b=rates(out);if(!/[.,]\d{3}\s*%/u.test(source+' '+out)&&a.length&&b.length===a.length&&a.some((n,i)=>n!==b[i]))return true;
+ if(!/^zh(?:[-_]|$)/i.test(target||'zh-CN'))return false;
+ // Full source as a separate line alongside Chinese is a bilingual echo, not
+ // a partially untranslated span: repairing it would duplicate the meaning.
+ if(!/\p{Script=Han}/u.test(source)&&/\p{Script=Han}/u.test(out)&&out.split(/\r?\n/u).some(line=>norm(line)===src)&&htCopiedSentence(source,target,out))return true;
+ for(const m of masked.matchAll(/(?:^|\n)\s*(English translation|Original text|Here is the translation|Translator['’]s note|Translation note)\s*[:：]/giu)){
+  if(!src.includes(norm(m[1])))return true;
+ }
+ // Foreign prose added by the service, e.g. "I hope this helps". A source
+ // occurrence is not novel. Titles and identifiers do not by themselves fail.
+ for(const m of masked.matchAll(/\b[A-Za-z]+(?:['’][a-z]+)?(?:[ \t]+[A-Za-z]+(?:['’][a-z]+)?){2,}\b/gu)){
+  const segment=norm(m[0]);if(src.includes(segment))continue;
+  if(/(?:^| )(?:i (?:am|will|hope|think|mean|can)|you (?:are|can|should|will)|we (?:are|will|can)|this (?:is|means)|here (?:is|are)|please (?:note|let)|let me know)(?: |$)/u.test(segment))return true;
+ }
+ return false;
+}
+function htBadChat(req,result){return htInvalidLiteral(req.text,req.targetLanguage,result?.text)||(req.purpose==='chat'&&htCopiedSentence(req.text,req.targetLanguage,result?.text))}
 async function htRepairCopied(req,text,translate){
  if(req.purpose!=='chat'||req.__coveragePart||!/[\p{Script=Han}]/u.test(text))return text;
  const spans=htCopiedSpans(req.text,req.targetLanguage,text);

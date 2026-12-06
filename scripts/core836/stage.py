@@ -1,6 +1,7 @@
 """Stage official Signal inputs separately; never overwrite a working 1.6.9 shell.
 Usage: python scripts/core836/stage.py /path/to/extracted/upstream/app
 """
+from platform_lock import load as platform_lock
 import argparse
 import hashlib
 import json
@@ -8,7 +9,7 @@ import pathlib
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-LOCK = json.loads((pathlib.Path(__file__).with_name('lock.json')).read_bytes())
+LOCK = platform_lock()
 
 
 def verified(path, expected, size=None):
