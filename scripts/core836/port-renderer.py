@@ -42,7 +42,7 @@ with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
     transformed+=b'\n'+preview+b'\n'
     for old,new in [(b'Math.max(12, Math.min(24, Number(config?.chatFontSize)',b'Math.max(6, Math.min(24, Number(config?.chatFontSize)'),
                     # This span is the shared Signal 8.36 body (plain text and rich runs).
-                    (b'(0,qb.jsxs)(`span`,{children:[e&&(0,qb.jsxs)(qb.Fragment',b'(0,qb.jsxs)(`span`,{className:(p===Hb.Timeline||p===Hb.Quote)?"haituo-signal-message-body":undefined,children:[e&&(0,qb.jsxs)(qb.Fragment'),
+                    (b'(0,PT.jsxs)(`span`,{children:[e&&(0,PT.jsxs)(PT.Fragment',b'(0,PT.jsxs)(`span`,{className:(p===AT.Timeline||p===AT.Quote)?"haituo-signal-message-body":undefined,children:[e&&(0,PT.jsxs)(PT.Fragment'),
                     (b'html body .module-message__text,html body .MessageText,html body .module-message-body__text{line-height:1.34!important;height:auto!important}${fontSize > 18 ? `html body .module-message__container--incoming:has(.module-message__text),html body .module-message__container--outgoing:has(.module-message__text){min-width:${Math.min(300, 160 + (fontSize - 18) * 18)}px!important;box-sizing:border-box!important}` : ``}',
                      b'html body .haituo-signal-message-body,html body .CaishengMessageTranslation__result{font-size:${fontSize}px!important;line-height:1.4!important}'),
                     (b'const size=Math.max(12,Math.min(24,Number(cfg.chatFontSize)||15));',b''),
