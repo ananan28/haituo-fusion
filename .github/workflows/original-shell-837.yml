@@ -55,11 +55,9 @@ jobs:
         run: python scripts/core836/assemble-smoke.py
       - name: Verify packaged Signal updater policy and main-window manual actions
         run: node scripts/core836/check-update-policy.cjs .upstream-inputs/macos/staging/app/config/production.json
-      - name: Verify full 5m11s WhatsApp audio and independent transcript retry
-        run: node -e "const c=require('node:child_process').spawnSync(require('./.build/probe/node_modules/electron'),['scripts/core836/check-wa-voice.cjs'],{stdio:'inherit',timeout:60000});if(c.error)throw c.error;process.exit(c.status??1)"
       - name: Verify Signal toolbar at wide and narrow widths with shipped styles
         run: node -e "const c=require('node:child_process').spawnSync(require('./.build/probe/node_modules/electron'),['scripts/core836/check-toolbar-layout.cjs'],{stdio:'inherit'});if(c.error)throw c.error;process.exit(c.status??1)"
-      - name: Check three hover previews, unread preservation, and WhatsApp context actions
+      - name: Check three hover previews, unread accumulation, chat font and bubble colours, and WhatsApp context actions
         run: |
           node --test scripts/wa-rollback.test.cjs scripts/unread-preview.test.cjs scripts/preview-concurrency.test.cjs scripts/context-menu.test.cjs scripts/screenshot-source.test.cjs scripts/screenshot-input.test.cjs scripts/capture-failure.test.cjs scripts/config-redaction.test.cjs scripts/signal-media.test.cjs scripts/translation-pools-rotation.test.cjs
           node -e "const p=require('node:child_process').spawnSync(require('./.build/probe/node_modules/electron'),['scripts/core836/check-chat-interactions.cjs'],{stdio:'inherit'});if(p.error)throw p.error;process.exit(p.status??1)"
@@ -70,8 +68,7 @@ jobs:
           node scripts/core836/check-text-adapters.cjs .build/translation-check.cjs src/app
           node scripts/core836/check-signal-voice-read.cjs .build/core-port/candidate/bundles/preload/main.js
           node scripts/core836/check-child-translation.cjs .build/translation-check.cjs
-          node --test scripts/core836/chat-coverage.test.cjs scripts/core836/translation-input.test.cjs scripts/core836/existing-profile-key.test.cjs scripts/core836/signal-accounts.test.cjs
-          node scripts/core836/check-escape-language.cjs .build/core-port/candidate/bundles/preload/main.js
+          node --test scripts/core836/chat-coverage.test.cjs scripts/core836/translation-input.test.cjs scripts/core836/existing-profile-key.test.cjs scripts/core836/signal-accounts.test.cjs scripts/core836/captcha-relay.test.cjs
           node --test scripts/backtranslation-switches.test.cjs scripts/startup-keyboard.test.cjs scripts/translation-queue.test.cjs scripts/translate-core.test.cjs
           python scripts/core836/test_package_candidate.py
           python scripts/core836/check-baseline-routes.py

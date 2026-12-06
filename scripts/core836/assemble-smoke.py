@@ -1,6 +1,6 @@
 """Prepare a throwaway full Signal application for a native startup probe; no installers."""
 from platform_lock import load as platform_lock
-import hashlib,json,os,pathlib,runpy,shutil,sys
+import hashlib,json,os,pathlib,re,runpy,shutil,sys
 ROOT=pathlib.Path(__file__).resolve().parents[2]
 donor=ROOT/'.upstream-inputs'
 tools=runpy.run_path(str(donor/'scripts/build.py'))
@@ -63,7 +63,15 @@ shutil.copy2(base/'stylesheets/haituo-layout.css',app/'stylesheets/haituo-layout
 css=(base/'stylesheets/manifest.css').read_bytes()
 start=b'.CaishengPlatformShell{display:flex;flex-direction:column;height:100vh'
 assert css.count(start)==1
-with (app/'stylesheets/manifest.css').open('ab') as cssout:cssout.write(b'\n'+css[css.index(start):])
+# The 1.6.9 stylesheet is Signal 8.29 with our own rules in two regions: the composer and
+# login block sits ahead of the platform shell, the shell tail behind it. Only rules naming
+# a Haituo class may cross into the 8.37 stylesheet; Signal owns everything between them.
+text=css.decode('utf-8')
+head=text[:text.index(start.decode())]
+assert not [m for m in re.finditer(r'@media[^{}]*\{[^{}]*\.Caisheng',head)],'Haituo rule nested in a media query'
+ours=''.join(m.group(0) for m in re.finditer(r'[^{};]*\.Caisheng[^{};]*\{[^}]*\}',head))
+assert '.CaishengComposerTranslator__toolbar,.CaishengComposerTranslator__settings{display:flex' in ours
+with (app/'stylesheets/manifest.css').open('ab') as cssout:cssout.write(b'\n'+ours.encode('utf-8')+b'\n'+css[css.index(start):])
 for f in (base/'images').glob('haituo*'):
  if f.is_file():shutil.copy2(f,app/'images'/f.name)
 cache=app/'preload.bundle.cache'
