@@ -17,9 +17,18 @@ function witness(stage){
  if(stage==='old-closed'){before=raw;previousState=states}
 }
 function macPid(exe){
- const out=cp.spawnSync('/bin/ps',['-axww','-o','pid=,comm='],{encoding:'utf8'});
- const row=(out.stdout||'').split('\n').map(l=>/^\s*(\d+)\s+(.+)$/.exec(l)).find(m=>m&&m[2]===exe);
- return row?Number(row[1]):null;
+ // Identify the installed executable by its open Mach-O file, not ps display text.
+ // LaunchServices can canonicalize /var to /private/var or change argv[0].
+ const file=fs.realpathSync(exe);
+ const out=cp.spawnSync('/usr/sbin/lsof',['-nP','-a','-d','txt','-t',file],{encoding:'utf8',timeout:5000});
+ const ids=[...new Set((out.stdout||'').split(/\s+/).filter(x=>/^[1-9]\d*$/.test(x)).map(Number))];
+ if(ids.length===1)return ids[0];
+ if(ids.length>1){
+  const listener=cp.spawnSync('/usr/sbin/lsof',['-nP','-a','-p',ids.join(','),'-iTCP:19347','-sTCP:LISTEN','-t'],{encoding:'utf8',timeout:5000});
+  const owners=[...new Set((listener.stdout||'').trim().split(/\s+/).map(Number).filter(x=>ids.includes(x)))];
+  if(owners.length===1)return owners[0];
+ }
+ return null;
 }
 let oldDb;
 function databaseIdentity(pid){
@@ -59,7 +68,8 @@ async function phase(dir,version,readOnly=false){
   stage="wait-preload";const ctx=await until(()=>client.ownContext(),45000,'Installed preload unavailable');
   const ev=async expr=>{const r=await client.rpc('Runtime.evaluate',{contextId:ctx,expression:expr,awaitPromise:true,returnByValue:true});assert.ok(!r.exceptionDetails,'Renderer call failed');return r.result.value};
   if(mac){
-   stage="verify-open-database";const db=await until(()=>{const pid=macPid(exe);return pid&&databaseIdentity(pid)},15000,'Installed app did not open its encrypted profile database');
+   stage="identify-installed-process";const pid=await until(()=>macPid(exe),10000,'Cannot identify the installed Mach-O process');
+   stage="verify-open-database";const db=await until(()=>databaseIdentity(pid),15000,'Installed app did not open its encrypted profile database');
    if(!oldDb){assert(version===oldVersion&&!readOnly);oldDb=db}else assert.equal(db,oldDb,'Upgrade opened a different database file');
   }
   stage="write-or-read-settings";
