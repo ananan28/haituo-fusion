@@ -118,7 +118,7 @@ module.exports=function accounts(E,dependencies,makePanes){
  }
  return {backend,noteCoreRestart(){if(backend)wantsCoreRestart=true},coreExitCode:fallback=>backend&&wantsCoreRestart?CORE_RESTART:fallback,windowOptions:g=>backend?{...g,show:false,skipTaskbar:true,focusable:false,hiddenInMissionControl:true}:g,guardedSync,translationOrigin:ev=>backend&&delegatedTranslation.has(ev)?entry():null,
   setTranslationSync(sync){translationSync=sync},
-  onVoiceSurface(channel,handler){if(!['caisheng:activate-voice-control','caisheng:capture-voice-media'].includes(channel)||typeof handler!=='function'||voiceSurface.has(channel))throw Error('Invalid local media control');voiceSurface.set(channel,handler)},
+  onVoiceSurface(channel,handler){if(!['caisheng:activate-voice-control','caisheng:capture-voice-media','caisheng:transcribe-audio'].includes(channel)||typeof handler!=='function'||voiceSurface.has(channel))throw Error('Invalid local media control');voiceSurface.set(channel,handler)},
   order(event){host(event);panes.sync()},
   async refresh(event,id){host(event);if(id==='signal-main'){getRoot().webContents.reload();return {ok:true}}validated(id);
    return restartOwned(id)},
