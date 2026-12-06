@@ -150,6 +150,35 @@ jobs:
           npm install --prefix .build/probe electron@45.4.1 react@19.1.0 react-dom@19.1.0 --no-audit --no-fund
           node -e "const cp=require('node:child_process'),p=require('node:path');const r=cp.spawnSync(require('./.build/probe/node_modules/electron'),['scripts/core836/native-shell-probe.cjs','--live-whatsapp'],{stdio:'inherit',env:{...process.env,PROBE_MODULES:p.resolve('.build/probe/node_modules')}});if(r.error)throw r.error;process.exit(r.status??1)"
 
+  upgrade189:
+    name: In-place upgrade from shipped 1.8.9 (${{ matrix.os }})
+    needs: [shell, whatsapp]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+      - uses: actions/download-artifact@v4
+        with:
+          name: Haituo-1.8.10-packaged-${{ runner.os }}-${{ github.sha }}
+          path: .build/core836-final
+      - uses: actions/download-artifact@v4
+        with:
+          name: Haituo-1.8.9-candidate-${{ runner.os }}-7f13b8d0c8f7af604273aecdba018d92189bcbe5
+          run-id: 47606876444
+          github-token: ${{ github.token }}
+          path: .build/old185
+      - name: Install 1.8.9 then overwrite with candidate and verify persisted settings
+        env:
+          HAITUO_UPGRADE_FROM: 1.8.9
+        run: node scripts/core836/overwrite-185.cjs
+
   upgrade:
     name: In-place upgrade from shipped 1.8.5 (${{ matrix.os }})
     needs: [shell, whatsapp]
@@ -176,6 +205,18 @@ jobs:
           path: .build/old185
       - name: Install 1.8.5 then overwrite with candidate and verify persisted settings
         run: node scripts/core836/overwrite-185.cjs
+
+  verified:
+    needs: [upgrade, upgrade189]
+    strategy:
+      matrix:
+        os: [macos-15, windows-2022]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Haituo-1.8.10-packaged-${{ runner.os }}-${{ github.sha }}
+          path: .build/core836-final
       - name: Supply native-tested candidate installer and matching source (no website publication)
         if: success()
         uses: actions/upload-artifact@v4

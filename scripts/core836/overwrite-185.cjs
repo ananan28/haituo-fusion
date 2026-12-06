@@ -5,7 +5,8 @@ if(process.env.GITHUB_ACTIONS!=='true'||process.env.RUNNER_ENVIRONMENT!=='github
 const cwd=process.cwd(),root=fs.mkdtempSync(path.join(os.tmpdir(),'ht-inplace-')),mac=process.platform==='darwin',dest=path.join(root,'product');
 const sleep=n=>new Promise(r=>setTimeout(r,n)),run=(cmd,args)=>cp.execFileSync(cmd,args,{stdio:'inherit',timeout:240000});
 fs.mkdirSync(dest);const tokens=crypto.randomBytes(18).toString('hex');
-let before,previousState;
+const oldVersion=process.env.HAITUO_UPGRADE_FROM||'1.8.5',oldCommits={'1.8.5':'895e52437a9da85473129561215f3c1f583fb134','1.8.9':'7f13b8d0c8f7af604273aecdba018d92189bcbe5'};
+assert(Object.hasOwn(oldCommits,oldVersion));let before,previousState;
 function witness(stage){
  const data=mac?path.join(os.homedir(),'Library','Application Support'):process.env.APPDATA;
  const file=path.join(data,'Haituo','translation-settings.json');
@@ -18,7 +19,7 @@ function witness(stage){
 async function phase(dir,version,readOnly=false){
  const meta=JSON.parse(fs.readFileSync(path.join(dir,'candidate.json'))),file=path.join(dir,meta.installer);
  assert.equal(meta.version,version);assert.equal(crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex'),meta.sha256);
- if(version==='1.8.5')assert.equal(meta.commit,'895e52437a9da85473129561215f3c1f583fb134');
+ if(version===oldVersion)assert.equal(meta.commit,oldCommits[oldVersion]);
  let exe;if(readOnly){exe=mac?require('./boot-smoke.cjs').resolveRuntime(path.join(dest,'海拓.app'),'darwin').binary:path.join(dest,'海拓.exe')}else if(mac){
   const mnt=fs.mkdtempSync(path.join(root,'mnt'));run('hdiutil',['attach','-readonly','-nobrowse','-mountpoint',mnt,file]);
   const bundle=path.join(dest,'海拓.app');try{if(fs.existsSync(bundle))fs.renameSync(bundle,path.join(root,'previous.app'));run('ditto',[path.join(mnt,'海拓.app'),bundle])}finally{run('hdiutil',['detach',mnt])}
@@ -31,7 +32,7 @@ async function phase(dir,version,readOnly=false){
   const page=await until(async()=>{try{return (await listing())[0]}catch{return null}},90000,'Installed app did not open');console.log('Main page ready',version);const client=await connect(page);
   const ctx=await until(()=>client.ownContext(),45000,'Installed preload unavailable');
   const ev=async expr=>{const r=await client.rpc('Runtime.evaluate',{contextId:ctx,expression:expr,awaitPromise:true,returnByValue:true});assert.ok(!r.exceptionDetails,'Renderer call failed');return r.result.value};
-  if(version==='1.8.5'&&!readOnly){
+  if(version===oldVersion&&!readOnly){
     assert.equal((await ev('window.SignalContext.caishengSetTranslationConfig('+JSON.stringify({chatFontSize:18,incomingBubbleLinked:false,incomingBubbleColor:'#124569',outgoingBubbleColor:'#652431',groqApiKey:tokens})+')')).ok,true);
     await ev('localStorage.setItem("ht-inplace-fixture","present")');
   }
@@ -39,10 +40,10 @@ async function phase(dir,version,readOnly=false){
   assert.equal(await ev('localStorage.getItem("ht-inplace-fixture")'),'present');await ev("setTimeout(()=>window.IPC.shutdown(),25);true");close();
   for(let i=0;!done&&i<200;i++)await sleep(100);
   assert.ok(done,'Normal app Quit did not finish before update');
-  witness(version==='1.8.5'?'old-closed':'new-closed');console.log(version,'installed in same directory: original settings and browser storage readable');
+  witness(version===oldVersion?'old-closed':'new-closed');console.log(version,'installed in same directory: original settings and browser storage readable');
  }finally{
   require('./signals-native.cjs').close();if(!done){if(mac)proc.kill('SIGTERM');else cp.spawnSync('taskkill',['/PID',String(proc.pid),'/T','/F'],{stdio:'ignore'});}
   for(let i=0;!done&&i<100;i++)await sleep(100);if(!done){proc.kill('SIGKILL');throw Error('Installed app did not exit')}
  }
 }
-(async()=>{await phase(path.join(cwd,'.build/old185'),'1.8.5');await phase(path.join(cwd,'.build/old185'),'1.8.5',true);await phase(path.join(cwd,'.build/core836-final'),'1.8.10')})().catch(e=>{console.error(e.message);process.exitCode=1});
+(async()=>{await phase(path.join(cwd,'.build/old185'),oldVersion);await phase(path.join(cwd,'.build/old185'),oldVersion,true);await phase(path.join(cwd,'.build/core836-final'),'1.8.10')})().catch(e=>{console.error(e.message);process.exitCode=1});

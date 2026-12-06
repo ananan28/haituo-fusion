@@ -18,3 +18,10 @@ for(const platform of ['win32','darwin'])test('read existing credentials without
   mustStop(()=>testKey({},()=>{}));assert.deepEqual(fs.readFileSync(db),marker);
  }finally{fs.rmSync(dir,{recursive:true,force:true})}
 });
+test('Mac retries only after consent, only once, and never replaces the old ciphertext',()=>{
+ const a='af'.repeat(32),cfg=Object.freeze({encryptedKey:'abcd'}),ro={statSync:()=>({size:128,isFile:()=>true})};
+ function probe(retry,second){let calls=0,prompts=0;const go=()=>key('darwin','/fixture',n=>cfg[n],{decryptString(data){assert.equal(data.toString('hex'),cfg.encryptedKey);if(++calls===2&&second)return a;throw Error('OS refused')}},ro,path,()=>{prompts++;return retry});
+ if(second&&retry)assert.equal(go(),a);else assert.throws(go,e=>e.stage==='KEY_UNLOCK');
+ assert.equal(calls,retry?2:1);assert.equal(prompts,1)}
+ probe(false,false);probe(true,false);probe(true,true)
+});
