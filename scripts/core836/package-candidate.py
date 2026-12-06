@@ -23,7 +23,7 @@ APP = INPUT / 'macos/staging/app'
 CAND = ROOT / '.build/core-port/candidate'
 OUT = ROOT / '.build/core836-final'
 DONOR = '9915aa5b18c20661e57eaa914b3f0bbda5064879'
-VERSION = '1.8.10'
+VERSION = '1.9.1'
 CORE = '8.37.0'
 ELEC = '45.4.1'
 LOCK = platform_lock()
@@ -217,6 +217,8 @@ def build(source):
     # The pinned functions here package an existing directory. NEVER call prepare() again:
     # doing so would silently swap the adapted candidate back to the donor shell.
     api=runpy.run_path(str(INPUT/'scripts/build.py'))
+    require(LOCK['signal']==CORE=='8.37.0' and LOCK['officialCommit']=='e94e95ec9507b91625ef7ea211331042af35ad6d', 'Wrong official Signal stable source')
+    require(LOCK['base']=='acba10a49ebf7039f22a631a29417d5ff8862da8', 'Wrong original interface baseline')
     require(LOCK['electron']==ELEC,'Wrong Electron pin')
     api['CFG']['tools']['electron']=ELEC
     if target=='macos':
