@@ -4,7 +4,9 @@ const {listing,connect,until,close}=require('./signals-native.cjs');
 (async()=>{
  const [row]=await listing(),host=await connect(row),ctx=await until(()=>host.ownContext(),20000,'Host IPC unavailable');
  const config={};
- async function call(page,contextId,method,args){const r=await page.rpc('Runtime.evaluate',{contextId,expression:'(async()=>{try{return await window.SignalContext.'+method+'('+JSON.stringify(args)+')}catch(e){const m=String(e?.message||e);return {diagnostics:[...m.matchAll(/(?:HTTP[ :]*[1-5]\\d\\d|429|403|503|timeout|timed out|ENOTFOUND|ECONNRESET|ERR_[A-Z_]+|fetch failed|请求超时|请求失败|认证|速率|额度|整句未翻译|无关内容|近似匹配|未返回译文|未配置|服务拒绝|切换翻译服务|No handler registered|Signal account request failed|Invalid translation sender)/gi)].map(x=>x[0]).slice(0,12)}}})()',awaitPromise:true,returnByValue:true},80000);if(r.exceptionDetails)throw Error(method+' failed; see sanitized transport status');return r.result?.value}
+ function redact(value){return String(value).replace(/https?:[^\s]+|[A-Za-z0-9_=\/-]{24,}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}/gi,'[redacted]').slice(0,400)}
+
+ async function call(page,contextId,method,args){const r=await page.rpc('Runtime.evaluate',{contextId,expression:'(async()=>{try{return await window.SignalContext.'+method+'('+JSON.stringify(args)+')}catch(e){const m=String(e?.message||e);return {diagnostics:('+redact.toString()+')(m)}}})()',awaitPromise:true,returnByValue:true},80000);if(r.exceptionDetails)throw Error(method+' failed; see sanitized transport status');return r.result?.value}
  let failures=0;
  const phrases=require('./live-phrases.json');for(const provider of ['google-free']){
  const entry={enabled:true,provider,...(provider==='openai'?{endpoint:process.env.TEST_PROXY_ENDPOINT,model:'gpt-4.1-mini',apiKey:process.env.TEST_PROXY_TOKEN}:{})};
