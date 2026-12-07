@@ -51,16 +51,34 @@ function compareInstalledIdentity(oldApp,newApp){
   const result=cp.spawnSync('/usr/bin/codesign',['-d','--verbose=4','-r-',bundle],{encoding:'utf8',timeout:5000});
   assert.equal(result.status,0,'Cannot inspect installed signing identity');
   const info=(result.stdout||'')+'\n'+(result.stderr||'');
-  const dr=info.match(/^designated => (.+)$/m)?.[1]?.trim();assert(dr,'Missing designated requirement');
   const plist=cp.spawnSync('/usr/bin/plutil',['-convert','json','-o','-',path.join(bundle,'Contents/Info.plist')],{encoding:'utf8'});
   assert.equal(plist.status,0,'Cannot inspect installed bundle identity');
-  return {dr,adhoc:/^Signature=adhoc$/m.test(info),team:info.match(/^TeamIdentifier=(.*)$/m)?.[1],props:JSON.parse(plist.stdout)};
+  return {adhoc:/^Signature=adhoc$/m.test(info),team:info.match(/^TeamIdentifier=(.*)$/m)?.[1],props:JSON.parse(plist.stdout)};
  }
  const old=inspect(oldApp),next=inspect(newApp);
- const meets=bundle=>cp.spawnSync('/usr/bin/codesign',['--verify','-R', '='+old.dr,bundle],{encoding:'utf8',timeout:10000}).status;
- assert.equal(meets(oldApp),0,'Old installation must satisfy its own signing requirement');
- const status=meets(newApp);assert(Number.isInteger(status),'Could not compare installed requirements');
- console.log('Installed identity comparison',JSON.stringify({oldAdHoc:old.adhoc,newAdHoc:next.adhoc,teamEqual:old.team===next.team,newMeetsOldRequirement:status===0,requirementEqual:old.dr===next.dr,plistEqual:Object.fromEntries(['CFBundleIdentifier','CFBundleExecutable','CFBundleName','CFBundleDisplayName','CrProductDirName'].map(k=>[k,old.props[k]===next.props[k]]))}));
+ // Ask Security.framework for the effective requirement, including implicit ad-hoc ones.
+ const program=`
+import Foundation
+import Security
+func checked(_ s: OSStatus) { if s != errSecSuccess { fputs("Security.framework status "+String(s)+"\\n", stderr); exit(1) } }
+let flags = SecCSFlags(rawValue: 0)
+func inspectCode(_ path: String) -> (SecStaticCode, SecRequirement) {
+ var code: SecStaticCode?
+ checked(SecStaticCodeCreateWithPath(URL(fileURLWithPath:path) as CFURL,flags,&code))
+ var requirement: SecRequirement?
+ checked(SecCodeCopyDesignatedRequirement(code!,flags,&requirement))
+ checked(SecStaticCodeCheckValidity(code!,flags,requirement!))
+ return (code!,requirement!)
+}
+let old=inspectCode(CommandLine.arguments[1]), new=inspectCode(CommandLine.arguments[2])
+let status=SecStaticCodeCheckValidity(new.0,flags,old.1)
+if status != errSecCSReqFailed { checked(status) }
+print(status == errSecSuccess ? "match" : "different")
+`;
+ const check=cp.spawnSync('/usr/bin/swift',['-',oldApp,newApp],{input:program,encoding:'utf8',timeout:90000});
+ assert.equal(check.status,0,'Native signing requirement check failed: '+String(check.stderr||'').slice(-500));
+ const comparison=check.stdout.trim();assert(['match','different'].includes(comparison),'Unreadable signing requirement result');
+ console.log('Installed identity comparison',JSON.stringify({oldAdHoc:old.adhoc,newAdHoc:next.adhoc,teamEqual:old.team===next.team,newMeetsOldRequirement:comparison==='match',plistEqual:Object.fromEntries(['CFBundleIdentifier','CFBundleExecutable','CFBundleName','CFBundleDisplayName','CrProductDirName'].map(k=>[k,old.props[k]===next.props[k]]))}));
 }
 async function phase(dir,version,readOnly=false){
  const meta=JSON.parse(fs.readFileSync(path.join(dir,'candidate.json'))),file=path.join(dir,meta.installer);
