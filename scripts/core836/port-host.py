@@ -14,7 +14,7 @@ from port_shell import between, ROOT, BASE, HERE
 rel='bundles/main.js'
 old=subprocess.check_output(['git','show',BASE+':src/app/'+rel],cwd=ROOT)
 cfg=json.loads((HERE/'lock.json').read_bytes())
-raw=(ROOT/'.build/core-port/8.37.0'/rel).read_bytes()
+raw=(ROOT/'.build/core-port'/cfg['signal']/rel).read_bytes()
 size,digest=cfg['upstream'][rel]
 if len(raw)!=size or hashlib.sha256(raw).hexdigest()!=digest:raise SystemExit('Unverified upstream main')
 handlers=between(old,b'    function haituoMediaPermissionHandler(',b'    Z.webContents.on(`will-attach-webview`, haituoAttachWebviewHandler)')
