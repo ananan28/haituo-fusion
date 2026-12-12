@@ -131,6 +131,10 @@ def module():
         elif not (b'function '+name.encode()+b'(' in bit[:110]):
             raise ValueError('translation declaration changed: '+name)
         if name=='$p':
+            # Startup publishes a new revision without rewriting protected storage.
+            # Return that same revision on every read, including retry/status reads.
+            read=b'const e = haituoProtectedRead(Qp, {});'
+            bit=replace_one(bit,read,read+b'\n    if(HaituoConfigVersion>0)e.__v=Math.max(HaituoConfigVersion,Number(e.__v)||0);')
             bit=replace_one(bit,b'e.screenshotEnabled=false;e.screenshotCopyEnabled=false;',b'if(typeof e.screenshotEnabled!=="boolean")e.screenshotEnabled=false;if(typeof e.screenshotCopyEnabled!=="boolean")e.screenshotCopyEnabled=false;')
         if name=='haituoApplyTranslationConfig':
             bit=replace_one(bit,b'_nativeAppearanceV1111: true,',b'_nativeAppearanceV1111: true,_screenshotDefaultsV144:true,')
@@ -283,10 +287,24 @@ def render(linked):
     one(b'const key=JSON.stringify([config.autoTranslateIncoming!==false,config.backTranslationEnabled!==false,config.groupBackTranslationEnabled!==false]);',b'const key=JSON.stringify([config.autoTranslateIncoming!==false,config.backTranslationEnabled!==false,config.groupBackTranslationEnabled!==false,config.myLanguage||"zh",config.__v||0]);')
     # Serialize inline checkbox writes. An ACK must never restore the full stale
     # form snapshot: it can arrive after the authoritative config broadcast.
-    one(b'window.SignalContext.caishengIsChildProfile && window.SignalContext.caishengGetTranslationConfig().then(e => {',b'window.SignalContext.caishengIsChildProfile && window.SignalContext.caishengGetTranslationConfig().then(e => {if(Number.isSafeInteger(e?.__v)&&e.__v<x_().__v)return;')
+    one(b'window.SignalContext.caishengIsChildProfile && window.SignalContext.caishengGetTranslationConfig().then(e => {',b'window.SignalContext.caishengGetTranslationConfig().then(e => {if(Number.isSafeInteger(e?.__v)&&e.__v<Pve.__v)return;')
     one(b'const next=haituoRedactConfigSecrets({ ...cur, ...cfg });',b'if(Number.isSafeInteger(cfg?.__v)&&cfg.__v<cur.__v)return;const next=haituoRedactConfigSecrets({ ...cur, ...cfg });')
-    one(b'let t = { ...e, openAIModel: e.model ?? Pve.openAIModel,',b'if(Number.isSafeInteger(e.__v)&&e.__v<x_().__v)return;let t = { ...e, openAIModel: e.model ?? Pve.openAIModel,')
+    one(b'let t = { ...e, openAIModel: e.model ?? Pve.openAIModel,',b'if(Number.isSafeInteger(e.__v)&&e.__v<Pve.__v)return;let t = { ...e, openAIModel: e.model ?? Pve.openAIModel,')
     one(b'h(t), kve(t, e).then(', b'h(t);const write=()=>haituoCheckedConfigSet(e);const op=(window.__htSwitchWrites||Promise.resolve()).then(write);window.__htSwitchWrites=op.catch(()=>{});op.then(')
+    # Q receives only independently editable fields. Never replay a full form
+    # (including model lists and secrets) on each slider or color input.
+    one(b'h(t), kve(t).then(', b"""h(t);
+            // Dragging can generate hundreds of changes while the protected
+            // settings file is being written. Merge pending edits, last value wins.
+            const pending=window.__htPendingFields||={};
+            Object.assign(pending,e);
+            if(pending.__scheduled)return;
+            Object.defineProperty(pending,"__scheduled",{value:true});
+            const write=()=>{window.__htPendingFields=null;return haituoCheckedConfigSet({...pending})};
+            const op=(window.__htSwitchWrites||Promise.resolve()).then(write);
+            window.__htSwitchWrites=op.catch(()=>{});op.then(""")
+    one(b'if (!stopped) h(current => ({ ...current, ...cfg,',b'if (!stopped) h(current => cfg.__v<current.__v ? current : ({ ...current, ...cfg,')
+    one(b'h(current => ({ ...current, ...next }));',b'h(current => next.__v<current.__v ? current : ({ ...current, ...next }));')
     inputjs=(HERE/'translation-input.cjs').read_bytes()
     if inputjs.count(b'module.exports=function bindTranslationInput')!=1:raise ValueError('changed input adapter')
     inputjs=inputjs[inputjs.index(b'function bindTranslationInput'):].rstrip(b';\n')

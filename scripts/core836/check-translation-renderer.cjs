@@ -7,7 +7,7 @@ assert(start>0&&end>start);const scope=text.slice(start+prefix.length,end);
 const filename=path.resolve(__dirname,'../../src/app/bundles/preload/__translationui.cjs'),f=new Module(filename,module);f.filename=filename;f.paths=Module._nodeModulePaths(path.dirname(filename));
 f._compile('let htRenderMessage169,htComposer169,htSettings169,htTranslate169,htBindInput169;module.exports=(a,b)=>{('+scope+')(a,b);return {message:htRenderMessage169,composer:htComposer169,settings:htSettings169}}',filename);
 let data={autoTranslateIncoming:true,groupBackTranslationEnabled:true,backTranslationEnabled:true};let kind='incoming',group=false,requests=0;
-const signal={caishengIsChildProfile:false,caishengOnTranslationConfig(){},caishengTranslate(){requests++;throw Error('unexpected provider lookup');}};
+const signal={caishengIsChildProfile:false,async caishengGetTranslationConfig(){return {...data}},caishengOnTranslationConfig(){},caishengTranslate(){requests++;throw Error('unexpected provider lookup');}};
 global.window={SignalContext:signal,addEventListener(){},dispatchEvent(){},Event,MessageCache:{getById:id=>({get:k=>({conversationId:'synthetic',type:kind,haituoLocalTranslations:{version:1,entries:{'zh-CN':{source:'Mock incoming text',text:'已有译文'}}}}[k])})},ConversationController:{get:()=>({get:()=>group?'group':'private'})}};
 global.localStorage={getItem:()=>JSON.stringify(data),setItem:()=>{}};global.MutationObserver=class { observe(){} };global.document={documentElement:{},getElementById:()=>null,querySelectorAll:()=>[],addEventListener(){}};
 const jsx=(type,props)=>({type,props}),runtime={jsx,jsxs:jsx,Fragment:'fragment'};
@@ -34,3 +34,22 @@ async function toolbar(){
 }
 toolbar().catch(e=>{console.error(e);process.exitCode=1});
 console.log('Generated Signal 8.36 React mount: direction/group settings, existing translation synchronous in original message, quote exclusion and original composer verified with synthetic props.');
+
+// Run the emitted settings handler with a slow first save and rapid input.
+async function verifyFieldWrites(){
+ const start=text.indexOf('function Q(e) {'),end=text.indexOf('async function P()',start);
+ assert(start>0&&end>start);
+ const writes=[],state={},stale={__v:2,translationPools:{primary:[]}};
+ let release;
+ const gate=new Promise(resolve=>{release=resolve});
+ const update=Function('window','x_','m','h','haituoCheckedConfigSet','_',text.slice(start,end)+';return Q')(
+   state,()=>stale,stale,()=>{},async patch=>{writes.push(patch);await gate},assertion);
+ function assertion(msg){assert(!msg.includes('Error'))}
+ update({chatFontSize:6});await Promise.resolve();
+ for(let size=7;size<=24;size++)update({chatFontSize:size});
+ update({outgoingBubbleColor:'#123456'});release();
+ await state.__htSwitchWrites;
+ assert.deepEqual(writes,[{chatFontSize:6},{chatFontSize:24,outgoingBubbleColor:'#123456'}]);
+ console.log('Rapid appearance edits coalesced without stale version or model fields.');
+}
+verifyFieldWrites().catch(err=>{console.error(err);process.exitCode=1});

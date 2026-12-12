@@ -32,6 +32,10 @@ def extend(factory):
     settings=replace(settings,b'function collect(){',b"for(const k of "+keys+b"){form.elements[k].onchange=()=>{const patch=Object.fromEntries("+keys+b".map(name=>[name,form.elements[name].checked]));location.href='haituo-settings://policy?value='+encodeURIComponent(JSON.stringify(patch))}}function collect(){")
     settings=replace(settings,b'const patch=action==="preview"?',b'const patch=action==="policy"?Object.fromEntries('+keys+b'.filter(k=>typeof payload[k]==="boolean").map(k=>[k,payload[k]])):action==="preview"?')
     settings=replace(settings,b'}), place();haituoSettingsVisibility',b'});caishengSettingsWindow.webContents.setWindowOpenHandler(()=>({action:"deny"}));place();haituoSettingsVisibility')
+    # A long-lived dialog must not resubmit old model pools on Save.
+    # Compare normalized form values (including disabled and masked fields).
+    settings=replace(settings,b"form.onsubmit=e=>",b"const initialForm=collect();form.onsubmit=e=>")
+    settings=replace(settings,b")):all;location.href=",b")):Object.fromEntries(Object.entries(all).filter(([key,value])=>JSON.stringify(value)!==JSON.stringify(initialForm[key])));location.href=")
     # Reuse 1.6.9's typed confirmation dialog and platform-specific uninstall entry.
     uninstall=between(src,b"p.ipcMain.handle('haituo:uninstall',async event=>{",b"p.ipcMain.handle('haituo:start-screenshot'")
     uninstall=replace(uninstall,b"Jp(event.senderFrame?.url||'');",b"verifyDesktop(event);const Z=deps.getRoot(),$=p.app.getAppPath(),c=require('node:child_process');")

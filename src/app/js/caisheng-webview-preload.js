@@ -175,8 +175,8 @@ function applyChatColor() {
     forceWhatsAppDarkTheme();
     let style = document.getElementById("haituo-native-message-appearance");
     if (!style) {style=document.createElement("style");style.id="haituo-native-message-appearance";(document.head||document.documentElement).append(style);}
-    const text = '#main .selectable-text,#main [data-testid="selectable-text"],#main [data-testid="msg-text"],#main [data-testid="conversation-text"],.haituo-wa-message-translation,.haituo-voice-result';
-    const size=Math.max(12,Math.min(24,Number(settings.chatFontSize)||15));
+    const text = '#main .selectable-text,#main [data-testid="selectable-text"],#main [data-testid="msg-text"],#main [data-testid="conversation-text"],#main :is(.selectable-text,[data-testid="msg-text"]) span[dir],.haituo-wa-message-translation,.haituo-voice-result';
+    const size=Math.max(6,Math.min(24,Number(settings.chatFontSize)||15));
     let css=`${text}{font-size:${size}px!important;line-height:1.4!important}`;
     if (/^#[0-9a-f]{6}$/i.test(settings.chatTextColor||"")) css+=`${text},#main .selectable-text *,#main [data-testid="selectable-text"] *{color:${settings.chatTextColor}!important;-webkit-text-fill-color:${settings.chatTextColor}!important}`;
     for (const [direction,color] of [["incoming",settings.incomingBubbleColor],["outgoing",settings.outgoingBubbleColor]]) {
@@ -203,6 +203,7 @@ function applyTranslatorTheme() {
 
 ipcRenderer.on("caisheng:translation-config-changed", (event, next) => {
     if (next && "object" == typeof next) {
+        if (next.__v < settings.__v) return;
         const localHidden = settings.hideTranslationBox, localBlock = settings.blockChineseOutgoing;
         settings = { ...settings, ...next, ...haituoPendingValues() };
         settings.chatTextGradientIndex = 0;
@@ -231,6 +232,7 @@ async function refreshSettings() {
     try {
         const wasHidden = !!settings.hideTranslationBox;
         const e = await ipcRenderer.invoke("caisheng:get-translation-config");
+        if (e?.__v < settings.__v) return;
         e && "object" == typeof e && (settings = {
             ...settings,
             ...e, ...haituoPendingValues()
