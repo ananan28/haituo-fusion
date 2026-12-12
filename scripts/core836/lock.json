@@ -1,18 +1,22 @@
 {
   "base": "acba10a49ebf7039f22a631a29417d5ff8862da8",
-  "signal": "8.37.0",
+  "signal": "8.38.0",
   "upstream": {
-    "bundles/chunks/AxoButton.dom-CK5tE13c.js": [
+    "bundles/chunks/AxoButton.dom-CY7dq8aJ.js": [
       32033,
-      "a773c7c41f3db280a738262420a9e2a0c3e80f44799835f5e0bd126e1e22dffd"
+      "d6dc13bea3ebea1e8229e2e6beb640b85e999acb972d6f553d8dfdb04c9a631b"
     ],
-    "bundles/chunks/Button.dom-m8_GCkeS.js": [
-      40339,
-      "b5e3954fb93ad62b28506a6694f381ac8e09207788143587aa646ed43d8694c8"
+    "bundles/chunks/AxoTheme.dom-D02aOe98.js": [
+      780,
+      "7f65d70a8bfb9407cac0762ca3dd4fa2ee5c43b1b23e94c151c573e4e710872e"
     ],
-    "bundles/chunks/Reactions.std-3cmCJjnC.js": [
-      119392,
-      "3ef8f29d69531d4a026b4fa897af4b579b1a8ce9abe48505a6c268783f1a865a"
+    "bundles/chunks/Button.dom-CWTfcdgw.js": [
+      40324,
+      "40e413196f6c306b2ba7721ed546250ddd73dd41aa87f78a17286aecbd315b2f"
+    ],
+    "bundles/chunks/Reactions.std-DRldriPD.js": [
+      119464,
+      "2fe895ad59667c312c304b10c6aa9f828be1f4b3c11b4266663ea42f664ca7c3"
     ],
     "bundles/chunks/chunk-DzJ5_V0X.js": [
       1340,
@@ -30,33 +34,33 @@
       82055,
       "320530543e1bcd26c8fad9fbcccf0e7ee77e8ae924414fe3cfee82a167eebdde"
     ],
-    "bundles/chunks/mini-Bo4HC09G.js": [
-      1033094,
-      "e6f4ed3cde34323e5c8f9c0f565afefd628086a62eb63bcba89ba8caad4990c4"
+    "bundles/chunks/mini-Dxc71Vla.js": [
+      990171,
+      "6ebd2da6cfc1f5eeac3554b5f0aa3aad809f0dd45b6634d7fd5ea19d3385f7ef"
     ],
     "bundles/chunks/multipart-parser-CyqSQe4_.js": [
       4463,
       "512b82fd30357b01821738ac4aa3ad144d2d95028fd705de55d2f7f22c4a42e4"
     ],
-    "bundles/chunks/notifications.std-CSq3ZyAA.js": [
-      430937,
-      "799e0090416846b7648f60a0f60c1ac97a5c0349e23e7360c4db6bfd950409a2"
+    "bundles/chunks/notifications.std-0vakQCAw.js": [
+      431389,
+      "c0b6f62478184e29310e8dd54699b3b6695ac7aec01fab515d25e3633476d533"
     ],
     "bundles/chunks/sandboxedInit.dom-11aJ0dBc.js": [
       655,
       "3dc7ac4bdd955a86d26b4eba2859f0432550b3cba35bdf9ce39a4b74fce9de97"
     ],
-    "bundles/chunks/setDocumentLocale.dom-DKJ0CaOZ.js": [
-      425799,
-      "94a2ddd442a9a74d94dae470390e0d5c012afc268c5ed382941efca14ba79bd1"
+    "bundles/chunks/setDocumentLocale.dom-C4HNPquJ.js": [
+      425865,
+      "63b9048e8895e14768ad08057817a44702549d9a36716d355759a626ae24b409"
     ],
     "bundles/chunks/tw.dom-B9nXfnYr.js": [
       255,
       "3affedccba94e8097dcdce5c512062b8f1ec50967ef9e1e4645a8ee243cc67fb"
     ],
-    "bundles/chunks/useEscapeHandling.dom-Crs-VMdr.js": [
-      382,
-      "619f9ebad5d7f9aae9e4e32e0fd68672f2ed0b2e74c85efc30f6f2480c0ccc81"
+    "bundles/chunks/useEscapeHandling.dom-BbUisinA.js": [
+      444,
+      "c9031349aafb9333c825d1cadbe13b1b350585647dcef3ab4bd12754bd151269"
     ],
     "bundles/config.js": [
       201,
@@ -64,35 +68,35 @@
     ],
     "bundles/dom/about.js": [
       1825,
-      "3a7c4242793876eeff89fb9cbcc7ba49481e64af0e1996733d63db8185c438ed"
+      "2331b4e46192f605e1af1ec6de7af0ebe932f6bee230fed58bf0ad11274a89b5"
     ],
     "bundles/dom/calldiagnostic.js": [
       1732,
-      "35ca0943b9f671d5de7a594988d593ba03f7e16cd84d2d42cc88dbfdbf69a6dd"
+      "efd277c992b7b59c054332946f3196c7f3ce6f45c9df545a4366cf812a869bd7"
     ],
     "bundles/dom/debuglog.js": [
-      485863,
-      "0002c179862ca50def1c02791bd4529116057c27221e60bf33991447e6d80661"
+      451236,
+      "34622f6636042abbf003bba21534727d0e2b850f8a00f30cbea665c4e6020503"
     ],
     "bundles/dom/loading.js": [
       204,
       "8eb422868c7efbf95978a943b8bdda204679b819fa73da1d63188d046a0212c4"
     ],
     "bundles/dom/pdf.js": [
-      3875,
-      "b2b8fe42b009829aa42b27c872085c188cac64651554ca9464e4bc7b7d06d806"
+      3525,
+      "f769a0a9378261f934968066fc8f18b9d25086d72da169dae2c4ea98d19ac8e9"
     ],
     "bundles/dom/permissions.js": [
-      2072,
-      "36e7c2c634334d8725969d1ee9406bb8181710db27298478b8830bd673a25169"
+      2103,
+      "257a6689b642239bd78d33c9296ffff42ef39326bac75faa9291c14ce2644b97"
     ],
     "bundles/dom/screenShare.js": [
       2293,
-      "e4c08896fb48da5eec79217eb82e3783e87b9305fd22d6ee67f9038158a1333e"
+      "53440b5e04080535557bfcdfed57ff3f4e4a09a6622430e877d32f58e801a64a"
     ],
     "bundles/main.js": [
-      663280,
-      "c2fb9161b554b327b8fb8761bbce2df99b99fb677c056ba84a30f3bd15125165"
+      664193,
+      "3648c413053a977ecd8e3bba5e46039ed8468d279dbb59b14a2170028febc07b"
     ],
     "bundles/preload/about.js": [
       86650,
@@ -106,9 +110,13 @@
       86949,
       "2874cbdca330b43dc01377b5f3838d6c26d25d93cde647b5b8b95a73ac56defc"
     ],
+    "bundles/preload/loading.js": [
+      86463,
+      "9f0c95162c8b520979809aa802e9a5a09244e33a6d35b25416dd03835cbbeb2d"
+    ],
     "bundles/preload/main.js": [
-      6969542,
-      "d663692899fe156ce2cd1147940167c7846c9887fb0314009ed466f758508ee8"
+      7071799,
+      "fdf8777e5543e8c501cf226563500d574b0797b090fc71511a2c55911ac5e86a"
     ],
     "bundles/preload/pdf.js": [
       101342,
@@ -131,16 +139,16 @@
       "83631d30a473801844dffc782e04d029a0de7dd0df155860df94fe4466898bee"
     ],
     "bundles/workers/heic.js": [
-      1302053,
-      "1c3422e60c81bf54b1a6f87bff2d563fcf4b2d3377aedaad798e5897563d080b"
+      1302055,
+      "b47b3e97777f0addbc9695f74da9f29d4beb930941625a26586d5b3c7754b0a3"
     ],
     "bundles/workers/mp3Encoder.js": [
       254482,
       "fe3f0019f6cbbd9aaa47a434dd40c700ddd2759d7b3055d6f5348a171ee316ec"
     ],
     "bundles/workers/sql.js": [
-      351939,
-      "a2a3e1718c504778261261061cd85dd44c8b9593861fd848fee2ede1a02e7b10"
+      352263,
+      "16116fb54ffef99a5dc076e5ab5279e352332aa41fd0bef8450633a590e71e15"
     ],
     "config/default.json": [
       4938,
@@ -148,7 +156,7 @@
     ],
     "config/local-production.json": [
       64,
-      "4918b6b2ec24dd5dd35f121f09a72cacdc7b72fe99421dac615d5e68fb89305e"
+      "c86c6a649f00265c77e7892947ed2bb5f5e384dce2a5a3fb44209e80cd3c79a9"
     ],
     "config/production.json": [
       2243,
@@ -195,67 +203,70 @@
     "stylesheets/haituo-layout.css": "7d46c06cea323b160ab95954caecdd90126fc48587fbc8dd2cbd80de4755a9ba",
     "js/haituo-literal.js": "047002f49124b11d039df4b9f3220ea94469e005993b45ce06834e6b2c25f72a"
   },
-  "officialCommit": "e94e95ec9507b91625ef7ea211331042af35ad6d",
-  "libsignal": "0.108.0",
+  "officialCommit": "3a07c855faf1d584a012983462b6f7d50ac697ed",
+  "libsignal": "0.108.8",
   "electron": "45.4.1",
   "platformArchives": {
     "macos": {
-      "file": "signal-desktop-mac-arm64-8.37.0.zip",
-      "url": "https://updates.signal.org/desktop/signal-desktop-mac-arm64-8.37.0.zip",
-      "bytes": 145701220,
-      "sha512_b64": "G8KIyulOEMTBoH6Gun16/j20TGRgWPKfjFoYltblmRsWPt7SRONvdxZcMm5piKBDXcJi6BJF6njX1jLZ55rNdw==",
-      "sha256": "8f9491e6285393475b442fbec409b9126e8248a926853f8cc7d9a3c31cf80fd9",
-      "asarSha256": "8a789107cd1798d79e8e29a765f75bd085223b2e9bb2c2add8d1549bf4a10c67",
+      "file": "signal-desktop-mac-arm64-8.38.0.zip",
+      "url": "https://updates.signal.org/desktop/signal-desktop-mac-arm64-8.38.0.zip",
+      "bytes": 145268121,
+      "sha256": "694929420245d91055318a9a49f863ffa7c13414b196ef2a3c587c148a5c5736",
+      "asarSha256": "232f9d15ecba27bcae47653ce1e022d698215451a4285572acf2398e535e71b5",
       "unpacked": {
         "node_modules/@indutny/mac-screen-share/prebuilds/darwin-arm64/@indutny+mac-screen-share.node": [
           131072,
-          "b6315ed8d35f87bb2b30dd554c86721085cf37ce0184c123fb991742c822bb14"
+          "7f5b868662da30707112bad7f462426820db5c8e29629f8fbb7d79ea4172565f"
         ],
         "node_modules/@signalapp/clonefile/build/Release/clonefile.node": [
           81920,
-          "2b5414692cea6e8faa29622318d9f46b52bfb80a2198688fc69f4d9d625fa20c"
+          "ec69703cf67cf78ae899e91c0647f9397609b69f1cf1cc18ce0cf7fa7c304dc9"
         ],
-        "node_modules/@signalapp/libsignal-client/prebuilds/darwin-arm64/@signalapp+libsignal-client.node": [
-          18464768,
-          "d0dd669f9555be1edc7cb202571e5cbaa7437f8d9917b81228d03ba81c53bdd0"
+        "node_modules/@signalapp/libsignal-client-darwin/prebuilds/darwin-arm64/@signalapp+libsignal-client.node": [
+          15990784,
+          "fbfebaa9fc2f936a2335b47b877e8a75a6d53d3e8a3cb46e593363597174b3c6"
         ],
         "node_modules/@signalapp/mute-state-change/build/Release/mute-state-change.node": [
           98304,
-          "81054291692ef451dcd7f9e654d94f9c7755c9f3af26a00914c56a889c3640f6"
+          "c56f6eefce4a49a7b7664d2e865c14b55528eb3fc0d1421bc406111f94c4612d"
         ],
         "node_modules/@signalapp/ringrtc/build/darwin/libringrtc-arm64.node": [
           11862016,
-          "d8083ef957fcbec51a1a6b541fa80c7ecf8562ad0e1caefa91bba8b73a5a1741"
+          "ea7d4b73596357f7ec77cee38d3cbb9649bc07b6db69cfeb9693a847e8d59c62"
         ],
         "node_modules/@signalapp/sqlcipher/prebuilds/darwin-arm64/@signalapp+sqlcipher.node": [
           1982464,
-          "40a7be3ecf9c89cec0915197cea5ed874c92088bbadbf05d72584125e651a656"
+          "302a1a551402151c187d978675c4a5914b3c92e849bda49f0d2acc8579b6b073"
         ],
         "node_modules/fs-xattr/build/Release/xattr.node": [
           114688,
-          "cd5a7c8c650e1840054c427ea2c0fc613e72dd578a50a46d018fc329472eff43"
+          "cb6747f4a27c8341c1ae836cbaeff55ca80c9293cf3d995d99ab3db6b630427b"
         ]
-      }
+      },
+      "overrides": {}
     },
     "windows": {
-      "file": "signal-desktop-win-x64-8.37.0.exe",
-      "url": "https://updates.signal.org/desktop/signal-desktop-win-x64-8.37.0.exe",
-      "bytes": 143979168,
-      "sha512_b64": "prSPFyuFJhPdAFVDFqHvdID+u6BzZ6xaknRHrF51jCU14LKApRJfrKFtf+i3D/1ORQOP7WTjdWY8ixyFS1KQgQ==",
-      "sha256": "d622976a41677005796d2ab97ed0c8fab66d10c6de4288337df6238bc409511a",
-      "asarSha256": "3f142b415b8360e47a3160e2dda7b5eb246d7a2abd41279d2e367a862f8ce63d",
+      "file": "signal-desktop-win-x64-8.38.0.exe",
+      "url": "https://updates.signal.org/desktop/signal-desktop-win-x64-8.38.0.exe",
+      "bytes": 143769928,
+      "sha256": "8582fffd16a2d1a19025ed3ea171f2ed767245afdf9a79c44757ebb5d9ff694a",
+      "asarSha256": "76f27d44cc138de29274dbaef821e0d8320f8b48271e02f30526e22a66268c3f",
       "unpacked": {
+        "build/icons/win/icon.ico": [
+          192369,
+          "472c761d6f7f8d7c3a78f14a8fe0b33477a4d9be1b3c8b6f96420724d250c47d"
+        ],
         "node_modules/@indutny/simple-windows-notifications/prebuilds/win32-x64/@indutny+simple-windows-notifications.node": [
           210864,
           "dca44a5004c42da4cffd64d6846f8a062685cc4be776af5960b8b72f963ec234"
         ],
-        "node_modules/@signalapp/libsignal-client/prebuilds/win32-x64/@signalapp+libsignal-client.node": [
-          29024176,
-          "ef44c82a30454fbeb4c29ef965e272cb43fe0f583073b4444c12e86341f98182"
+        "node_modules/@signalapp/libsignal-client-win32/prebuilds/win32-x64/@signalapp+libsignal-client.node": [
+          25979312,
+          "d408552ab39fa6f1d8d53fad048e9277e2123e97b39241c9b3a20264b6e6f26f"
         ],
         "node_modules/@signalapp/ringrtc/build/win32/libringrtc-x64.node": [
-          14871984,
-          "5f71a84da267306a37508ba365fad9833616b055bd38f74ab9c33c17db6e3625"
+          14872496,
+          "fb1d5f31f8a0741eb8c5d8d432fbcb4e7c16bc29577ccaf0236ac4b91fc742ce"
         ],
         "node_modules/@signalapp/sqlcipher/prebuilds/win32-x64/@signalapp+sqlcipher.node": [
           2040240,
@@ -263,11 +274,7 @@
         ],
         "node_modules/@signalapp/windows-ucv/build/Release/windows-ucv.node": [
           228784,
-          "348f5a03d8e2593bf45f2e5c865325e7aa5e29725bd490763f1c3b7ffd579c5b"
-        ],
-        "build/icons/win/icon.ico": [
-          192369,
-          "472c761d6f7f8d7c3a78f14a8fe0b33477a4d9be1b3c8b6f96420724d250c47d"
+          "6ec51f8dab5fed4a3352af5b9469f8afda2af131fd3d6561906f8b471639f2f7"
         ]
       },
       "overrides": {
