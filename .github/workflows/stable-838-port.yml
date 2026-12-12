@@ -1,0 +1,40 @@
+name: Check 8.38 stable host and renderer ports
+on:
+  push:
+    branches: ['upgrade/signal-desktop-8.38.0-stable']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  port:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2022]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: python scripts/core836/official_input.py
+      - id: stage
+        run: python scripts/core836/stage.py .build/official-app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Verified-838-port-inputs-${{ runner.os }}
+          path: |
+            .build/official-app/bundles/main.js
+            .build/official-app/bundles/preload/main.js
+            .build/official-app/bundles/chunks/*
+          include-hidden-files: true
+          if-no-files-found: error
+      - run: python scripts/core836/port-renderer.py
+      - if: ${{ !cancelled() && steps.stage.outcome == 'success' }}
+        run: python scripts/core836/port-host.py
