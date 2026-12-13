@@ -2,6 +2,8 @@ name: Verify pinned official stable inputs and compare 1.8.5 voice baseline
 on:
   push:
     branches: ['upgrade/signal-desktop-8.38.0-stable']
+    paths:
+      - '.github/workflows/official-stable-838.yml'
   workflow_dispatch:
 permissions:
   contents: read

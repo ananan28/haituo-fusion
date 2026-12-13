@@ -31,7 +31,7 @@ def link(src, old, temp):
     fixture.write_bytes(b'module.exports='+module+b';')
     subprocess.run(['node',str(HERE/'check-shell.cjs'),str(fixture)],check=True)
     (ROOT/'.build/core-port/shell-contract.cjs').write_bytes(fixture.read_bytes())
-    anchor=b'IL(),cHr=n.k(),lHr=e=>(0,cHr.jsx)(FL,{children:(0,cHr.jsx)(Knt,{store:e,children:(0,cHr.jsx)(oHr,{children:(0,cHr.jsx)(XVr,{})})})})'
-    if src.count(anchor)!=1:
-        raise ValueError('Unexpected Signal 8.36 React mount')
-    return src.replace(anchor,anchor.replace(b'IL(),cHr=n.k(),',b'IL();const wrap169='+module+b'(e,n);cHr=n.k(),').replace(b'children:(0,cHr.jsx)(XVr,{})',b'children:wrap169((0,cHr.jsx)(XVr,{}))'))
+    anchor=b'gz(),JBr=n.j(),YBr=e=>(0,JBr.jsx)(hz,{children:(0,JBr.jsx)(Jge,{store:e,children:(0,JBr.jsx)(KBr,{children:(0,JBr.jsx)(IBr,{})})})})'
+    if src.count(anchor)!=1 or b'Vx.useInsertionEffect' not in src or b'Vx=e.o(n.M(),1)' not in src:
+        raise ValueError('Unexpected 8.38 stable React root or React binding')
+    return src.replace(anchor,anchor.replace(b'gz(),JBr=n.j(),',b'gz();const wrap169='+module+b'(e,{A:n.M,k:n.j,i:n.i});JBr=n.j(),').replace(b'children:(0,JBr.jsx)(IBr,{})',b'children:wrap169((0,JBr.jsx)(IBr,{}))'))
