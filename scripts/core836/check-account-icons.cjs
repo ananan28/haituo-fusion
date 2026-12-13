@@ -4,9 +4,9 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),{EventEmitter}=require('node:events');
 const src=fs.readFileSync(process.argv[2],'utf8'),factoryText=fs.readFileSync(require.resolve('./signal-accounts.cjs'),'utf8');
 function between(a,b){const i=src.indexOf(a),j=src.indexOf(b,i+a.length);assert(i>=0&&j>i,a);return src.slice(i+a.length,j)}
-const tray=between('Wy=!0,Gy(),',',await tb([`config.json`');
-const change=between('r=n.q(e);','Z.info(`refresh-auto-launch: new value`').replace(/,$/,';');
-assert(src.includes('new f.BrowserWindow(htAccounts.windowOptions(g))'));
+const tray=between('Gy=!0,Ky(),',',await nb([`config.json`');
+const change=between('r=n.Y(e);','Z.info(`refresh-auto-launch: new value`').replace(/,$/,';');
+assert(src.includes('new p.BrowserWindow(htAccounts.windowOptions(g))'));
 (async()=>{const awaitable=[];for(const platform of ['win32','darwin']){
  let owners=0,windows=0;
  for(let profile=0;profile<6;profile++){
@@ -19,8 +19,8 @@ assert(src.includes('new f.BrowserWindow(htAccounts.windowOptions(g))'));
   if(child){assert.equal(opts.show,false);assert.equal(opts.skipTaskbar,true);assert.equal(opts.focusable,false);assert.equal(opts.hiddenInMissionControl,true)}
   else{assert.equal(opts,original);windows++}
   assert.deepEqual(policies,child&&platform==='darwin'?['accessory']:[]);
-  const ctx={htAccounts:acct,uh:class{constructor(){owners++}setMainWindow(){}setEnabled(){}},Q:{},Wv:()=>({i18n:{}}),Pv:undefined,Fv:{get:()=>true,set(){}},n:{J:x=>x},r:true};
-  awaitable.push(vm.runInNewContext('(async()=>{'+tray+';'+change+';return Pv!==undefined})()',ctx).then(has=>assert.equal(has,!child)));
+  const ctx={htAccounts:acct,lh:class{constructor(){owners++}setMainWindow(){}setEnabled(){}},Q:{},Gv:()=>({i18n:{}}),Fv:undefined,Iv:{get:()=>true,set(){}},n:{X:x=>x},r:true};
+  awaitable.push(vm.runInNewContext('(async()=>{'+tray+';'+change+';return Fv!==undefined})()',ctx).then(has=>assert.equal(has,!child)));
  }
  assert.equal(owners,1);assert.equal(windows,1);
 }

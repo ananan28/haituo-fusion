@@ -28,32 +28,33 @@ host=(b'(function(p,s,$,X,sessionMap=new WeakMap()){'+bootstrap+parser+b';const 
 def swap(src,a,b):
     if src.count(a)!=1: raise ValueError('Non-unique/missing 8.36 main hook: '+repr(a[:70]))
     return src.replace(a,b)
-opts=b'webPreferences:{...vv,nodeIntegration:!1,nodeIntegrationInWorker:!1,sandbox:!1,contextIsolation:!a.C(a.y()),preload:'
-raw=swap(raw,opts,opts.replace(b'...vv,',b'...vv,webviewTag:!process.argv.some(x=>x.startsWith(`--caisheng-profile=`)&&x!==`--caisheng-profile=signal-main`),'))
+opts=b'webPreferences:{...yv,nodeIntegration:!1,nodeIntegrationInWorker:!1,sandbox:!1,contextIsolation:!a.C(a.y()),preload:'
+if raw.count(b'p=require(`electron`)')!=1 or raw.count(b's=require(`node:path`)')!=1:raise ValueError('Stable host imports changed')
+raw=swap(raw,opts,opts.replace(b'...yv,',b'...yv,webviewTag:!process.argv.some(x=>x.startsWith(`--caisheng-profile=`)&&x!==`--caisheng-profile=signal-main`),'))
 guard=b't.on(`will-attach-webview`,e=>{e.preventDefault()}),t.setWindowOpenHandler'
 # Keep the publisher's global deny. Only the active main contents, on its exact local document,
 # can ask for the baseline platform allowlist; the baseline handles web preferences and preload.
 local=b'(()=>{try{const u=new URL(t.getURL());u.search="";u.hash="";return u.href===require("node:url").pathToFileURL(s.join($,"background.html")).href}catch{return false}})()'
-raw=swap(raw,guard,b'const isHost=()=>t===Q?.webContents&&'+local+b';let h;t.on(`will-attach-webview`,(ev,prefs,params)=>{try{const endpoint=new URL(params.src);if(!isHost()||endpoint.protocol!=="https:"||endpoint.username||endpoint.password||endpoint.port)return ev.preventDefault();h??='+host+b'(f,s,$,Z,htGuestSessions);h.attach(ev,prefs,params)}catch{ev.preventDefault()}});t.on(`did-attach-webview`,(ev,g)=>{if(isHost()&&h){h.track(ev,g);htWorkspaces.track(t,g)}});t.setWindowOpenHandler')
+raw=swap(raw,guard,b'const isHost=()=>t===Q?.webContents&&'+local+b';let h;t.on(`will-attach-webview`,(ev,prefs,params)=>{try{const endpoint=new URL(params.src);if(!isHost()||endpoint.protocol!=="https:"||endpoint.username||endpoint.password||endpoint.port)return ev.preventDefault();h??='+host+b'(p,s,$,Z,htGuestSessions);h.attach(ev,prefs,params)}catch{ev.preventDefault()}});t.on(`did-attach-webview`,(ev,g)=>{if(isHost()&&h){h.track(ev,g);htWorkspaces.track(t,g)}});t.setWindowOpenHandler')
 raw=restore_host(attach_existing_profiles(attach_profiles(raw)))
 # The 8.36 logger, per-profile config and backend IPC capture exist at this point.
 # The host and translation router must resolve a guest session using the same map.
 anchor=b'async function htProfileConfig(){'
-raw=swap(raw,anchor,b'const htGuestSessions=new WeakMap();const htWorkspaces='+workspace_factory()+b'({electron:f,accounts:htAccounts,getRoot:()=>Q,entry:()=>Kv([$,`background.html`]),workspaceForSession:s=>htGuestSessions.get(s)});const htTranslation='+desktop_tools(voice_tools(translation_factory()))+
-         b'({electron:f,log:Z,profile:htId,accounts:htAccounts,workspaceForSession:s=>htGuestSessions.get(s),setTheme:Vh,getRoot:()=>Q});'+anchor)
+raw=swap(raw,anchor,b'const htGuestSessions=new WeakMap();const htWorkspaces='+workspace_factory()+b'({electron:p,accounts:htAccounts,getRoot:()=>Q,entry:()=>qv([$,`background.html`]),workspaceForSession:s=>htGuestSessions.get(s)});const htTranslation='+desktop_tools(voice_tools(translation_factory()))+
+         b'({electron:p,log:Z,profile:htId,accounts:htAccounts,workspaceForSession:s=>htGuestSessions.get(s),setTheme:Bh,getRoot:()=>Q});'+anchor)
 # Upstream readiness also dispatches URIs. Keep it and the independent build-expiry path.
 # With the upstream updater disabled its constructor no longer registers renderer IPC.
 # The renderer maps a missing handler to Cannot_Update, so handle both retry actions here.
-manual=b'async function oy(){try{$_.info(`starting force update`),await nh()}catch(e){$_.error(`Error during force update:`,t.fo(e))}}'
-notice="""let htUpdateNotice;async function oy(){
+manual=b'async function sy(){try{ev.info(`starting force update`),await th()}catch(e){ev.error(`Error during force update:`,t.ro(e))}}'
+notice="""let htUpdateNotice;async function sy(){
  if(htAccounts.backend)return;
  try{if(!htUpdateNotice){
    const options={type:'info',title:'海拓更新',message:'请使用海拓安装包更新',detail:'Signal 随海拓一起更新，无需单独安装 Signal Desktop。',buttons:['知道了']};
-   htUpdateNotice=(Q&&!Q.isDestroyed()?f.dialog.showMessageBox(Q,options):f.dialog.showMessageBox(options)).finally(()=>{htUpdateNotice=undefined});
- }await htUpdateNotice}catch(e){$_.error('Haituo update notice failed:',t.fo(e))}
+   htUpdateNotice=(Q&&!Q.isDestroyed()?p.dialog.showMessageBox(Q,options):p.dialog.showMessageBox(options)).finally(()=>{htUpdateNotice=undefined});
+ }await htUpdateNotice}catch(e){ev.error('Haituo update notice failed:',t.ro(e))}
 }
-if(ih()){for(const channel of ['updater/force-check','start-update']){
- f.ipcMain.handle(channel,event=>{if(Q&&event.sender===Q.webContents)return oy()})
+if(rh()){for(const channel of ['updater/force-check','start-update']){
+ p.ipcMain.handle(channel,event=>{if(Q&&event.sender===Q.webContents)return sy()})
 }}
 """
 raw=swap(raw,manual,notice.encode())
