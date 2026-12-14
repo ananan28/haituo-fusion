@@ -84,7 +84,7 @@ async function phase(dir,version,readOnly=false){
  const meta=JSON.parse(fs.readFileSync(path.join(dir,'candidate.json'))),file=path.join(dir,meta.installer);
  assert.equal(meta.version,version);assert.equal(crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex'),meta.sha256);
  if(version===oldVersion)assert.equal(meta.commit,oldCommits[oldVersion]);
- else {assert.equal(meta.commit,process.env.GITHUB_SHA);assert.equal(meta.core,'8.37.0');assert.equal(meta.baseline,'acba10a49ebf7039f22a631a29417d5ff8862da8')}
+ else {assert.equal(meta.commit,process.env.GITHUB_SHA);assert.equal(meta.core,'8.38.0');assert.equal(meta.baseline,'acba10a49ebf7039f22a631a29417d5ff8862da8')}
  let exe;if(readOnly){exe=mac?require('./boot-smoke.cjs').resolveRuntime(path.join(dest,'海拓.app'),'darwin').binary:path.join(dest,'海拓.exe')}else if(mac){
   const mnt=fs.mkdtempSync(path.join(root,'mnt'));run('hdiutil',['attach','-readonly','-nobrowse','-mountpoint',mnt,file]);
   const bundle=path.join(dest,'海拓.app');try{if(fs.existsSync(bundle))fs.renameSync(bundle,path.join(root,'previous.app'));run('ditto',[path.join(mnt,'海拓.app'),bundle])}finally{run('hdiutil',['detach',mnt])}
@@ -122,4 +122,4 @@ async function phase(dir,version,readOnly=false){
   for(let i=0;!done&&i<100;i++)await sleep(100);if(!done){signalProcess('SIGKILL');if(mac)proc.kill('SIGKILL');if(!primaryError)throw Error('Installed app did not exit');console.error('Cleanup also required a forced exit on the disposable runner')}
  }
 }
-(async()=>{await phase(path.join(cwd,'.build/old185'),oldVersion);await phase(path.join(cwd,'.build/old185'),oldVersion,true);await phase(path.join(cwd,'.build/core836-final'),'1.9.1');await phase(path.join(cwd,'.build/core836-final'),'1.9.1',true)})().catch(e=>{console.error(e.message);process.exitCode=1});
+(async()=>{await phase(path.join(cwd,'.build/old185'),oldVersion);await phase(path.join(cwd,'.build/old185'),oldVersion,true);await phase(path.join(cwd,'.build/core836-final'),'1.9.3');await phase(path.join(cwd,'.build/core836-final'),'1.9.3',true)})().catch(e=>{console.error(e.message);process.exitCode=1});

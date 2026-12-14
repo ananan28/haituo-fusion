@@ -68,8 +68,14 @@ for f in (base/'images').glob('haituo*'):
  if f.is_file():shutil.copy2(f,app/'images'/f.name)
 cache=app/'preload.bundle.cache'
 cache.unlink(missing_ok=True)
+from native_layout import configure, verify
+configure(tools,target)
+verify(app,platform_lock(target),target)
 tools['check_staged_modules'](app)
 tools['run'](['node','scripts/test-native-ocr.cjs',app])
-tools['run'](['node','scripts/staged-native-load.cjs',app])
+tools['run'](['node',donor/'scripts/staged-native-load.cjs',app])
+
+electron=ROOT/'.build/probe/node_modules/electron/dist'/('Electron.app/Contents/MacOS/Electron' if target=='macos' else 'electron.exe')
+tools['run']([electron,ROOT/'scripts/core836/check-libsignal-load.cjs',app],env={**os.environ,'ELECTRON_RUN_AS_NODE':'1'})
 
 print('Candidate native app staged; original shell modules and layout restored; Signal 8.38.0 native dependencies ready.')

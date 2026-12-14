@@ -1,0 +1,14 @@
+'use strict';
+const {createRequire}=require('node:module'),path=require('node:path'),fs=require('node:fs'),assert=require('node:assert/strict');
+const root=fs.realpathSync(process.argv[2]),r=createRequire(path.join(root,'package.json'));
+const platform=process.platform,arch=process.arch;
+assert.equal(process.versions.electron,'45.4.1');
+assert(['darwin-arm64','win32-x64'].includes(platform+'-'+arch));
+const addon=fs.realpathSync(path.join(root,'node_modules','@signalapp','libsignal-client-'+platform,'prebuilds',platform+'-'+arch,'@signalapp+libsignal-client.node'));
+const seen=[],orig=process.dlopen;
+process.dlopen=function(mod,file,...args){const result=orig.call(this,mod,file,...args);seen.push(fs.realpathSync(file));return result;};
+(async()=>{try{const lib=await import(require('node:url').pathToFileURL(r.resolve('@signalapp/libsignal-client')).href);
+assert(seen.includes(addon),'Public libsignal entry did not load the verified platform addon');
+assert(lib.PrivateKey.generate().getPublicKey().serialize().length>0);
+console.log('Official libsignal native key generation and public-key serialization passed:',platform,arch);
+} finally {process.dlopen=orig}})().catch(e=>{console.error(e);process.exitCode=1});

@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 from update_policy import production
+from native_layout import configure, verify, binding
 
 P = pathlib.Path
 HERE = P(__file__).resolve().parent
@@ -109,7 +110,8 @@ def expected(app, target):
         require(digest(app/rel)==h, 'Staging digest changed: '+rel)
     for rel in PATCHED:
         require(HOOK not in (app/rel).read_bytes(), 'Test hook in '+rel)
-    for name in ('sqlcipher','libsignal-client','ringrtc'):
+    verify(app,LOCK,target)
+    for name in ('sqlcipher',binding(target).split('/')[1],'ringrtc'):
         require(any(k.startswith('node_modules/@signalapp/'+name+'/') and k.endswith('.node') for k in expected),
                 'No native binary: '+name)
     return expected
@@ -220,6 +222,7 @@ def build(source):
     require(LOCK['signal']==CORE=='8.38.0' and LOCK['officialCommit']=='3a07c855faf1d584a012983462b6f7d50ac697ed', 'Wrong official Signal stable source')
     require(LOCK['base']=='acba10a49ebf7039f22a631a29417d5ff8862da8', 'Wrong original interface baseline')
     require(LOCK['electron']==ELEC,'Wrong Electron pin')
+    configure(api,target)
     api['CFG']['tools']['electron']=ELEC
     if target=='macos':
         # This directory is already a complete official production distribution.
