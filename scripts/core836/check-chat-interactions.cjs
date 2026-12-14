@@ -37,8 +37,8 @@ app.whenReady().then(async()=>{for(const platform of ['signal','whatsapp','teleg
  assert.equal(await ev('document.querySelector("[role=tooltip]")?1:0'),0,platform+' Escape closes the preview without touching the list');
  if(platform!=='signal'){
   await setup(part(guest,'function applyChatColor()','function applyTranslatorTheme()'));
-  // 1.6.9 keeps the web-account bubble size inside 12–24px and falls back to 15 when unset.
-  for(const [value,size] of [[6,12],[9,12],[12,12],[15,15],[24,24],[28,24],[null,15]])assert.equal(
+  // 1.9.3 keeps the web-account bubble size inside 6–24px and falls back to 15 when unset.
+  for(const [value,size] of [[3,6],[6,6],[9,9],[12,12],[15,15],[24,24],[28,24],[null,15]])assert.equal(
    await ev('settings.chatFontSize='+JSON.stringify(value)+';applyChatColor();getComputedStyle(document.querySelector("#bodyText")).fontSize'),size+'px',platform+' chat font '+value);
   // One setting drives every account: the shared style element must carry the chosen text colour
   // on the translated line and the two bubble colours on the WDS variables and legacy selectors.
