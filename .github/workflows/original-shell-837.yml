@@ -1,7 +1,7 @@
-name: Haituo 1.9.2 on Signal Desktop 8.37 (original 1.6.9 shell)
+name: Haituo 1.9.3 on Signal Desktop 8.37 (original 1.6.9 shell)
 on:
   push:
-    branches: ['port/1.9.2-signal-desktop-8.37.0']
+    branches: ['port/1.9.3-signal-desktop-8.37.0']
   workflow_dispatch:
 permissions:
   actions: read
@@ -88,7 +88,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: Haituo-1.9.2-packaged-${{ runner.os }}-${{ github.sha }}
+          name: Haituo-1.9.3-packaged-${{ runner.os }}-${{ github.sha }}
           path: |
             .build/core836-final/*.dmg
             .build/core836-final/*.exe
@@ -111,7 +111,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: 1.9.2-native-verification-${{ runner.os }}-${{ github.sha }}
+          name: 1.9.3-native-verification-${{ runner.os }}-${{ github.sha }}
           path: |
             .build/core-port/native-boot.json
             .build/core836-final/candidate.json
