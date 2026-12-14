@@ -76,6 +76,12 @@ tools['run'](['node','scripts/test-native-ocr.cjs',app])
 tools['run'](['node',donor/'scripts/staged-native-load.cjs',app])
 
 electron=ROOT/'.build/probe/node_modules/electron/dist'/('Electron.app/Contents/MacOS/Electron' if target=='macos' else 'electron.exe')
-tools['run']([electron,ROOT/'scripts/core836/check-libsignal-load.cjs',app],env={**os.environ,'ELECTRON_RUN_AS_NODE':'1'})
+receipt=ROOT/'.build/libsignal-load.json'
+receipt.unlink(missing_ok=True)
+try:
+    tools['run']([electron,ROOT/'scripts/core836/check-libsignal-load.cjs',app,receipt],env={**os.environ,'ELECTRON_RUN_AS_NODE':'1'})
+finally:
+    if receipt.exists(): print(receipt.read_text(encoding='utf8'),flush=True)
+if json.loads(receipt.read_bytes()).get('ok') is not True: raise RuntimeError('Native load did not complete')
 
 print('Candidate native app staged; original shell modules and layout restored; Signal 8.38.0 native dependencies ready.')
