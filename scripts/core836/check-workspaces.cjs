@@ -12,10 +12,19 @@ let raw=process.argv[2];if(!raw)throw Error('expected linked factory module');co
  let childMessage;const accounts={backend:false,onChildMessage(fn){childMessage=fn},order(e){assert.equal(e,owner);ops.push(['order'])},refresh(e,id){assert.equal(e,owner);return {profile:id}},forEachView(){}};
  const api=make({electron:E,accounts,getRoot:()=>root,entry:()=>url,workspaceForSession:ss=>ws.get(ss)});
  const call=(name,ev,...a)=>handlers.get('caisheng:'+name)(ev,...a);
- function guest(id,seq,domain){const p='persist:caisheng-'+id;const session=s(p);ws.set(session,id);const g=new EventEmitter();Object.assign(g,{id:seq,session,getType:()=>'webview',mainFrame:{url:'https://'+domain},getURL:()=>'https://'+domain,isDestroyed:()=>false,stop(){ops.push(['stop',seq])},reload(){ops.push(['reload',seq])},executeJavaScript:async js=>vm.runInNewContext(js,{document:{querySelectorAll:()=>[{innerText:'Unread 17',children:[1],getAttribute:()=>''}]}})});return g}
+ function guest(id,seq,domain){const p='persist:caisheng-'+id;const session=s(p);ws.set(session,id);const g=new EventEmitter();Object.assign(g,{id:seq,session,getOSProcessId:()=>100+seq,close:()=>g.emit('destroyed'),getType:()=>'webview',mainFrame:{url:'https://'+domain},getURL:()=>'https://'+domain,isDestroyed:()=>false,stop(){ops.push(['stop',seq])},reload(){ops.push(['reload',seq])},executeJavaScript:async js=>vm.runInNewContext(js,{document:{querySelectorAll:()=>[{innerText:'Unread 17',children:[1],getAttribute:()=>''}]}})});return g}
  const a=guest('whatsapp-aaa',11,'web.whatsapp.com'),b=guest('telegram-bbb',12,'web.telegram.org'),other=guest('whatsapp-ccc',13,'web.whatsapp.com');
  assert.equal(api.track(root.webContents,a),true);assert.equal(api.track(root.webContents,b),true);assert.equal(api.track({},other),false);
  assert.equal(api.track(root.webContents,a),true);assert.equal(a.listenerCount('context-menu'),1);
+ const clash=guest('whatsapp-dup',14,'web.whatsapp.com');
+ clash.getOSProcessId=a.getOSProcessId;
+ assert.equal(api.track(root.webContents,clash),false);
+ assert.equal(api.track(root.webContents,other),true);
+ assert.notEqual(other.session,a.session);
+ assert.notEqual(other.getOSProcessId(),a.getOSProcessId());
+ other.getOSProcessId=a.getOSProcessId;
+ other.emit('dom-ready');
+ assert.equal(await call('get-web-unread-count',owner,13),0);
  const actions=[];a.copyImageAt=(x,y)=>actions.push([a.id,x,y]);a.paste=()=>actions.push(['paste',a.id]);
  const context={preventDefault(){this.prevented=true}};
  a.emit('context-menu',context,{mediaType:'image',hasImageContents:true,x:9,y:7});assert(context.prevented);assert.equal(scope.window,root);currentMenu[0].click();

@@ -15,6 +15,7 @@ visit(root);
 const guest=nodes.filter(x=>x.type==='webview');
 assert.equal(guest.length,1);
 assert.equal(guest[0].props.partition,'persist:caisheng-whatsapp-abc');
+assert.equal(Object.hasOwn(guest[0].props,'useragent'),false);
 assert.equal(guest[0].props.style.visibility,'visible');
 assert.equal(new URL(guest[0].props.src).hostname,'web.whatsapp.com');
 assert.ok(nodes.includes(signal));

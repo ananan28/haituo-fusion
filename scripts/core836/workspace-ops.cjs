@@ -12,6 +12,27 @@ module.exports=function workspace({electron:E,accounts,getRoot,entry,workspaceFo
   const root=getRoot();if(!live(root)||root.webContents!==owner||!g||g.isDestroyed()||g.getType()!=='webview')return false;
   const id=workspaceForSession(g.session);if(typeof id!=='string'||!guestID.test(id))return false;
   if(byID.get(id)===g&&byContents.get(g.id)===g)return true;
+  if(id.startsWith('whatsapp-')){
+   // Keep the existing partition so upgrades preserve the local profile.
+   // Check again when Chromium replaces the renderer during navigation.
+   const isolated=()=>{
+    if(g.isDestroyed()||workspaceForSession(g.session)!==id||
+       E.session.fromPartition('persist:caisheng-'+id)!==g.session)return false;
+    const pid=g.getOSProcessId();
+    for(const [other,view] of byID){
+     if(other===id||view.isDestroyed())continue;
+     if(view.session===g.session||(pid>0&&pid===view.getOSProcessId()))return false;
+    }
+    return true;
+   };
+   const enforce=()=>{
+    if(isolated())return true;
+    if(!g.isDestroyed())g.close();
+    return false;
+   };
+   if(!enforce())return false;
+   g.on('dom-ready',enforce);
+  }
   if(id.startsWith('whatsapp-'))g.on('context-menu',(event,params)=>{
    if(!validGuest(g)||event.defaultPrevented)return;
    const valid=()=>live(root)&&validGuest(g),items=[],flags=params.editFlags||{};

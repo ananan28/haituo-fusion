@@ -18,6 +18,16 @@ raw=(ROOT/'.build/core-port/8.37.0'/rel).read_bytes()
 size,digest=cfg['upstream'][rel]
 if len(raw)!=size or hashlib.sha256(raw).hexdigest()!=digest:raise SystemExit('Unverified upstream main')
 handlers=between(old,b'    function haituoMediaPermissionHandler(',b'    Z.webContents.on(`will-attach-webview`, haituoAttachWebviewHandler)')
+# Remove the legacy Windows/Chrome overrides, including client-hint headers.
+# Leave media permissions, preload and Chromium's own session defaults intact.
+ua_start=handlers.index(b'            const whatsappUserAgent = ')
+ua_end=handlers.index(b'\n        }\n    }',ua_start)
+legacy=handlers[ua_start:ua_end]
+if not all(k in legacy for k in [b'setUserAgent(',b'onBeforeSendHeaders(',b'sec-ch-ua-platform',b'setPermissionCheckHandler']):raise ValueError('WhatsApp session initialization changed')
+handlers=handlers[:ua_start]+b'''            const whatsappSession = p.session.fromPartition(r.partition);
+            whatsappSession.setPermissionCheckHandler(haituoMediaPermissionCheckHandler);
+            whatsappSession.setPermissionRequestHandler(haituoMediaPermissionHandler);
+            whatsappSession.preconnect({ url: "https://web.whatsapp.com", numSockets: 6 });'''+handlers[ua_end:]
 helpers=subprocess.check_output(['git','show',BASE+':src/app/bundles/chunks/notifications.std-OkEDVWTL.js'],cwd=ROOT)
 parser=between(helpers,b'function Xn(e){let t=/^persist:',b'function Zn(e,t){let n=t.trim().slice(0,40)')
 bootstrap=b'\n'.join(next(line for line in old.splitlines() if line.startswith(prefix)) for prefix in (b'const HaituoWorkspaceBySession = new WeakMap;',b'const HaituoWABootstrap=require('))+b'\n'

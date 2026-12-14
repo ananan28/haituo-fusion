@@ -73,6 +73,10 @@ def link(src, old, temp):
     helpers = subprocess.check_output(['git', 'show', BASE + ':src/app/bundles/chunks/notifications.std-OkEDVWTL.js'], cwd=ROOT)
     partition = between(helpers, b'function qn(e)', b'function er(e,t){let n=t&&t.cache')
     shell = between(old, b'    function lCr()', b'    }), k9, OCr, kCr = e.n(') + b'    });'
+    # Use the embedded browser's actual platform and version for WhatsApp.
+    ua=b'useragent: TCr,'
+    if shell.count(ua)!=1:raise ValueError('Guest useragent binding changed')
+    shell=shell.replace(ua,b'...(e.platformId === "whatsapp" ? {} : {useragent: TCr}),')
     support = []
     for p in json.loads((HERE/'shell-spans.json').read_text()):
         d = old[p['start']:p['end']]
