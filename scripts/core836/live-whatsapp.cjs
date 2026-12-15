@@ -8,7 +8,14 @@ const networkCode=s=>String(s||'').match(/\bERR_(?:INTERNET_DISCONNECTED|NAME_NO
 function markers(){
  const visible=n=>{if(!n||!n.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}))return false;const r=n.getBoundingClientRect();return r.width>32&&r.height>32&&r.x>=0&&r.y>=0&&r.right<=innerWidth&&r.bottom<=innerHeight};
  if(document.visibilityState!=='visible'||location.origin!=='https://web.whatsapp.com'||globalThis.process?.versions?.electron||typeof globalThis.require?.resolve==='function')return null;
- const find=sel=>Array.from(document.querySelectorAll(sel)).find(visible);
+ const find=sel=>{
+  const nodes=Array.from(document.querySelectorAll(sel));
+  const current=nodes.find(visible);if(current)return current;
+  // A short desktop can place the login panel below the fold.
+  const candidate=nodes.find(el=>el.checkVisibility()&&el.getBoundingClientRect().width>32);
+  if(candidate)candidate.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
+  return nodes.find(visible);
+ };
  const qr=find('[data-ref] canvas,canvas[aria-label*="QR" i],[data-testid*="qrcode" i] canvas,[data-ref] svg,[data-testid*="qrcode" i] svg');
  const chat=find('#pane-side [role="grid"],#pane-side [role="list"],#pane-side [role="row"],[data-testid="chat-list"]');
  const n=qr||chat;if(!n)return null;const r=n.getBoundingClientRect();

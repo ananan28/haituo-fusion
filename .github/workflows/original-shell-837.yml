@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, windows-2022]
+        os: [macos-latest, windows-2022]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 75
     steps:
@@ -88,11 +88,6 @@ jobs:
         env:
           HAITUO_NATIVE_GATE: signal
         run: node scripts/core836/boot-smoke.cjs
-      - name: Verify shipped WhatsApp independently
-        if: ${{ !cancelled() && steps.packaged.outcome == 'success' }}
-        env:
-          HAITUO_NATIVE_GATE: whatsapp
-        run: node scripts/core836/boot-smoke.cjs
       - name: Stage verified installers and matching sources
         if: success() && github.ref == 'refs/heads/release/1.9.4'
         shell: bash
@@ -111,3 +106,8 @@ jobs:
           PY
           shopt -s nullglob
           gh release upload v1.9.4 *.dmg *.exe *.zip --repo "$GITHUB_REPOSITORY"
+      - name: Verify shipped WhatsApp independently
+        if: ${{ !cancelled() && steps.packaged.outcome == 'success' }}
+        env:
+          HAITUO_NATIVE_GATE: whatsapp
+        run: node scripts/core836/boot-smoke.cjs

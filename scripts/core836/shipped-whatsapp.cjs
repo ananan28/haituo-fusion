@@ -69,9 +69,9 @@ async function run(evaluate,{temporaryProfile,activePort,appPid}){
    phase='real-whatsapp-qr-or-chat';
    let hit;try{const rows=(await list()).filter(x=>['webview','page'].includes(x.type)&&new URL(x.url||'about:blank').origin==='https://web.whatsapp.com');if(rows.length!==1)continue;
     if(guestId!==rows[0].id){g?.close();g=await cdp(rows[0].webSocketDebuggerUrl);guestId=rows[0].id}
-    const v=await g.call('Runtime.evaluate',{expression:'(()=>{const hit=('+markers.toString()+')();return hit?{...hit,vw:innerWidth,vh:innerHeight}:null})()',returnByValue:true});hit=v.result?.value;
+    const v=await g.call('Runtime.evaluate',{expression:'(()=>{const hit=('+markers.toString()+')();return hit?{...hit,vw:innerWidth,vh:innerHeight}:{kind:"waiting",ready:document.readyState,visible:document.visibilityState,canvas:!!document.querySelector("canvas"),unsupported:/unsupported|not supported|browser.*update|update.*browser|不支持|更新浏览器/i.test(document.body?.innerText||""),hasLayout:!!document.body?.childElementCount}})()',returnByValue:true});hit=v.result?.value;
    }catch{g?.close();g=null;guestId=null;continue}if(!hit)continue;
-   kind=hit.kind;if(!['qr','chat'].includes(kind))continue;
+   kind=hit.kind;if(kind==='waiting'){paint=hit;continue}if(!['qr','chat'].includes(kind))continue;
    phase='host-composited-site';const r={x:state.x+hit.x,y:state.y+hit.y,width:hit.width,height:hit.height};
    const hostView=await evaluate(`(()=>{const n=document.elementFromPoint(${r.x+r.width*.5},${r.y+r.height*.5});return {w:innerWidth,h:innerHeight,hit:n?.tagName==='WEBVIEW',overlay:n?.closest('.app-loading-screen')?'loading':n?.closest('[role=dialog]')?'dialog':n?.closest('.CaishengPlatformShell__signal')?'signal':n?.closest('.CaishengPlatformShell__settings')?'settings':n?.closest('.CaishengPlatformShell__content')?'workspace':'outside-workspace',tag:n?.tagName?.replace(/[^A-Z-]/g,'').slice(0,30)||'none',pageX:Math.round(scrollX),pageY:Math.round(scrollY)}})()`);
    // Capture the full viewport without a clip: clipping with default captureBeyondViewport
