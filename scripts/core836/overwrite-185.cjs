@@ -94,6 +94,8 @@ async function phase(dir,version,readOnly=false){
  witness(version+' prelaunch');console.log('Starting installed app',version,readOnly?'reopen':'first launch');const args=['--remote-debugging-address=127.0.0.1','--remote-debugging-port=19347'];
  // Launch the installed app as Finder does so normal macOS authorization UI is available.
  // -W waits for this instance. No authorization prompts are dismissed or approved here.
+ const macLogs=mac?require('./upgrade-log-witness.cjs'):null;
+ const launchLogs=macLogs?.baseline(['海拓','Haituo','haituo','Signal'].map(n=>path.join(os.homedir(),'Library','Application Support',n,'logs','main.log')).filter((v,i,a)=>a.findIndex(x=>x.toLowerCase()===v.toLowerCase())===i));
  const proc=mac?cp.spawn('/usr/bin/open',['-n','-W',path.join(dest,'海拓.app'),'--args',...args],{stdio:'ignore'}):cp.spawn(exe,args,{stdio:'ignore'});
  const signalProcess=sig=>{if(!mac)return proc.kill(sig);const pid=macPid(exe);if(pid)try{process.kill(pid,sig)}catch(e){if(e.code!=='ESRCH')throw e}};let done=false,primaryError=false,stage="wait-main-page";
  proc.once('exit',()=>done=true);
@@ -117,7 +119,7 @@ async function phase(dir,version,readOnly=false){
   for(let i=0;!done&&i<200;i++)await sleep(100);
   assert.ok(done,'Normal app Quit did not finish before update');
   witness(version===oldVersion?'old-closed':'new-closed');console.log(version,'installed in same directory: original settings and browser storage readable');
- }catch(err){primaryError=true;if(mac)console.error("Startup witness",JSON.stringify(diagnose(macPid(exe))));console.error('First upgrade failure:',version,readOnly?'reopen':'first launch',stage,err.code||err.name);throw err}finally{
+ }catch(err){primaryError=true;if(mac)console.error("Startup witness",JSON.stringify({...diagnose(macPid(exe)),launchLog:macLogs.snapshot(launchLogs)}));console.error('First upgrade failure:',version,readOnly?'reopen':'first launch',stage,err.code||err.name);throw err}finally{
   require('./signals-native.cjs').close();if(!done){if(mac)signalProcess('SIGTERM');else cp.spawnSync('taskkill',['/PID',String(proc.pid),'/T','/F'],{stdio:'ignore'});}
   for(let i=0;!done&&i<100;i++)await sleep(100);if(!done){signalProcess('SIGKILL');if(mac)proc.kill('SIGKILL');if(!primaryError)throw Error('Installed app did not exit');console.error('Cleanup also required a forced exit on the disposable runner')}
  }

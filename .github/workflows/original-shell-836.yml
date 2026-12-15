@@ -170,6 +170,7 @@ jobs:
           run-id: 47606876444
           github-token: ${{ github.token }}
           path: .build/old185
+      - run: node --test scripts/core836/upgrade-log-witness.test.cjs
       - name: Install 1.8.9 then overwrite with candidate and verify persisted settings
         env:
           HAITUO_UPGRADE_FROM: 1.8.9
@@ -200,6 +201,7 @@ jobs:
           run-id: 47207348483
           github-token: ${{ github.token }}
           path: .build/old185
+      - run: node --test scripts/core836/upgrade-log-witness.test.cjs
       - name: Install 1.8.5 then overwrite with candidate and verify persisted settings
         run: node scripts/core836/overwrite-185.cjs
   upgrade_win:
