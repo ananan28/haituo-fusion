@@ -319,11 +319,25 @@ def render(linked):
     one(b'let t=document.activeElement;if(!(t&&t.attributes&&t.attributes.class',b"""if(document.querySelector('[role="dialog"],[role="menu"],.CaishengPlatformShell__settings'))return;let t=document.activeElement;if(!(t&&t.attributes&&t.attributes.class""")
     one(b'&&L9()){window.reduxActions.nav.popPanelForConversation(),e.preventDefault(),e.stopPropagation();return}}function yUr',b'&&L9()){const panels=Vv(window.reduxStore.getState());if(!panels?.stack?.[panels.watermark]){wUr(e);return}window.reduxActions.nav.popPanelForConversation(),e.preventDefault(),e.stopPropagation();return}}function yUr')
     one(b'const key=JSON.stringify([config.autoTranslateIncoming!==false,config.backTranslationEnabled!==false,config.groupBackTranslationEnabled!==false]);',b'const key=JSON.stringify([config.autoTranslateIncoming!==false,config.backTranslationEnabled!==false,config.groupBackTranslationEnabled!==false,config.myLanguage||"zh",config.__v||0]);')
+    # On a concurrent appearance edit, re-read the pool and apply just this
+    # operation. Preserve both edits even if another slider write arrives.
+    begin=linked.index(b'        return apply().catch(async error => {',linked.index(b'async function haituoSavePoolChange('))
+    end=linked.index(b'function haituoCheckedConfigSet(',begin)
+    assert "已被其他窗口更新".encode() in linked[begin:end]
+    linked=linked[:begin]+"""        for(let attempt=0;;attempt++){
+            try{return await apply()}catch(error){
+                if(attempt>=4||!/已被其他窗口更新/u.test(String(error?.message||error)))throw error;
+                await new Promise(done=>setTimeout(done,25*(attempt+1)));
+            }
+        }
+    }
+""".encode()+linked[end:]
     # Serialize inline checkbox writes. An ACK must never restore the full stale
     # form snapshot: it can arrive after the authoritative config broadcast.
     one(b'window.SignalContext.caishengIsChildProfile && window.SignalContext.caishengGetTranslationConfig().then(e => {',b'window.SignalContext.caishengGetTranslationConfig().then(e => {if(Number.isSafeInteger(e?.__v)&&e.__v<Pve.__v)return;')
     one(b'const next=haituoRedactConfigSecrets({ ...cur, ...cfg });',b'if(Number.isSafeInteger(cfg?.__v)&&cfg.__v<cur.__v)return;const next=haituoRedactConfigSecrets({ ...cur, ...cfg });')
     one(b'let t = { ...e, openAIModel: e.model ?? Pve.openAIModel,',b'if(Number.isSafeInteger(e.__v)&&e.__v<Pve.__v)return;let t = { ...e, openAIModel: e.model ?? Pve.openAIModel,')
+    one(b'h(next), kve(next).then(',b'h(next), haituoCheckedConfigSet({translationMode:next.translationMode,efficiencyMode:next.efficiencyMode}).then(')
     one(b'h(t), kve(t, e).then(', b'h(t);const write=()=>haituoCheckedConfigSet(e);const op=(window.__htSwitchWrites||Promise.resolve()).then(write);window.__htSwitchWrites=op.catch(()=>{});op.then(')
     # Q receives only independently editable fields. Never replay a full form
     # (including model lists and secrets) on each slider or color input.

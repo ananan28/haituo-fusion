@@ -54,6 +54,10 @@ jobs:
         run: |
           test -s .build/core-port/shell-guest.png
           node -e "const r=require('node:child_process').spawnSync(require('./.build/probe/node_modules/electron'),['scripts/core836/check-native-environment.cjs'],{stdio:'inherit',timeout:45000});process.exit(r.status??1)"
+      - name: Verify native WhatsApp composer, dock and shortcut behavior
+        shell: bash
+        run: |
+          node -e "const r=require('node:child_process').spawnSync(require('./.build/probe/node_modules/electron'),['scripts/core836/check-wa-composer.cjs'],{stdio:'inherit',timeout:45000});process.exit(r.status??1)"
       - name: Verify native Signal backend does not present a desktop icon
         run: node -e "const c=require('node:child_process').spawn(require('./.build/probe/node_modules/electron'),['scripts/core836/native-account-icon.cjs','--caisheng-profile=signal-icon-fixture'],{stdio:['ignore','inherit','inherit','ipc'],timeout:45000});c.on('error',e=>{throw e});c.on('exit',code=>process.exit(code??1))"
       - name: Prepare full 8.37 application with original desktop shell
@@ -82,3 +86,71 @@ jobs:
           node scripts/core836/check-translation-renderer.cjs .build/core-port/candidate/bundles/preload/main.js
           python scripts/core836/desktop_tools_port.py .build/desktop-check.cjs
           node scripts/core836/check-desktop-tools.cjs .build/desktop-check.cjs
+
+  package:
+    needs: shell
+    if: success() && github.ref == 'refs/heads/release/1.9.7'
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/checkout@v4
+        with:
+          ref: 9915aa5b18c20661e57eaa914b3f0bbda5064879
+          persist-credentials: false
+          path: .upstream-inputs
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+      - run: python scripts/core836/official_input.py
+      - run: python scripts/core836/stage.py .build/official-app
+      - run: python scripts/core836/port-renderer.py
+      - run: python scripts/core836/port-host.py
+      - name: Stage application from the tested commit
+        run: python scripts/core836/assemble-smoke.py
+      - name: Build candidate, extract installer, verify shipped bytes and source snapshot
+        id: packaged
+        run: python scripts/core836/package-candidate.py --source
+      - name: Exercise child translations through the installed app before delivery
+        env:
+          HAITUO_NATIVE_GATE: child-translation
+        run: node scripts/core836/boot-smoke.cjs
+      - name: Start shipped app and open five fresh embedded Signal accounts
+        env:
+          HAITUO_NATIVE_GATE: signal
+        run: node scripts/core836/boot-smoke.cjs
+      - name: Stage verified installers and matching sources
+        if: success() && github.ref == 'refs/heads/release/1.9.7'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd .build/core836-final
+          python - <<'PY'
+          import hashlib,json,pathlib,os
+          m=json.loads(pathlib.Path('candidate.json').read_bytes())
+          assert m['commit']==os.environ['GITHUB_SHA'] and m['version']=='1.9.7'
+          assert m['shippedRuntime']['arch']=={'macos':'arm64','windows':'x64'}[m['target']]
+          for name,sha in [(m['installer'],m['sha256']),(m['source']['name'],m['source']['sha256'])]:
+              assert hashlib.file_digest(open(name,'rb'),'sha256').hexdigest()==sha
+              print(name,sha)
+          PY
+          shopt -s nullglob
+          gh release upload v1.9.7 *.dmg *.exe *.zip --repo "$GITHUB_REPOSITORY"
+      - name: Verify shipped WhatsApp independently
+        if: ${{ !cancelled() && steps.packaged.outcome == 'success' }}
+        env:
+          HAITUO_NATIVE_GATE: whatsapp
+        run: node scripts/core836/boot-smoke.cjs

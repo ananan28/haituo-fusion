@@ -67,3 +67,29 @@ verifyFieldWrites().catch(err=>{console.error(err);process.exitCode=1});
  const role=new Function('pools',text.slice(begin,end)+';return htRole')({primary});
  assert.deepEqual(primary.slice(1).map(role),['主模型','并行分流','同型号优先','待配置']);
 }
+
+async function verifyConcurrentModelAdd(){
+ const a=text.indexOf('function haituoActivePoolProvider('),b=text.indexOf('function haituoPoolControls(',a);
+ assert(a>=0&&b>a);
+ let seq=0, conflict=0,rows=[{provider:'openai',model:'existing'}];
+ const signal={
+  async caishengGetTranslationConfig(){return {__v:++seq,translationPools:{primary:rows.slice(),backup:[]}}},
+  async caishengSetTranslationConfig(patch){
+   assert.equal(patch.__v,seq);
+   assert(!('chatFontSize' in patch));
+   if(conflict++<2){
+    rows.push({provider:'custom',model:'other-'+seq});
+    throw Error('设置已被其他窗口更新，请重试');
+   }
+   rows=patch.translationPools.primary;return {ok:true};
+  }
+ };
+ const add=Function('window',text.slice(a,b)+';return haituoSavePoolChange')({SignalContext:signal});
+ await add('text',{},pool=>({...pool,primary:[...pool.primary,{provider:'openai',model:'added'}]}));
+ assert.deepEqual(rows.map(r=>r.model),['existing','other-1','other-2','added']);
+ signal.caishengSetTranslationConfig=async()=>{throw Error('disk unavailable')};
+ await assert.rejects(add('text',{},pool=>pool),/disk unavailable/);
+ assert.equal(seq,4);
+ console.log('Repeated simultaneous model and appearance changes retained; unrelated failures surfaced.');
+}
+verifyConcurrentModelAdd().catch(err=>{console.error(err);process.exitCode=1});
