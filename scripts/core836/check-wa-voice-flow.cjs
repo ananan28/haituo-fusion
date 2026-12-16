@@ -31,7 +31,8 @@ async function run({audio=false,leaseRefused=false,capture=null,translateError=n
   toast:(message,isError)=>toasts.push([message,isError]),
   webFrame:{executeJavaScript:code=>{paused.push(code);return Promise.resolve()}},
   document:{createElement:()=>node()}};
- await vm.runInNewContext('void ('+body+')',ctx);
+ const helpers=src.slice(src.indexOf('function haituoModelError('),src.indexOf('async function translate(e)'));
+ await vm.runInNewContext(helpers+'void ('+body+')',ctx);
  await voice.onclick({preventDefault(){},stopPropagation(){}});
  return {voice,invokes,toasts,copies,paused,output:voice.replacement};
 }

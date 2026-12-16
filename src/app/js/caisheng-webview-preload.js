@@ -521,10 +521,42 @@ function translationAction(e, t, n, icon = "📋") {
     }, !0), o;
 }
 
+// Format only at the UI boundary. Routing and retries need the original provider status.
+function haituoModelError(error) {
+    const raw = String(error?.message || error || "");
+    // Prefer the first actionable provider failure over errors from later fallbacks.
+    for (const detail of raw.split(/；(?=\s*(?:HTTP|[\w-]+ |Google|MyMemory|翻译池|未填写|未配置))/iu)) {
+        const brand = /deepseek/i.test(detail) ? "DeepSeek " : /mymemory/i.test(detail) ? "MyMemory " :
+            /Google 免费|google-free/i.test(detail) ? "Google 免费翻译" : /google/i.test(detail) ? "Google " :
+            /openai/i.test(detail) ? "OpenAI " : "";
+        if (/PLEASE SELECT TWO DISTINCT LANGUAGES|源语言和目标语言相同/i.test(detail)) return "源语言和目标语言相同";
+        if (/INVALID LANGUAGE PAIR|不支持该语种|语言对不支持/i.test(detail)) return "不支持该语言组合";
+        if (/insufficient[_ ]balance|余额不足|HTTP\s*402\b/i.test(detail)) return brand+"余额不足";
+        if (/insufficient[_ ]quota|额度(?:已)?用完|额度不足|quota exceeded|用量已耗尽/i.test(detail)) return brand+"额度已用完";
+        if (/HTTP\s*429\b|rate.?limit|too many requests|限流/i.test(detail)) return brand+"限流";
+        if (/(?:未填写|未配置|缺少|需要).{0,10}(?:密钥|API\s*Key)|missing api.?key/i.test(detail)) return brand+"未配置 API Key";
+        if (/HTTP\s*401\b|invalid.api.key|密钥无效|认证（401）/i.test(detail)) return brand+"API Key 无效";
+        if (/HTTP\s*403\b|forbidden|认证（403）/i.test(detail)) return brand+"无访问权限";
+        if (/model[_ ]not[_ ]found|模型不存在/i.test(detail)) return "模型不存在";
+        if (/timeout|timed out|超时/i.test(detail)) return "请求超时";
+        if (/fetch failed|网络|ERR_(?:CONNECTION|INTERNET|NETWORK)/i.test(detail)) return "网络连接失败";
+        if (/HTTP\s*5\d\d\b|服务不可用/i.test(detail)) return "服务暂不可用";
+        if (/翻译池为空|翻译服务配置不完整/.test(detail)) return "未配置翻译接口";
+        if (/截断|数值不符|整句未翻译|译文不完整/.test(detail)) return "译文不完整或有误";
+        if (/翻译配置未同步/.test(detail)) return "账号设置未同步";
+    }
+    return "服务暂不可用";
+}
+
+async function haituoInvokeModel(channel, payload) {
+    try { return await ipcRenderer.invoke(channel, payload); }
+    catch (error) { throw Error(haituoModelError(error)); }
+}
+
 async function translate(e) {
     const t = e.trim();
     if (!HAN.test(t)) return t;
-    const n = await ipcRenderer.invoke("caisheng:translate", {
+    const n = await haituoInvokeModel("caisheng:translate", {
         text: t,
         targetLanguage: settings.targetLanguage || "en",
         provider: settings.inputTranslationProvider || "google-free",
@@ -542,7 +574,7 @@ async function translateMessage(e, t = !1, messageId, attachmentOnly = !1) {
     const content = String(e || "").replace(/https?:\/\/\S+|www\.\S+/giu, " ");
     const han = (content.match(/\p{Script=Han}/gu) || []).length;
     const latin = (content.match(/[a-z]+(?:['’][a-z]+)?/giu) || []).length;
-    const n = han > latin ? settings.targetLanguage || "en" : "zh-CN", context = recentMessageNodes().slice(-10).map(node => String(node.innerText || node.textContent || "").trim()).filter(Boolean).join("\n").slice(-6000), o = await ipcRenderer.invoke("caisheng:translate", {
+    const n = han > latin ? settings.targetLanguage || "en" : "zh-CN", context = recentMessageNodes().slice(-10).map(node => String(node.innerText || node.textContent || "").trim()).filter(Boolean).join("\n").slice(-6000), o = await haituoInvokeModel("caisheng:translate", {
         text: e,
         targetLanguage: n,
         provider: t ? "smart-retranslate" : settings.chatTranslationProvider || "google-free",
@@ -593,7 +625,7 @@ function formatMessageParagraphs(source, translation) {
 
 async function translateVoiceText(e) {
     const targetLanguage = HAN.test(e) ? settings.targetLanguage || "en" : "zh-CN";
-    const result = await ipcRenderer.invoke("caisheng:translate", { text: e, targetLanguage, provider: settings.chatTranslationProvider || "google-free", purpose: "chat" });
+    const result = await haituoInvokeModel("caisheng:translate", { text: e, targetLanguage, provider: settings.chatTranslationProvider || "google-free", purpose: "chat" });
     if (!result || "string" != typeof result.text || !result.text.trim()) throw new Error("语音文字翻译未返回结果");
     return result.text.trim();
 }
@@ -718,7 +750,7 @@ async function updateBackTranslation(e, composerHint = null) {
     try {
         let t;
         try {
-            t = await Promise.race([ ipcRenderer.invoke("caisheng:translate", {
+            t = await Promise.race([ haituoInvokeModel("caisheng:translate", {
                 text: e,
                 targetLanguage: "zh-CN",
                 provider: settings.chatTranslationProvider || "google-free",
@@ -726,7 +758,7 @@ async function updateBackTranslation(e, composerHint = null) {
             }), new Promise((e, t) => setTimeout(() => t(new Error("回译线路响应超时")), 1800)) ]);
         } catch {
             if(settings.backTranslationEnabled===false || generation!==backTranslationGeneration)return;
-            t = await ipcRenderer.invoke("caisheng:translate", {
+            t = await haituoInvokeModel("caisheng:translate", {
                 text: e,
                 targetLanguage: "zh-CN",
                 provider: "google-free"
@@ -1116,7 +1148,7 @@ function showPanel(e) {
         quickActionPending = !0; busy.add(composer);
         quickTranslate.disabled = quickRetranslate.disabled = a.disabled = s.disabled = !0, toast(direct ? "正在发送原文…" : forceAi ? "正在结合上下文重新翻译…" : "正在翻译…");
         try {
-            const context = recentMessageNodes().slice(-10).map(node => String(node.innerText || node.textContent || "").trim()).filter(Boolean).join("\n").slice(-6000), result = direct ? { text: source } : forceAi ? await ipcRenderer.invoke("caisheng:translate", { text: source, targetLanguage: settings.targetLanguage || "en", provider: "smart-retranslate", purpose: "input", apiKey: settings.apiKey, groqApiKey: settings.groqApiKey, deepLApiKey: settings.deepLApiKey, context, forceRefresh: !0 }) : { text: await translate(source) }, translated = String(result?.text || "").trim();
+            const context = recentMessageNodes().slice(-10).map(node => String(node.innerText || node.textContent || "").trim()).filter(Boolean).join("\n").slice(-6000), result = direct ? { text: source } : forceAi ? await haituoInvokeModel("caisheng:translate", { text: source, targetLanguage: settings.targetLanguage || "en", provider: "smart-retranslate", purpose: "input", apiKey: settings.apiKey, groqApiKey: settings.groqApiKey, deepLApiKey: settings.deepLApiKey, context, forceRefresh: !0 }) : { text: await translate(source) }, translated = String(result?.text || "").trim();
             if (shortcut && (epoch !== haituoTranslationPolicyEpoch || settings.backTranslationEnabled === false)) return;
             if (!translated) throw new Error("翻译结果为空");
             if (!composer.isConnected || findComposer() !== composer || read(composer) !== nativeBefore) throw new Error("消息框已变化，未覆盖或发送；请重试");
@@ -1626,7 +1658,7 @@ function haituoInstallMessageScanner() {
                             bytes = new Uint8Array(await blob.arrayBuffer()), mimeType = blob.type || audio.getAttribute("type") || "audio/ogg";
                         }
                         const extension = /webm/iu.test(mimeType) ? "webm" : /mp4|m4a/iu.test(mimeType) ? "m4a" : /mpeg|mp3/iu.test(mimeType) ? "mp3" : /wav/iu.test(mimeType) ? "wav" : "ogg";
-                        const result = await ipcRenderer.invoke("caisheng:transcribe-audio", { bytes, mimeType, fileName: `voice.${extension}` });
+                        const result = await haituoInvokeModel("caisheng:transcribe-audio", { bytes, mimeType, fileName: `voice.${extension}` });
                         voice.textContent = "翻译中…";
                         const translated = await translateVoiceText(result.text);
                         const output = document.createElement("div"), transcript = document.createElement("div"), translation = document.createElement("div"), voiceActions = document.createElement("span");
@@ -2132,7 +2164,7 @@ function haituoChatPreviewWanted() {
 function haituoSyncChatPreview() {
     if (haituoChatPreviewWanted()) {
         if (!window.__haituoChatPreview) window.__haituoChatPreview = haituoInstallChatHoverPreview({ document, window,
-            translate: text => ipcRenderer.invoke('caisheng:translate', { text, targetLanguage:'zh-CN', provider:settings.chatTranslationProvider || 'google-free', purpose:'chat' })
+            translate: text => haituoInvokeModel('caisheng:translate', { text, targetLanguage:'zh-CN', provider:settings.chatTranslationProvider || 'google-free', purpose:'chat' })
         });
     } else if (window.__haituoChatPreview) {
         window.__haituoChatPreview.destroy();

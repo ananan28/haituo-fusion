@@ -26,6 +26,14 @@ anchor = b'timers:new Ee,Emojify:xe,async getLocalizedEmojiList(e)'
 if any(OLD.count(m) != 1 for m in (begin, end)) or src.count(anchor) != 1 or b'caishengIsChildProfile:' in src:
     sys.exit('Non-unique or changed renderer entry point')
 api = OLD[OLD.index(begin):OLD.index(end)]
+guest=(ROOT/'src/app/js/caisheng-webview-preload.js').read_bytes()
+formatter=guest[guest.index(b'function haituoModelError('):guest.index(b'async function haituoInvokeModel(')]
+for channel in [b'translate',b'transcribe-audio']:
+    call=b'u.ipcRenderer.invoke(`caisheng:'+channel+b'`, e)'
+    assert api.count(call)==1
+    api=api.replace(call, call+b'.catch(error=>{throw Error(haituoModelError(error))})')
+src=src.replace(b'(function(require, __dirname, exports){',b'(function(require, __dirname, exports){'+formatter,1)
+assert src.count(b'function haituoModelError(')==1
 if b'u=require(`electron`)' not in src or b'setIsCallActive(e){u.ipcRenderer.send(' not in src:
     sys.exit('8.36 Electron binding changed')
 out = ROOT / '.build/core-port/candidate' / REL
@@ -55,7 +63,7 @@ with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
     testfile.write_bytes(transformed)
     subprocess.run(['node','--check',str(testfile)],check=True)
     bridge = tmp/'bridge.cjs'
-    bridge.write_bytes(b'module.exports=(u,process)=>({'+api+b'});')
+    bridge.write_bytes(formatter+b'module.exports=(u,process)=>({'+api+b'});')
     subprocess.run(['node',str(ROOT/'scripts/core836/check-bridge.cjs'),str(bridge)],check=True)
     testfile.replace(out)
 print('8.36 candidate native SignalContext port validated; native host and UI not certified.')

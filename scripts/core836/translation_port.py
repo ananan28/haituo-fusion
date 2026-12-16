@@ -90,8 +90,21 @@ def module():
     const matches=Array.isArray(payload.matches)?payload.matches.filter(x=>x?.segment&&norm(x.translation)===norm(text)):[];
     if(matches.length&&!matches.some(x=>norm(x.segment)===norm(source)))throw Error('翻译记忆不是当前原文，已拒绝');
     return text;""".encode())
+        if name=='haituoMyMemoryText':
+            a=bit.index(b'    if (status === 429 ||')
+            b=bit.index(b'    if (status && status !== 200)',a)
+            bit=bit[:a]+'''    const details=String(payload?.responseDetails || "")+" "+text;
+    if(/PLEASE SELECT TWO DISTINCT LANGUAGES/i.test(details))throw Error("源语言和目标语言相同");
+    if(/INVALID LANGUAGE PAIR/i.test(details))throw Error("语言对不支持");
+    if(/QUOTA EXCEEDED|DAILY LIMIT EXCEEDED|USED ALL AVAILABLE/i.test(details))throw Error("MyMemory 额度已用完");
+    if(status===429)throw Error("MyMemory 限流");
+    if(/MYMEMORY WARNING|IS NOT AVAILABLE/iu.test(text))throw Error("MyMemory 服务不可用");
+'''.encode()+bit[b:]
         if name=='Xp':
             bit=replace_one(bit,b'haituoMyMemoryText(await Yp(r.href, {}, a))',b'haituoMyMemoryText(await Yp(r.href, {}, a),t)')
+            key=b'new URL(`https://api.mymemory.translated.net/get`);'
+            bit=replace_one(bit,key,key+'''
+        if(e.split('-')[0].toLowerCase()===n.split('-')[0].toLowerCase())throw Error("源语言和目标语言相同");'''.encode())
             start=bit.index(b'content: `Translate the message directly')
             end=bit.index(b'`',start+len(b'content: `'))
             bit=bit[:start]+b'content: htLiteralPrompt(n)'+bit[end+1:]

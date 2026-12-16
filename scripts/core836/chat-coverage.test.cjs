@@ -36,7 +36,7 @@ for(const [name,source,lang,out,want] of [
 ])test(name,()=>assert.equal(invalid(source,lang,out),want));
 test('WhatsApp bubble requests translate this message with bounded visible context and auto direction',async()=>{
  const src=fs.readFileSync('src/app/js/caisheng-webview-preload.js','utf8');
- const a=src.indexOf('async function translateMessage('),b=src.indexOf('function formatMessageParagraphs(',a);
+ const a=src.indexOf('function haituoModelError('),b=src.indexOf('function formatMessageParagraphs(',a);
  const nodes=[...Array(14)].map((_,i)=>({innerText:'  history '+i+'  '})).concat([{innerText:'   '},{innerText:''}]);
  const visible=nodes.slice(-10).map(n=>String(n.innerText).trim()).filter(Boolean);
  const sandbox=o=>vm.runInNewContext(src.slice(a,b)+';translateMessage',{settings:{chatTranslationProvider:'google-free',targetLanguage:'en-US'},recentMessageNodes:()=>o,ipcRenderer:{invoke:async(_,req)=>{requests.push(req);return {text:'我不一定会去。'}}}});
