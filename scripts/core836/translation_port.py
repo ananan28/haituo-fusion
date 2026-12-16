@@ -104,6 +104,18 @@ def module():
             bit=replace_one(bit,b'if (!o) throw',b'o=await htRepairCopied(e,o,Xp); if (!o) throw')
             bit=replace_one(bit,b'&& existing?.text?.trim()',b'&& !htBadChat(part,existing) && existing?.text?.trim()')
             bit=replace_one(bit,b'cache[key] = {',"if(htBadChat(part,result))throw Error('译文中仍有整句未翻译，请重试或切换翻译服务'); cache[key] = {".encode())
+        if name=='haituoPumpRequests':
+            bit=replace_one(bit,b'(e.priority ? 3 : 2)',b'(e.priority ? 13 : e.history ? 12 : 2)')
+        if name=='haituoScheduleRequest':
+            bit=replace_one(bit,b'priority = false)',b'priority = false, history = false)')
+            bit=replace_one(bit,b'priority, queuedAt:',b'priority, history, queuedAt:')
+        if name=='haituoRunProvider':
+            bit=replace_one(bit,b'.includes(e.purpose));',b'.includes(e.purpose),!!e.__haituoHistory);')
+        if name=='haituoSharedChatCacheKey':
+            bit=replace_one(bit,b'function haituoSharedChatCacheKey(e) {',b'''function haituoSharedChatCacheKey(e) {
+    if(e.__haituoWhatsAppSession)return JSON.stringify(['wa-history-v2',e.messageScope,e.messageId||'',e.targetLanguage||'zh-CN',String(e.text||'').trim()]);''')
+        if name=='haituoTranslationCacheKey':
+            bit=replace_one(bit,b'...(e.messageScope ? [e.messageScope] : [])',b'...(e.messageScope ? [e.messageScope,e.messageId||""] : [])')
         if name=='haituoExistingChatTranslation':
             bit=replace_one(bit,b'if (shared?.text',b'if (!htBadChat(e,shared) && shared?.text')
             bit=replace_one(bit,b'if (!value?.text',b'if (htBadChat(e,value) || !value?.text')

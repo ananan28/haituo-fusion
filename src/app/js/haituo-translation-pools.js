@@ -26,7 +26,85 @@ function rotationStart(key,pools,primaryEnabled){
  return 0;
 }
 function rememberRotation(key,entry){if(!key||!entry)return;rotation.delete(key);rotation.set(key,{last:rotationEntryKey(entry)});if(rotation.size>ROTATION_LIMIT)rotation.delete(rotation.keys().next().value)}
+// Only automatic message translations compete for history slots. Work stays
+// bound to its own request and promise; no concatenation or positional replies.
+const historyBusy=new Map(), historyWaiters=new Set(), recentUse=new Map(), historyCooldown=new Map();
+let historyCount=0,sequence=0;
+function historyEntries(pools){
+ const unique=new Map();
+ for(const group of ['primary','backup'])for(const entry of pools[group]||[]){
+  if(entry.enabled===false||(!entry.apiKey&&!['google-free','mymemory','libre'].includes(entry.provider)))continue;
+  const model=String(entry.model||entry.provider).trim().toLowerCase();
+  const id=require('node:crypto').createHash('sha256').update(JSON.stringify([
+   entry.provider,(entry.endpoint||'').trim().replace(/\/+$/,''),model,entry.region||'',(entry.apiKey||'').trim()
+  ])).digest('hex');
+  if(!unique.has(id))unique.set(id,{entry,group,id,model});
+ }
+ const entries=[...unique.values()];
+ for(const item of entries)item.weight=item.model===entries[0].model?2:1;
+ return entries;
+}
+async function reserveHistory(entries){
+ for(;;){
+  let best;
+  if(historyCount<12)for(const item of entries){
+   if((historyCooldown.get(item.id)||0)>Date.now())continue;
+   const used=historyBusy.get(item.id)||0;
+   if(used>=item.weight)continue;
+   const last=recentUse.get(item.id)||0;
+   // Give each interface a first job before filling the extra main-model slots.
+   if(!best||used<best.used||used===best.used&&(item.weight>best.item.weight||
+      item.weight===best.item.weight&&last<best.last))best={item,used,last};
+  }
+  if(best){
+   const {item,used}=best;
+   historyBusy.set(item.id,used+1);historyCount++;
+   recentUse.delete(item.id);recentUse.set(item.id,++sequence);
+   if(recentUse.size>128)recentUse.delete(recentUse.keys().next().value);
+   return item;
+  }
+  if(![...entries].some(item=>(historyCooldown.get(item.id)||0)<=Date.now()))return null;
+  await new Promise(resolve=>historyWaiters.add(resolve));
+ }
+}
+function releaseHistory(id){
+ const left=historyBusy.get(id)-1;
+ if(left)historyBusy.set(id,left);else historyBusy.delete(id);
+ historyCount--;
+ for(const wake of historyWaiters)wake();
+ historyWaiters.clear();
+}
+async function runHistory(entries,request,translate){
+ const remaining=new Set(entries),errors=[];
+ while(remaining.size){
+  const item=await reserveHistory(remaining);
+  if(!item)break;
+  remaining.delete(item);
+  const {entry,group,id}=item;
+  try{
+   const result=await translate({...requestFor(entry,request),__haituoHistory:true});
+   if(!result?.text?.trim())throw Error('翻译结果为空');
+   if(group==='primary')rememberRotation(rotationKey(request),entry);
+   return {...result,provider:entry.provider,pool:group};
+  }catch(error){
+   if(error?.code==='TRANSLATION_BAD_JSON'||/TRANSLATION_BAD_JSON/.test(String(error)))throw error;
+   if(error?.status===429||[401,402,403].includes(error?.status)){
+    const delay=error.status===429?Math.max(1000,Number(error.retryAfterMs)||5000):30000;
+    historyCooldown.delete(id);historyCooldown.set(id,Date.now()+delay);
+    if(historyCooldown.size>128)historyCooldown.delete(historyCooldown.keys().next().value);
+   }
+   errors.push(error?.message||String(error));
+   if(!remaining.size&&error?.status===429&&Number(error.retryAfterMs)>5000)throw error;
+  }finally{releaseHistory(id)}
+ }
+ const failure=Error('历史消息翻译接口均未成功：'+errors.slice(-3).join('；'));
+ failure.status=422;throw failure;
+}
 async function run(pools,request,translate,sleep=ms=>new Promise(r=>setTimeout(r,ms))){const errors=[];let primaryProvider=(pools.primary||[])[0]?.provider,lastPrimaryProvider;
+ if(request.purpose==='chat'&&request.messageId&&!request.forceRefresh&&!request.__haituoLine&&request.provider!=='smart-retranslate'){
+  const entries=historyEntries(pools);
+  if(entries.length>1)return runHistory(entries,request,translate);
+ }
  const primary=[],backup=[];
  for(const entry of pools.primary||[])primary.push(['primary',entry]);
  for(const entry of pools.backup||[])backup.push(['backup',entry]);

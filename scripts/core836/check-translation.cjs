@@ -46,6 +46,8 @@ function event(url,acct) {const session={},frame={url};if(acct)ss.set(session,ac
  assert.equal((await invoke('translate',a,payload)).text,'原文的译文');
  assert.equal((await invoke('translate',a,payload)).text,'原文的译文');assert.equal(calls.length,1);
  assert.equal((await invoke('translate',b,payload)).text,'原文的译文');assert.equal(calls.length,2);
+ assert.equal((await invoke('translate',a,{...payload,messageId:'different-chat'})).text,'原文的译文');
+ assert.equal(calls.length,3,'different WhatsApp message IDs must not reuse a text-only cache entry');
  assert.equal((await invoke('webview-translate',a,'Synthetic input','en',{purpose:'input',provider:'google-free'})).text,'原文的译文');
  assert.equal(new URL(calls[0]).searchParams.get('tl'),'zh');
  assert.equal(new URL(calls.at(-1)).searchParams.get('tl'),'en');

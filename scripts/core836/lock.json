@@ -160,7 +160,7 @@
   ]
  },
  "sealed": {
-  "js/caisheng-webview-preload.js": "4fd4d5d9aa4eaf886293d2ef50006bee6cc5dc745b2ff74e316a6b8c3d714c56",
+  "js/caisheng-webview-preload.js": "af9220225d0c7a8839e354edcce65e8bd4f9783b05ec455b804c9c7067523f51",
   "js/haituo-canvas-only.js": "3f0482a8f554bc126e8c2c147d12e571f9aff7b7d81123e26a202946977c10e1",
   "js/haituo-captcha-relay.js": "00ff34a752054c20deced5e9a35c08b9305c119c70f92d9fe2a7ab1f4c5fc97d",
   "js/haituo-clipboard.js": "8f71bf57f7fac41ac41cfb39e17cba88e1aa1dd63167e3fc897eaca399954c78",
@@ -181,7 +181,7 @@
   "js/haituo-signal-media.js": "d58eb6e0e57db1f36b1852e185fc5304eea0ed2b02d8d51d01a3514b1d3599df",
   "js/haituo-signal-message-record.js": "6518be4f7acf7261ac253dcfd6f27b05fbd7b665ddc61c153655c161bd806e74",
   "js/haituo-startup-keyboard.js": "8d3bd1ee8194e41a3481953ec0b92729c53e8e869b14012a33a46b79422df9f5",
-  "js/haituo-translation-pools.js": "2652340beec0c0d0547d496982937fe1a1aff71898c94c219b8286aeb7d6d397",
+  "js/haituo-translation-pools.js": "a5ae4db10788cf01f3e9c249ce56c236f86f8eedb9b3cb7b40ccce24979c28ab",
   "js/haituo-wa-bootstrap.js": "17579403fdf218a5cdcaa74e15ba81ea2a2371ce484695bf9b087e25dde8f7c9",
   "js/haituo-wa-guest-fixture.js": "ec23e7afdf3db69b2c219a3fec482155471907840b3d0cb7943b3f38b24f6885",
   "js/haituo-wa-identity.js": "579278a2f7dea6db29387e07ced75bf907dae2be5449efbdad51de344d977fb4",

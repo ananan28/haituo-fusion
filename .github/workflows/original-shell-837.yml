@@ -1,7 +1,7 @@
-name: Haituo 1.9.5 on Signal Desktop 8.37 (original 1.6.9 shell)
+name: Haituo 1.9.6 on Signal Desktop 8.37 (original 1.6.9 shell)
 on:
   push:
-    branches: ['release/1.9.5']
+    branches: ['release/1.9.6']
   workflow_dispatch:
 permissions:
   actions: read
@@ -70,7 +70,7 @@ jobs:
           node scripts/core836/check-signal-voice-read.cjs .build/core-port/candidate/bundles/preload/main.js
           node scripts/core836/check-child-translation.cjs .build/translation-check.cjs
           node --test scripts/core836/chat-coverage.test.cjs scripts/core836/translation-input.test.cjs scripts/core836/existing-profile-key.test.cjs scripts/core836/signal-accounts.test.cjs scripts/core836/captcha-relay.test.cjs
-          node --test scripts/backtranslation-switches.test.cjs scripts/startup-keyboard.test.cjs scripts/translation-queue.test.cjs scripts/translate-core.test.cjs
+          node --test scripts/history-dispatch.test.cjs scripts/backtranslation-switches.test.cjs scripts/startup-keyboard.test.cjs scripts/translation-queue.test.cjs scripts/translate-core.test.cjs
           python scripts/core836/test_package_candidate.py
           python scripts/core836/check-baseline-routes.py
           node scripts/core836/check-wired-modules.cjs
@@ -89,7 +89,7 @@ jobs:
           HAITUO_NATIVE_GATE: signal
         run: node scripts/core836/boot-smoke.cjs
       - name: Stage verified installers and matching sources
-        if: success() && github.ref == 'refs/heads/release/1.9.5'
+        if: success() && github.ref == 'refs/heads/release/1.9.6'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -98,14 +98,14 @@ jobs:
           python - <<'PY'
           import hashlib,json,pathlib,os
           m=json.loads(pathlib.Path('candidate.json').read_bytes())
-          assert m['commit']==os.environ['GITHUB_SHA'] and m['version']=='1.9.5'
+          assert m['commit']==os.environ['GITHUB_SHA'] and m['version']=='1.9.6'
           assert m['shippedRuntime']['arch']=={'macos':'arm64','windows':'x64'}[m['target']]
           for name,sha in [(m['installer'],m['sha256']),(m['source']['name'],m['source']['sha256'])]:
               assert hashlib.file_digest(open(name,'rb'),'sha256').hexdigest()==sha
               print(name,sha)
           PY
           shopt -s nullglob
-          gh release upload v1.9.5 *.dmg *.exe *.zip --repo "$GITHUB_REPOSITORY"
+          gh release upload v1.9.6 *.dmg *.exe *.zip --repo "$GITHUB_REPOSITORY"
       - name: Verify shipped WhatsApp independently
         if: ${{ !cancelled() && steps.packaged.outcome == 'success' }}
         env:

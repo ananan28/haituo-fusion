@@ -6,9 +6,9 @@ const check=async()=>{
  const links=fs.readFileSync(path.join(dir,'background.html'),'utf8').match(/<link\b[^>]*>/gi).filter(t=>/stylesheet/i.test(t)).join('\n');
  assert(links.includes('haituo-layout.css'));assert(links.includes('manifest.css'));
  fs.writeFileSync(file,'<!doctype html><meta charset=utf-8>'+links+'<div class="CompositionArea"><div class="CaishengComposerTranslator"><div class="CaishengComposerTranslator__toolbar"><strong>海拓翻译</strong><select><option>English</option></select><button>API 设置</button><button>翻译并替换</button><button>翻译并发送</button><button>⌄</button></div></div></div>');
- const win=new BrowserWindow({show:false,width:1000,height:500});await win.loadFile(file);
+ let win;
  for(const width of [960,520,320]){
-  win.setContentSize(width,480);const row=await win.webContents.executeJavaScript('('+async function(width){
+  const previous=win;win=new BrowserWindow({show:false,useContentSize:true,width,height:480});previous?.destroy();await win.loadFile(file);const row=await win.webContents.executeJavaScript('('+async function(width){
    await document.fonts.ready;for(let i=0;i<200&&window.innerWidth!==width;i++)await new Promise(r=>setTimeout(r,20));const area=document.querySelector('.CompositionArea'),bar=document.querySelector('.CaishengComposerTranslator__toolbar');area.style.width=width+'px';
    const rects=[...bar.children].map(el=>el.getBoundingClientRect()).filter(r=>r.width>0);const r=bar.getBoundingClientRect();
    return {width,rows:new Set(rects.map(b=>Math.round(b.y+b.height/2))).size,lines:new Set(rects.filter((_,i)=>i>0).map(b=>Math.round(b.y+b.height/2))).size,inside:rects.every(b=>b.x>=r.x-1&&b.right<=r.right+1),clear:rects.every((b,i)=>rects.slice(i+1).every(c=>Math.min(b.bottom,c.bottom)<=Math.max(b.top,c.top)||c.left-b.right>=7)),gap:parseFloat(getComputedStyle(bar).columnGap),guard:!!bar.querySelector('input[type=checkbox]'),display:getComputedStyle(bar).display,vw:window.innerWidth};

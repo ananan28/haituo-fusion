@@ -1629,7 +1629,7 @@ function haituoInstallMessageScanner() {
     const sessionTranslations=new Map,accountScope=new URL(window.location.href).searchParams.get('haituoWorkspace')||'isolated-webview';
     const messageContainer=()=>document.querySelector('#main [data-testid="conversation-panel-messages"]')||document.querySelector('#main');
     const conversationScope=()=>{const root=document.querySelector('#main'),header=root?.querySelector('header,[data-testid="conversation-header"]');return String(header?.querySelector('[title]')?.getAttribute('title')||header?.innerText||header?.textContent||'current-conversation').trim()};
-    const sessionKey=(text,target)=>JSON.stringify([accountScope,conversationScope(),target,String(text).normalize('NFKC').replace(/\s+/gu,' ').trim()]);
+    const sessionKey=(text,target,messageId)=>JSON.stringify([accountScope,conversationScope(),messageId,target,String(text).trim()]);
     // Resident cache is disabled; use the ordinary 1.6.4 message observer.
     installWhatsAppNotificationBridge(), installWhatsAppUnreadObserver();
     refreshSettings().then(() => {
@@ -1746,7 +1746,7 @@ function haituoInstallMessageScanner() {
             }
             const mount = haituoWhatsAppTranslationMount(e, roots);
             if (e.dataset.haituoTranslationDone === "1" && (haituoLocalBilingualView?.isActive() || e.querySelector(".haituo-wa-message-translation"))) continue;
-            const memoKey=sessionKey(n,haituoMessageTarget(n));
+            const memoKey=sessionKey(n,haituoMessageTarget(n),messageId);
             const memoHit=isWhatsApp()&&sessionTranslations.has(memoKey);
             // Virtual rows retain data-* flags after their child DOM is replaced.
             // A memory hit repairs missing DOM regardless of pending/retry flags.
@@ -1756,7 +1756,7 @@ function haituoInstallMessageScanner() {
                 delete e.dataset.haituoTranslationPending;
                 continue;
             }
-            translationTargets.push({ e, t: e, n, mount, messageId, target:haituoMessageTarget(n), memoKey:sessionKey(n,haituoMessageTarget(n)),conversation:conversationScope(), attachmentOnly: false,policyEpoch:haituoTranslationPolicyEpoch });
+            translationTargets.push({ e, t: e, n, mount, messageId, target:haituoMessageTarget(n), memoKey,conversation:conversationScope(), attachmentOnly: false,policyEpoch:haituoTranslationPolicyEpoch });
         }
         if(haituoLocalBilingualView && localRecords.length) await haituoLocalBilingualView.observe(localRecords,visibleMessages);
         const applyTranslation = item => {
@@ -1765,7 +1765,7 @@ function haituoInstallMessageScanner() {
             if (!haituoMessageTranslationOn(item.e)||item.policyEpoch!==haituoTranslationPolicyEpoch||item.conversation!==conversationScope()) return;
             const { e, t, n, r, mount } = item;
             const liveId = e.getAttribute("data-id") || e.closest("[data-id]")?.getAttribute("data-id") || (isTelegram() ? e.getAttribute("data-mid") : undefined);
-            if (item.messageId !== liveId) return;
+            if (item.messageId !== liveId || !haituoCurrentWebMessage(item) || item.target !== haituoMessageTarget(item.n)) return;
             if (e.isConnected && mount?.isConnected && e.dataset.haituoTranslationSource === n) {
                 let status = e.querySelector('.haituo-wa-translation-error');
                 if (item.error) {
@@ -1828,7 +1828,7 @@ function haituoInstallMessageScanner() {
                     const a = t.currentTarget;
                     a.disabled = !0, a.textContent = "…";
                     try {
-                        const result=await translateMessage(n,!0,item.messageId);if(isWhatsApp())sessionTranslations.set(item.memoKey,result);translationText.textContent=formatMessageParagraphs(n,result);a.textContent="✨";
+                        const result=await translateMessage(n,!0,item.messageId);if(!haituoCurrentWebMessage(item)||item.conversation!==conversationScope()||item.policyEpoch!==haituoTranslationPolicyEpoch)return;if(isWhatsApp())sessionTranslations.set(item.memoKey,result);translationText.textContent=formatMessageParagraphs(n,result);a.textContent="✨";
                     } catch (e) {
                         toast(e instanceof Error ? e.message : "智能重新翻译失败", !0), a.textContent = "✨";
                     } finally {
@@ -1846,11 +1846,12 @@ function haituoInstallMessageScanner() {
         const worker = async () => {
             while (queueIndex < queue.length) {
                 const item = queue[queueIndex++];
-                if(scrolling){delete item.t.dataset.haituoTranslationPending;continue}
-                if(!haituoMessageTranslationOn(item.e)||item.policyEpoch!==haituoTranslationPolicyEpoch){delete item.t.dataset.haituoTranslationPending;continue}
+                if(scrolling){if(item.policyEpoch===haituoTranslationPolicyEpoch&&haituoCurrentWebMessage(item))delete item.t.dataset.haituoTranslationPending;continue}
+                if(!haituoCurrentWebMessage(item)||item.policyEpoch!==haituoTranslationPolicyEpoch)continue;
+                if(item.conversation!==conversationScope()||!haituoMessageTranslationOn(item.e)){delete item.t.dataset.haituoTranslationPending;continue}
                 try {
                     item.r = await translateMessage(item.n, !1, item.messageId, item.attachmentOnly);
-                    if(isWhatsApp()&&item.r)sessionTranslations.set(item.memoKey,item.r);
+                    if(isWhatsApp()&&item.r&&item.policyEpoch===haituoTranslationPolicyEpoch&&haituoCurrentWebMessage(item))sessionTranslations.set(item.memoKey,item.r);
                     if (item.policyEpoch===haituoTranslationPolicyEpoch && haituoCurrentWebMessage(item)) {
                         item.t.dataset.haituoTranslationDone = "1";
                         if (!item.r && item.attachmentOnly) item.t.dataset.haituoAttachmentMiss = "1";
@@ -1868,7 +1869,7 @@ function haituoInstallMessageScanner() {
             }
         };
         regionScanBusy = !1;
-        await Promise.all(Array.from({ length: Math.min(2, queue.length) }, worker));
+        await Promise.all(Array.from({ length: Math.min(12, queue.length) }, worker));
         } finally {
             regionScanBusy = !1;
         }

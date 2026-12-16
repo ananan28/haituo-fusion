@@ -1,6 +1,6 @@
 // One scheduler per renderer. Start work only while its message is still visible.
 // The transport timeout therefore does not include waiting behind history rows.
-function htHistoryScheduler(limit=2){
+function htHistoryScheduler(limit=12){
  let active=0;const queue=new Set();
  const pump=()=>{while(active<limit&&queue.size){
   const task=queue.values().next().value;queue.delete(task);
