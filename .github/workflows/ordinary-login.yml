@@ -3,7 +3,7 @@ on:
   push:
     branches: ['test/ordinary-197-login']
 permissions:
-  contents: read
+  contents: write
 jobs:
   login:
     runs-on: windows-2022
