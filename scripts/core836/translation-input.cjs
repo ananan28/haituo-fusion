@@ -7,6 +7,7 @@ module.exports=function bindTranslationInput({element,active,settings,read,repla
  const keydown=async event=>{
   if(!active()||event.isComposing||event.key==='Process')return;
   const config=settings(),key=String(event.key||'').toLowerCase(),shortcut=config.translateShortcut||'triple-space';
+  if(config.backTranslationEnabled===false||event.keyCode===229){spaces=0;return}
   let match=!event.metaKey&&key==='t'&&((shortcut==='alt-t'&&event.altKey&&!event.ctrlKey&&!event.shiftKey)||(shortcut==='ctrl-shift-t'&&event.ctrlKey&&event.shiftKey&&!event.altKey)||(shortcut==='ctrl-alt-t'&&event.ctrlKey&&event.altKey&&!event.shiftKey));
   if(shortcut==='triple-space'&&[' ','spacebar'].includes(key)&&!event.ctrlKey&&!event.altKey&&!event.metaKey&&!event.shiftKey){
    const now=Date.now();spaces=now-lastSpace<1200?spaces+1:1;lastSpace=now;
@@ -15,15 +16,15 @@ module.exports=function bindTranslationInput({element,active,settings,read,repla
   if(!match||!read().trim())return;
   event.preventDefault();event.stopImmediatePropagation();spaces=0;
   if(running)return;
-  const source=read().trim(),token=++generation;
+  const source=read().trim(),token=++generation,epoch=window.__haituoBackPolicyEpoch||0;
   running=true;
   try{
    preview('正在翻译…');
    const result=await translate(source,{...config,targetLanguage:/[\u3400-\u9fff]/u.test(source)?'en':'zh-CN'},'input');
-   if(!valid(token,source))return;
+   if(!valid(token,source)||settings().backTranslationEnabled===false||epoch!==(window.__haituoBackPolicyEpoch||0))return;
    replace(result);
    if(settings().backTranslationEnabled===false){hide();return}
-   const epoch=window.__haituoBackPolicyEpoch||0;
+
    const back=await translate(result,{...settings(),targetLanguage:'zh-CN'},'chat');
    if(valid(token,result.trim())&&settings().backTranslationEnabled!==false&&(window.__haituoBackPolicyEpoch||0)===epoch)preview('回译：'+back);
   }catch(error){if(!disposed&&active())preview(error?.message||'翻译失败',true)}

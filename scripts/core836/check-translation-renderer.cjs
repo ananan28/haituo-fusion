@@ -26,9 +26,12 @@ data.backTranslationEnabled=false;assert.equal(display().props.style.display,'no
 group=true;data.groupBackTranslationEnabled=false;data.backTranslationEnabled=true;assert.equal(display().props.style.display,'none');
 assert.equal(message({text:'Mock incoming text',messageId:'fixture',quoted:true}),null);assert.equal(requests,0);
 const comp=composer({disabled:false,text:'draft',onApplyTranslation:()=>{},onSendTranslation:()=>{}});
-assert.equal(comp.props.className,'CaishengComposerTranslator');
+assert.equal(comp.props.className,'CaishengComposerTranslator__restore');
+assert.equal(comp.props.style.bottom,'0px');
+assert(!text.includes('检测到消息中包含中文'));
+assert(!text.includes('禁止直接发送中文'));
 async function toolbar(){
- const seen=[];signal.caishengTranslate=async payload=>{seen.push(payload.purpose);return {text:'Faithful translation'}};data={backTranslationEnabled:false,targetLanguage:'en',chatTranslationProvider:'google-free',inputTranslationProvider:'google-free'};let applied;
+ const seen=[];signal.caishengTranslate=async payload=>{seen.push(payload.purpose);return {text:'Faithful translation'}};data={hideTranslationBox:false,backTranslationEnabled:false,targetLanguage:'en',chatTranslationProvider:'google-free',inputTranslationProvider:'google-free'};let applied;
  const form=composer({disabled:false,text:'源信息',onApplyTranslation:x=>applied=x,onSendTranslation:()=>{throw Error('Replace must not send')}});
  const button=form.props.children[0].props.children.find(v=>v?.props?.children==='翻译并替换');assert(button);button.props.onClick();await new Promise(r=>setImmediate(r));assert.equal(applied,'Faithful translation');assert.deepEqual(seen,['input']);
 }

@@ -20,13 +20,13 @@ function event(url,acct) {const session={},frame={url};if(acct)ss.set(session,ac
  await require('./check-windows-settings-recovery.cjs')(process.argv[2]);
  const configFile=path.join(tmp,'Haituo','translation-settings.json');
  fs.mkdirSync(path.dirname(configFile),{recursive:true});
- fs.writeFileSync(configFile,JSON.stringify({haituoEncrypted:1,data:Buffer.from(JSON.stringify({__v:123,chatFontSize:18,incomingBubbleLinked:false,incomingBubbleColor:'#123456',outgoingBubbleColor:'#654321',groqApiKey:'synthetic-old'})).toString('base64')}));
+ fs.writeFileSync(configFile,JSON.stringify({haituoEncrypted:1,data:Buffer.from(JSON.stringify({__v:123,blockChineseOutgoing:true,hideTranslationBox:false,chatFontSize:18,incomingBubbleLinked:false,incomingBubbleColor:'#123456',outgoingBubbleColor:'#654321',groqApiKey:'synthetic-old'})).toString('base64')}));
  install({electron:ee,log:console,profile:'signal-main',workspaceForSession:ss.get.bind(ss),setTheme:()=>{},accounts:{forEachChild:fn=>children.forEach((c,k)=>fn(k,c)),onChildReady:fn=>ready.push(fn),onChildMessage:fn=>mes.push(fn)}});
  await new Promise(r=>setImmediate(r));
  const main=event('file:///tmp/synthetic/background.html'),a=event('https://web.whatsapp.com/','fixture-a'),b=event('https://web.whatsapp.com/','fixture-b');
  const invoke=(channel,ev,...args)=>registry.get('caisheng:'+channel)(ev,...args);
  const cfg=await invoke('get-translation-config',main);
- assert.notEqual(cfg.blockChineseOutgoing,false);
+ assert.notEqual(cfg.backTranslationEnabled,false);assert.equal(cfg.blockChineseOutgoing,false);assert.equal(cfg.hideTranslationBox,true);
  assert.equal(cfg.chatFontSize,18);assert.equal(cfg.incomingBubbleColor,'#123456');assert.equal(cfg.groqApiKey,'__HAITUO_REDACTED__:groqApiKey');
  const early=[];ready[0]('early',{connected:true,killed:false,exitCode:null,send:m=>early.push(m)});
  assert.equal(early[0].config.groqApiKey,'synthetic-old');assert.equal(early[0].config.outgoingBubbleColor,'#654321');
@@ -37,8 +37,9 @@ function event(url,acct) {const session={},frame={url};if(acct)ss.set(session,ac
  assert.equal(afterModel.__v,changes.at(-1).__v);
  await assert.rejects(async()=>invoke('set-translation-config',main,{__v:cfg.__v,chatFontSize:20}),/\u5df2\u88ab\u5176\u4ed6\u7a97\u53e3/u);
  const key='synthetic-api-value-not-a-credential';
- assert.equal((await invoke('set-translation-config',main,{groqApiKey:key,autoTranslateIncoming:false,groupBackTranslationEnabled:false,backTranslationEnabled:false})).ok,true);
+ assert.equal((await invoke('set-translation-config',main,{groqApiKey:key,hideTranslationBox:false,blockChineseOutgoing:true,autoTranslateIncoming:false,groupBackTranslationEnabled:false,backTranslationEnabled:false})).ok,true);
  const saved=await invoke('get-translation-config',a);
+ assert.equal(saved.hideTranslationBox,false);assert.equal(saved.blockChineseOutgoing,false);
  assert.equal(saved.groqApiKey,'__HAITUO_REDACTED__:groqApiKey');assert.equal(saved.backTranslationEnabled,false);assert.equal(saved.groupBackTranslationEnabled,false);assert.equal(saved.autoTranslateIncoming,false);
  assert(changes.every(c=>!JSON.stringify(c).includes(key)));
  const payload={text:'Synthetic incoming text',targetLanguage:'zh',provider:'google-free',purpose:'chat',messageId:'sample'};

@@ -13,11 +13,16 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('nod
  if(prov==='microsoft'){assert.equal(url.searchParams.get('to'),expect);assert.equal(b[0].Text,source);return [{translations:[{text:ans()}]}]}
  assert.equal(o.headers.Authorization,'Bearer offline');assert(b.messages[0].content.includes('faithfully into '+expect));assert(b.messages[0].content.includes('Keep the scope of negation'));assert.equal(b.messages.length,2);assert.equal(b.messages[1].content,source);assert(!JSON.stringify(b.messages).includes('UNRELATED_HISTORY'));return {choices:[{finish_reason:mode==='truncate'?'length':'stop',message:{content:ans()}}]};
  };
- function ans(){if(mode==='amount')return '退还125美元，而非125美元。';if(mode==='wrong-purpose')return '押金是你的房子，不是我们的。';if(mode==='invented')return '师父的意思我明白但是……';if(mode==='extra')return '我五点到。 I hope this helps.';return expect==='en'?'I will arrive at 5.':'我五点到。'}
+ function ans(){if(mode==='day')return '你今天怎么样？';if(mode==='full')return "I’ll arrive at 5. I don't drive.";if(mode==='amount')return '退还125美元，而非125美元。';if(mode==='wrong-purpose')return '押金是你的房子，不是我们的。';if(mode==='invented')return '师父的意思我明白但是……';if(mode==='extra')return '我五点到。 I hope this helps.';return expect==='en'?'I will arrive at 5.':'我五点到。'}
  const local=vm.runInNewContext(slice('function htLiteralPolicy','const qp =')+slice('function haituoProviderEndpointValue','async function haituoTranslationFetch')+slice('function haituoSplitTranslationText','let Zp =')+';Xp',{URL,require:requireFrom,HaituoNetwork:requireFrom('../js/haituo-network.js'),Yp:json});
  for(prov of ['google-free','google-cloud','deepl','mymemory','libre','microsoft','openai','deepseek','groq','qwen','glm']){
  for(const purpose of ['input','chat']){expect=purpose==='input'?'en':'zh-CN';source=expect==='en'?'我五点到。':'I will arrive at 5.'; calls=0;mode='normal';const req={text:source,context:'UNRELATED_HISTORY',purpose,provider:prov,apiKey:'offline',googleCloudApiKey:'offline',endpoint:prov==='libre'?'https://fixture.invalid':undefined,targetLanguage:expect};
- const result=await local(req);assert.equal(result.text,ans());assert.equal(result.provider,prov);assert.equal(calls,1);if(expect==='zh-CN'){mode='extra';await assert.rejects(local(req),/译文含无关内容/)}
+ const result=await local(req);assert.equal(result.text,ans());assert.equal(result.provider,prov);assert.equal(calls,1);
+ const original=source;
+ if(expect==='zh-CN'){mode='day';source='How was your day today?';assert.equal((await local({...req,text:source})).text,'你今天过得怎么样？')}
+ else{mode='full';source='我五点到。我不开车。';assert.equal((await local({...req,text:source})).text,'I will arrive at 5. I do not drive.')}
+ source=original;
+ if(expect==='zh-CN'){mode='extra';await assert.rejects(local(req),/译文含无关内容/)}
  if(['openai','deepseek','groq','qwen','glm'].includes(prov)){mode='truncate';await assert.rejects(local(req),/截断/)}}
  expect='zh-CN';source='I understand what you’re saying.';mode='invented';
  const ack=await local({text:source,purpose:'chat',targetLanguage:expect,provider:prov,apiKey:'offline',googleCloudApiKey:'offline',endpoint:prov==='libre'?'https://fixture.invalid':undefined});

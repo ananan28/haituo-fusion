@@ -96,7 +96,7 @@ if (haituoProfileArg && (location.hostname === 'web.whatsapp.com' || (process.ar
 
 const {ipcRenderer: ipcRenderer, webFrame: webFrame} = require("electron"), HAN = /[\u3400-\u9fff]/u, busy = new WeakSet, recentSends = new WeakMap, voiceProcessed = new WeakSet;
 
-let panel, settingsPanel, translatorFooter, backTranslationPreview, backTranslationTimer, backTranslationWatchdog, quickClearTimer, panelPreferencePendingUntil = 0, localPanelPreference = null, backTranslationGeneration = 0, backTranslationExpectedText = "", backTranslationOutgoingMatches = 0, backTranslationComposer = null, activeComposer, quickComposerSyncLock = 0, chineseConfirmBypassUntil = 0, recentAction = {
+let panel, settingsPanel, translatorFooter, backTranslationPreview, backTranslationTimer, backTranslationWatchdog, quickClearTimer, panelPreferencePendingUntil = 0, localPanelPreference = null, backTranslationGeneration = 0, backTranslationExpectedText = "", backTranslationOutgoingMatches = 0, backTranslationComposer = null, activeComposer, quickComposerSyncLock = 0, recentAction = {
     key: "",
     at: 0
 }, settings = {
@@ -116,7 +116,7 @@ let panel, settingsPanel, translatorFooter, backTranslationPreview, backTranslat
     model: "gpt-4.1-mini",
     region: "",
     targetLanguage: "en",
-    blockChineseOutgoing: !0,
+
     accountLabelColor: "#30343b",
     chatTextColor: "",
     outgoingBubbleColor: "",
@@ -126,7 +126,7 @@ let panel, settingsPanel, translatorFooter, backTranslationPreview, backTranslat
     outgoingBubbleGradientIndex: 0,
     chatFontSize: 15,
     darkTheme: !1,
-    hideTranslationBox: !1,
+    hideTranslationBox: !0,
     translationMode: "normal",
     efficiencyMode: !1,
     translateShortcut: "triple-space",
@@ -204,7 +204,7 @@ function applyTranslatorTheme() {
 ipcRenderer.on("caisheng:translation-config-changed", (event, next) => {
     if (next && "object" == typeof next) {
         if (next.__v < settings.__v) return;
-        const localHidden = settings.hideTranslationBox, localBlock = settings.blockChineseOutgoing;
+        const localHidden = settings.hideTranslationBox;
         settings = { ...settings, ...next, ...haituoPendingValues() };
         settings.chatTextGradientIndex = 0;
         settings.outgoingBubbleGradientIndex = 0;
@@ -221,11 +221,9 @@ const haituoPendingSettings = new Map();
 function haituoPendingValues() { return Object.fromEntries([...haituoPendingSettings].map(([key, entry]) => [key, entry.value])); }
 function haituoSyncOutgoingControls() {
     const quick = document.getElementById("haituo-whatsapp-quick-input");
-    if (quick) quick.placeholder = settings.translateShortcut === "triple-space" ? "输入中文后按 Enter 翻译并填入，确认后回车发送；Shift+Enter 换行；连续三次空格仅翻译" : "输入中文后按 Enter 翻译并填入，确认后回车发送；Shift+Enter 换行";
+    if (quick) quick.removeAttribute("placeholder");
     const send = panel?.querySelector('[data-haituo-translate-action="send"]');
-    if (send) send.textContent = settings.blockChineseOutgoing ? "翻译并发送" : "直接发送";
-    const block = panel?.querySelector('[data-haituo-block-chinese]');
-    if (block) block.checked = !!settings.blockChineseOutgoing;
+    if (send) send.textContent = "直接发送";
 }
 
 async function refreshSettings() {
@@ -250,7 +248,7 @@ async function saveSettings(e) {
     haituoSyncTranslationPolicy(); applyChatColor(); applyTranslatorTheme(); haituoSyncOutgoingControls();
     const operation = haituoSaveQueue.then(() => ipcRenderer.invoke("caisheng:set-translation-config", e));
     haituoSaveQueue = operation.catch(() => {});
-    try { await operation; }
+    try { const reply=await operation; if(reply?.ok===false)throw Error(reply.error||"设置保存失败"); }
     catch (error) {
         for (const key of Object.keys(e)) if (haituoPendingSettings.get(key)?.revision === revision) haituoPendingSettings.delete(key);
         await refreshSettings();
@@ -289,7 +287,20 @@ function isTelegramGroupChat() {
     return /(?:成员|members?|订阅者|subscribers?)/iu.test(String(status?.textContent || ""));
 }
 
-function isWhatsAppGroupConversation() {
+function isWhatsAppGroupConversation(row) {
+    // The message envelope identifies the chat even when consecutive rows omit the author.
+    const root = document.querySelector('#main');
+    const classify = el => {
+        const id = el?.getAttribute?.('data-id') || '';
+        if (/^(?:true|false)_[^_]+@g\.us_/i.test(id)) return true;
+        if (/^(?:true|false)_[^_]+@(?:c\.us|s\.whatsapp\.net|lid)_/i.test(id)) return false;
+    };
+    const own = classify(row) ?? classify(row?.closest?.('[data-id]'));
+    if (own !== undefined) return own;
+    const sample = root?.querySelector('[data-id*="@g.us_"],[data-id*="@c.us_"],[data-id*="@lid_"],[data-id*="@s.whatsapp.net_"]');
+    const known = classify(sample);
+    if (known !== undefined) return known;
+    if (root?.querySelector('header [data-icon="default-group"],header [data-testid="group-info-drawer"],[data-testid="author"]')) return true;
     const metas = document.querySelectorAll('#main [data-pre-plain-text]');
     for (let i = metas.length - 1; i >= 0 && i >= metas.length - 40; i -= 1) {
         const meta = metas[i];
@@ -306,34 +317,38 @@ function isWhatsAppGroupConversation() {
     return !1;
 }
 
-function isGroupConversation() {
+function isGroupConversation(row) {
     if (isTelegram()) return isTelegramGroupChat();
-    if (isWhatsApp()) return isWhatsAppGroupConversation();
+    if (isWhatsApp()) return isWhatsAppGroupConversation(row);
     return !1;
 }
 
 // 群组回译 governs group chats; 接收回译 governs one-to-one chats.
 function haituoMessageTranslationOn(node) {
     if (!webTranslationActive()) return false;
-    const outgoing=!!node?.closest('.message-out,.bubble.is-out,[data-is-outgoing="true"]');
-    if (outgoing) return settings.backTranslationEnabled !== false && (!isGroupConversation() || settings.groupBackTranslationEnabled !== false);
-    return incomingTranslationOn();
+    const id = node?.getAttribute?.('data-id') || '';
+    const selector = '.message-out,.bubble.is-out,[data-is-outgoing="true"]';
+    const outgoing = /^(true|false)_/.test(id) ? id.startsWith('true_') :
+        !!(node?.closest(selector) || node?.querySelector?.(selector));
+    if (!outgoing) return incomingTranslationOn(node);
+    return settings.backTranslationEnabled !== false && (settings.groupBackTranslationEnabled !== false || !isGroupConversation(node));
 }
 let haituoTranslationPolicyEpoch=0, haituoTranslationPolicySignature;
 function haituoSyncTranslationPolicy() {
     const signature=JSON.stringify([settings.autoTranslateIncoming!==false,settings.backTranslationEnabled!==false,settings.groupBackTranslationEnabled!==false]);
     if(signature===haituoTranslationPolicySignature)return;
     haituoTranslationPolicySignature=signature;haituoTranslationPolicyEpoch++;
-    if(settings.backTranslationEnabled===false)hideBackTranslation();
+    if(settings.backTranslationEnabled===false || (settings.groupBackTranslationEnabled===false && isGroupConversation()))hideBackTranslation();
     for(const row of document.querySelectorAll('#main [data-id],.bubbles [data-mid]')) {
+        delete row.dataset.haituoTranslationPending;
         if(haituoMessageTranslationOn(row))continue;
         row.querySelectorAll('.haituo-wa-message-translation,.haituo-wa-translation-error').forEach(node=>node.remove());
         for(const key of ['haituoTranslationDone','haituoTranslationPending','haituoTranslationRetryAt','haituoAttachmentMiss'])delete row.dataset[key];
     }
     window.dispatchEvent(new Event('haituo-translation-policy-change'));
 }
-function incomingTranslationOn() {
-    return ((isGroupConversation() ? settings.groupBackTranslationEnabled : settings.autoTranslateIncoming) !== !1) && webTranslationActive();
+function incomingTranslationOn(row) {
+    return ((isGroupConversation(row) ? settings.groupBackTranslationEnabled : settings.autoTranslateIncoming) !== !1) && webTranslationActive();
 }
 
 function recentMessageNodes() {
@@ -742,7 +757,7 @@ function watchBackTranslationComposer() {
 }
 
 async function updateBackTranslation(e, composerHint = null) {
-    if (settings.backTranslationEnabled === false) return hideBackTranslation();
+    if (settings.backTranslationEnabled === false || (settings.groupBackTranslationEnabled===false && isGroupConversation())) return hideBackTranslation();
     if (!e?.trim()) return;
     const expected = e.trim(), composer = composerHint?.isConnected ? composerHint : activeComposer?.isConnected ? activeComposer : findComposer();
     if (!composer?.isConnected || normalized(read(composer)) !== normalized(expected)) return hideBackTranslation();
@@ -814,10 +829,9 @@ async function settleComposer(e, t, allowChinese = !1) {
     throw new Error("输入状态同步失败，未发送");
 }
 
-async function sendOnce(e, t, expectedMode = !!settings.blockChineseOutgoing) {
+async function sendOnce(e, t) {
     const n = recentSends.get(e), o = Date.now();
     if (n && n.text === t && o - n.at < 1500) return !1;
-    if (expectedMode !== !!settings.blockChineseOutgoing) throw new Error("发送模式已变化，未发送；请重试");
     if (!e.isConnected || normalized(read(e).trim()) !== normalized(t.trim())) throw new Error("输入内容已变化，未发送");
     recentSends.set(e, { text: t, at: o });
     const button = sendButtonFor(e);
@@ -829,11 +843,13 @@ async function sendOnce(e, t, expectedMode = !!settings.blockChineseOutgoing) {
     return !0;
 }
 
-async function run(e, t = null) {
+async function run(e, t = null, shortcut = false) {
+    const epoch = haituoTranslationPolicyEpoch;
+    if (shortcut && settings.backTranslationEnabled === false) return;
     t = t || findComposer() || activeComposer;
     if (!t) return;
     if (busy.has(t)) return void toast("正在翻译，请稍候…");
-    const n = read(t).trim(), outgoingMode = !!settings.blockChineseOutgoing, direct = e && !outgoingMode;
+    const n = read(t).trim(), direct = e;
     if (!n) return;
     const o = `${location.hostname}\0${e ? "send" : "replace"}\0${n}`;
     if (!(recentAction.key === o && Date.now() - recentAction.at < 1800)) {
@@ -843,14 +859,14 @@ async function run(e, t = null) {
         }, busy.add(t), panel?.querySelectorAll('[data-haituo-translate-action]').forEach(e => e.disabled = !0), toast("正在翻译，请稍候…");
         try {
             const o = direct ? n : await translate(n);
-            if (!direct && HAN.test(o)) throw new Error("译文仍含中文，已禁止发送");
-            if (!t.isConnected || findComposer() !== t || read(t).trim() !== n || e && outgoingMode !== !!settings.blockChineseOutgoing) throw new Error("消息框已变化，未覆盖或发送；请重试");
+            if (shortcut && (epoch !== haituoTranslationPolicyEpoch || settings.backTranslationEnabled === false)) return;
+            if (!o) throw new Error("翻译结果为空");
+            if (!t.isConnected || findComposer() !== t || read(t).trim() !== n) throw new Error("消息框已变化，未覆盖或发送；请重试");
             haituoWithoutQuickComposerSync(() => {
                 clearComposer(t), write(t, o);
-            }), await new Promise(e => setTimeout(e, 40)), t = await settleComposer(t, o, direct);
-            if (e && !direct && HAN.test(read(t))) throw new Error("原中文未清除，已停止发送");
+            }), await new Promise(e => setTimeout(e, 40)), t = await settleComposer(t, o, true);
             e || void (settings.backTranslationEnabled !== !1 && updateBackTranslation(o, t));
-            if (e && !await sendOnce(t, o, outgoingMode)) return;
+            if (e && !await sendOnce(t, o)) return;
             if (e && (await new Promise(e => setTimeout(e, 350)), read(t).trim() === o.trim())) throw new Error("未确认发送，请点击发送按钮");
             toast(e ? direct ? "已发送原文" : "已翻译并发送" : "已翻译并替换"), e && (hidePanels(), hideBackTranslation());
         } catch (e) {
@@ -985,12 +1001,11 @@ function positionTranslator(composer) {
     const right = Math.min(innerWidth - 8, bounds.right - 8);
     if (settings.hideTranslationBox) {
         footer.style.removeProperty("margin-bottom");
-        const input = composer.getBoundingClientRect();
-        panel.style.setProperty("left", `${Math.min(innerWidth - 46, Math.max(8, right - 43))}px`, "important");
+        // Dock below the text baseline, away from the send/microphone button.
+        panel.style.setProperty("left", Math.max(left, right - 94) + "px", "important");
         panel.style.setProperty("right", "auto", "important");
-        panel.style.setProperty("bottom", "auto", "important");
-        panel.style.setProperty("top", `${Math.max(4, input.top - 43)}px`, "important");
-        panel.style.bottom = "auto";
+        panel.style.setProperty("top", "auto", "important");
+        panel.style.setProperty("bottom", "0px", "important");
         return;
     }
     panel.style.top = "auto";
@@ -1063,14 +1078,8 @@ function showPanel(e) {
         restore.textContent = "⌃";
         restore.title = "展开翻译工具栏";
         restore.setAttribute("aria-label", "展开翻译工具栏");
-        restore.style.setProperty("all", "initial", "important");
-        Object.assign(restore.style, {
-            position: "fixed", zIndex: "2147483647", width: "38px", height: "34px",
-            borderRadius: "50%", border: "1px solid #306de1", background: "#306de1",
-            color: "#ffffff", boxShadow: "0 3px 10px #0006", fontSize: "20px",
-            fontWeight: "700", cursor: "pointer", padding: "0", lineHeight: "1"
-        });
-        for (const [name, value] of Object.entries({ position: "fixed", display: "flex", width: "38px", "min-width": "38px", "max-width": "38px", height: "38px", "min-height": "38px", "max-height": "38px", padding: "0", margin: "0", "border-radius": "50%", "box-sizing": "border-box", "z-index": "2147483647", "background-color": "#306de1", "background-image": "#306de1", color: "#ffffff", "border-color": "#306de1", "align-items": "center", "justify-content": "center" })) restore.style.setProperty(name, value, "important");
+        restore.style.cssText = "all:initial;position:fixed;z-index:2147483647;display:grid;place-items:center;width:36px;height:17px;border-radius:7px 7px 0 0;background:#306de1;color:white;font:700 15px/1 system-ui;cursor:pointer;box-sizing:border-box";
+        restore.innerHTML = '<svg width="14" height="9" viewBox="0 0 14 9" aria-hidden="true"><path d="M2 7L7 2L12 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
         restore.onclick = event => toggleTranslatorPanel(!1, e, event);
         panel = restore;
         document.body.append(panel);
@@ -1111,7 +1120,7 @@ function showPanel(e) {
         quick?.value.trim() ? runQuick(!1, !1) : run(!1);
     };
     const s = document.createElement("button");
-    s.type = "button", s.dataset.haituoTranslateAction = "send", s.textContent = "翻译并发送", s.onclick = () => {
+    s.type = "button", s.dataset.haituoTranslateAction = "send", s.textContent = "直接发送", s.onclick = () => {
         quick?.value.trim() ? runQuick(!1, !0) : run(!0);
     };
     for (const e of [ o, a, s ]) Object.assign(e.style, {
@@ -1120,21 +1129,6 @@ function showPanel(e) {
         minWidth: "0",
         height: "34px",
         padding: "0 10px",
-        whiteSpace: "nowrap",
-        flex: "0 0 auto",
-        margin: "0"
-    });
-    const i = document.createElement("label"), r = document.createElement("input");
-    r.type = "checkbox", r.setAttribute("data-haituo-block-chinese", ""), r.checked = !!settings.blockChineseOutgoing, r.onchange = () => {
-        saveSettings({
-            blockChineseOutgoing: r.checked
-        });
-    }, i.append(r, document.createTextNode("禁止直接发送中文")), 
-    Object.assign(i.style, {
-        display: "inline-flex",
-        width: "auto",
-        alignItems: "center",
-        gap: "4px",
         whiteSpace: "nowrap",
         flex: "0 0 auto",
         margin: "0"
@@ -1155,28 +1149,31 @@ function showPanel(e) {
         toggleTranslatorPanel(!0, e, event);
     };
     const controls = document.createElement("div");
-    Object.assign(controls.style, { display: "flex", alignItems: "center", gap: "7px", width: "100%", minWidth: "0" }), controls.append(t, n, o, a, s, i, collapse);
+    Object.assign(controls.style, { display: "flex", alignItems: "center", gap: "7px", width: "100%", minWidth: "0" }), controls.append(t, n, o, a, s, collapse);
     const quickRow = document.createElement("div"), quick = document.createElement("textarea"), quickTranslate = document.createElement("button"), quickRetranslate = document.createElement("button");
     quick.id = "haituo-whatsapp-quick-input";
-    Object.assign(quickRow.style, { display: "grid", gridTemplateColumns: "minmax(220px,1fr) auto auto", gap: "7px", width: "100%" }), Object.assign(quick.style, { minHeight: "42px", maxHeight: "92px", resize: "vertical", borderRadius: "8px", padding: "8px 10px", boxSizing: "border-box" }), quick.placeholder = settings.translateShortcut === "triple-space" ? "输入中文后按 Enter 翻译并填入，确认后回车发送；Shift+Enter 换行；连续三次空格仅翻译" : "输入中文后按 Enter 翻译并填入，确认后回车发送；Shift+Enter 换行";
+    Object.assign(quickRow.style, { display: "grid", gridTemplateColumns: "minmax(220px,1fr) auto auto", gap: "7px", width: "100%" }), Object.assign(quick.style, { minHeight: "42px", maxHeight: "92px", resize: "vertical", borderRadius: "8px", padding: "8px 10px", boxSizing: "border-box" }), quick.setAttribute("aria-label", "翻译输入框");
     quick.addEventListener("input", () => haituoQuickEmptied(quick), !0);
     let quickSpaceCount = 0, quickSpaceAt = 0;
     let quickActionPending = !1;
-    const runQuick = async (forceAi, sendAfter = !1) => {
-        const source = quick.value.trim(), composer = findComposer() || activeComposer, direct = sendAfter && !forceAi && !settings.blockChineseOutgoing;
+    const runQuick = async (forceAi, sendAfter = !1, shortcut = false) => {
+        const epoch = haituoTranslationPolicyEpoch;
+        if (shortcut && settings.backTranslationEnabled === false) return;
+        const source = quick.value.trim(), composer = findComposer() || activeComposer, direct = sendAfter && !forceAi;
         if (!source || !composer || quickActionPending || busy.has(composer)) return;
-        const nativeBefore = read(composer), outgoingMode = !!settings.blockChineseOutgoing;
+        const nativeBefore = read(composer);
         quickActionPending = !0; busy.add(composer);
         quickTranslate.disabled = quickRetranslate.disabled = a.disabled = s.disabled = !0, toast(direct ? "正在发送原文…" : forceAi ? "正在结合上下文重新翻译…" : "正在翻译…");
         try {
             const context = recentMessageNodes().slice(-10).map(node => String(node.innerText || node.textContent || "").trim()).filter(Boolean).join("\n").slice(-6000), result = direct ? { text: source } : forceAi ? await ipcRenderer.invoke("caisheng:translate", { text: source, targetLanguage: settings.targetLanguage || "en", provider: "smart-retranslate", purpose: "input", apiKey: settings.apiKey, groqApiKey: settings.groqApiKey, deepLApiKey: settings.deepLApiKey, context, forceRefresh: !0 }) : { text: await translate(source) }, translated = String(result?.text || "").trim();
-            if (!translated || !direct && HAN.test(translated)) throw new Error("译文仍含中文，未填入消息框");
-            if (!composer.isConnected || findComposer() !== composer || read(composer) !== nativeBefore || sendAfter && outgoingMode !== !!settings.blockChineseOutgoing) throw new Error("消息框已变化，未覆盖或发送；请重试");
+            if (shortcut && (epoch !== haituoTranslationPolicyEpoch || settings.backTranslationEnabled === false)) return;
+            if (!translated) throw new Error("翻译结果为空");
+            if (!composer.isConnected || findComposer() !== composer || read(composer) !== nativeBefore) throw new Error("消息框已变化，未覆盖或发送；请重试");
             haituoWithoutQuickComposerSync(() => {
                 clearComposer(composer), write(composer, translated);
-            }), await settleComposer(composer, translated, direct), haituoPairQuickComposer(quick, composer, translated);
+            }), await settleComposer(composer, translated, true), haituoPairQuickComposer(quick, composer, translated);
             if (sendAfter) {
-                if (!await sendOnce(composer, translated, outgoingMode)) throw new Error("发送操作过快，请稍候再试");
+                if (!await sendOnce(composer, translated)) throw new Error("发送操作过快，请稍候再试");
                 let sent = !1;
                 for (let attempt = 0; attempt < 14; attempt += 1) {
                     await new Promise(resolve => setTimeout(resolve, 90));
@@ -1205,15 +1202,16 @@ function showPanel(e) {
         }
     };
     quick.addEventListener("keydown", event => {
+        if (settings.backTranslationEnabled === false) { quickSpaceCount = 0; return; }
         if (event.key === "Enter" && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey && !event.isComposing && event.keyCode !== 229) {
-            return event.preventDefault(), event.stopPropagation(), quickSpaceCount = 0, void runQuick(!1, !1);
+            return event.preventDefault(), event.stopPropagation(), quickSpaceCount = 0, void runQuick(false, false, true);
         }
         const shortcut = settings.translateShortcut || "triple-space", key = String(event.key || "").toLowerCase(), shortcutPressed = shortcut === "alt-t" && event.altKey && !event.ctrlKey && !event.shiftKey && key === "t" || shortcut === "ctrl-shift-t" && event.ctrlKey && event.shiftKey && !event.altKey && key === "t" || shortcut === "ctrl-alt-t" && event.ctrlKey && event.altKey && !event.shiftKey && key === "t";
-        if (shortcutPressed && !event.isComposing) return event.preventDefault(), event.stopPropagation(), quickSpaceCount = 0, void runQuick(!1);
+        if (shortcutPressed && !event.isComposing) return event.preventDefault(), event.stopPropagation(), quickSpaceCount = 0, void runQuick(false, false, true);
         if (shortcut === "triple-space" && (event.key === " " || event.code === "Space") && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
             const now = Date.now();
             quickSpaceCount = now - quickSpaceAt < 1200 ? quickSpaceCount + 1 : 1, quickSpaceAt = now;
-            if (quickSpaceCount >= 3) return quickSpaceCount = 0, event.preventDefault(), event.stopPropagation(), void runQuick(!1);
+            if (quickSpaceCount >= 3) return quickSpaceCount = 0, event.preventDefault(), event.stopPropagation(), void runQuick(false, false, true);
             return;
         }
         event.isComposing || event.key === "Process" || (quickSpaceCount = 0);
@@ -1226,7 +1224,7 @@ function showPanel(e) {
 function syncPanel(e) {
     activeComposer = e;
     showPanel(e);
-    if (panel) panel.style.display = "flex";
+    if (panel) panel.style.display = settings.hideTranslationBox ? "grid" : "flex";
     positionTranslator(e);
 }
 
@@ -1267,19 +1265,8 @@ function watchNativeSendAndClearQuick(composerHint) {
     }, 100);
 }
 
-function blockChinese(e, t) {
-    if (!t || !HAN.test(read(t))) return !1;
-    if (!settings.blockChineseOutgoing) {
-        if (Date.now() < chineseConfirmBypassUntil) return !1;
-        if (window.confirm("检测到消息中包含中文，确定直接发送吗？")) return chineseConfirmBypassUntil = Date.now() + 1800, !1;
-        return e.preventDefault(), e.stopPropagation(), e.stopImmediatePropagation(), !0;
-    }
-    return e.preventDefault(), e.stopPropagation(), e.stopImmediatePropagation(), toast("已禁止发送中文，请先翻译。", !0), !0;
-}
-
 document.addEventListener("beforeinput", e => {
     const t = composerFrom(e.target);
-    if (t && "insertParagraph" === e.inputType && HAN.test(read(t))) blockChinese(e, t);
     t && /^delete/u.test(String(e.inputType || "")) && scheduleComposerEmptyCheck(t);
 }, !0), document.addEventListener("focusin", e => {
     const t = composerFrom(e.target);
@@ -1302,7 +1289,6 @@ document.addEventListener("beforeinput", e => {
     if (e.target.closest('button[aria-label*="Send" i],button[aria-label*="发送"],button[data-testid="compose-btn-send"],[data-testid="compose-btn-send"],span[data-icon="send"],button.btn-send,.btn-send')) {
         const composer = findComposer() || activeComposer;
         hideBackTranslation();
-        if (blockChinese(e, composer)) return;
         watchNativeSendAndClearQuick(composer), setTimeout(() => {
             const current = findComposer() || activeComposer;
             (!current || !read(current).trim()) && hideBackTranslation();
@@ -1311,21 +1297,14 @@ document.addEventListener("beforeinput", e => {
 }, !0), document.addEventListener("keydown", e => {
     const t = composerFrom(e.target);
     ("Backspace" === e.key || "Delete" === e.key) && t && scheduleComposerEmptyCheck(t);
-    if ("Enter" === e.key && !e.shiftKey) {
+    if ("Enter" === e.key && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
         const n = mediaSendButton();
         if (n) return;
         hideBackTranslation();
-        if (t && HAN.test(read(t))) {
-            if (settings.blockChineseOutgoing) {
-                e.preventDefault(), e.stopPropagation(), e.stopImmediatePropagation();
-                return void run(!1);
-            }
-            return void blockChinese(e, t);
-        }
         t && read(t).trim() && watchNativeSendAndClearQuick(t);
     }
     const n = e.key.toLowerCase(), o = settings.translateShortcut || "triple-space", a = "alt-t" === o && e.altKey && !e.ctrlKey && !e.shiftKey && "t" === n || "ctrl-shift-t" === o && e.ctrlKey && e.shiftKey && !e.altKey && "t" === n || "ctrl-alt-t" === o && e.ctrlKey && e.altKey && !e.shiftKey && "t" === n;
-    if (t && a) return e.preventDefault(), e.stopImmediatePropagation(), void run(!1);
+    if (t && a && !e.isComposing && e.keyCode !== 229 && settings.backTranslationEnabled !== false) return e.preventDefault(), e.stopImmediatePropagation(), void run(false, t, true);
     const s = settings.refreshShortcut || settings.shortcut || "ctrl-r";
     ("ctrl-r" === s && e.ctrlKey && !e.shiftKey && "r" === n || "ctrl-shift-r" === s && e.ctrlKey && e.shiftKey && "r" === n || "f5" === s && "F5" === e.key) && (e.preventDefault(), 
     e.stopImmediatePropagation(), location.reload());
@@ -1574,10 +1553,11 @@ function getVoiceMessageMount(message, trigger) {
 }
 
 document.addEventListener("keydown", e => {
+    if (settings.backTranslationEnabled === false) { spaces = 0; return; }
     if (composerFrom(e.target) && "triple-space" === (settings.translateShortcut || "triple-space")) if (" " !== e.key && "Space" !== e.code || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || e.isComposing || 229 === e.keyCode) e.isComposing || "Process" === e.key || (spaces = 0); else {
         const t = Date.now();
         spaces = t - spaceAt < 1200 ? spaces + 1 : 1, spaceAt = t, spaces >= 3 && (spaces = 0, 
-        e.preventDefault(), e.stopImmediatePropagation(), run(!1));
+        e.preventDefault(), e.stopImmediatePropagation(), run(false, composerFrom(e.target), true));
     }
 }, !0), refreshSettings(), setInterval(() => {
     const domCount = isTelegram() ? getTelegramUnreadCount() : getWhatsAppUnreadCount();
@@ -1894,7 +1874,7 @@ function haituoInstallMessageScanner() {
         }
     };
     const scan = (nodes=null,cacheOnly=false) => t(nodes,cacheOnly).catch(error => console.error('HaiTuo message scan failed', error));
-    window.addEventListener('haituo-translation-policy-change',()=>scan());
+    window.addEventListener('haituo-translation-policy-change',()=>queueMicrotask(()=>scan()));
     // No animation-frame loop and no periodic WhatsApp full scan. Scroll only
     // schedules one trailing full pass; DOM mutations scan affected rows.
     if(isTelegram())setInterval(scan,2000);
@@ -1906,6 +1886,7 @@ function haituoInstallMessageScanner() {
     new MutationObserver(records=>{
         if(records.every(record=>record.target instanceof Element&&record.target.closest('.haituo-wa-message-translation,.haituo-wa-translation-error,.haituo-voice-result,#haituo-whatsapp-translator,#haituo-backtranslation-preview')))return;
         if(isTelegram()){clearTimeout(e);e=setTimeout(()=>{reconcileComposer();scan()},60);return}
+        if(records.some(r=>r.target.closest?.('#main header')))queueMicrotask(()=>scan());
         const nodes=new Set,container=messageContainer();
         for(const record of records){const target=record.target.nodeType===1?record.target:record.target.parentElement;const row=target?.closest('[data-id]');if(row&&container?.contains(row))nodes.add(row);for(const added of record.addedNodes||[]){if(added.nodeType!==1)continue;if(added.matches('[data-id]')&&container?.contains(added))nodes.add(added);for(const child of added.querySelectorAll('[data-id]'))if(container?.contains(child))nodes.add(child)}}
         if(nodes.size)scan([...nodes],scrolling);

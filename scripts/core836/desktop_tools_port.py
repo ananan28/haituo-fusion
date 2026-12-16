@@ -13,6 +13,8 @@ def extend(factory):
     settings=between(src,b'async function haituoShowSettingsWindow() {',b'p.ipcMain.removeHandler(`caisheng:show-settings-window`)')
     settings=replace(settings,b'async function haituoShowSettingsWindow() {',b'async function haituoShowSettingsWindow() {const Z=deps.getRoot();if($u!=="signal-main"){process.send?.({type:"haituo-show-settings-panel"});return {ok:true}}')
     settings=replace(settings,b'JSON.stringify({ ...$p(), brandBadgeText:',b'JSON.stringify({ ...haituoRedactTranslationConfig($p()), brandBadgeText:')
+    settings=replace(settings,'<label class="check"><input type="checkbox" name="blockChineseOutgoing">禁止直接发送中文</label>'.encode(),b'')
+    settings=replace(settings,b",'blockChineseOutgoing']",b"]")
     # The reader target is fixed; do not show an unrelated preference as effective.
     row_start='<label class="row"><span>我的语言（WhatsApp 入站 / 回译）'.encode()
     assert settings.count(row_start)==1

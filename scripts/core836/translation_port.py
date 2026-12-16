@@ -131,12 +131,19 @@ def module():
         elif not (b'function '+name.encode()+b'(' in bit[:110]):
             raise ValueError('translation declaration changed: '+name)
         if name=='$p':
+            # Collapse once on upgrade. A later explicit choice survives restarts.
+            bit=replace_one(bit,b'let changed = !1;',b"""let changed = !1;
+        if(!e._toolbar195){e.hideTranslationBox=true;e._toolbar195=true;changed=true}
+        if(e.blockChineseOutgoing!==false){e.blockChineseOutgoing=false;changed=true}""")
+            bit=replace_one(bit,b'e.blockChineseOutgoing = !0',b'e.blockChineseOutgoing = !1')
             # Startup publishes a new revision without rewriting protected storage.
             # Return that same revision on every read, including retry/status reads.
             read=b'const e = haituoProtectedRead(Qp, {});'
             bit=replace_one(bit,read,read+b'\n    if(HaituoConfigVersion>0)e.__v=Math.max(HaituoConfigVersion,Number(e.__v)||0);')
             bit=replace_one(bit,b'e.screenshotEnabled=false;e.screenshotCopyEnabled=false;',b'if(typeof e.screenshotEnabled!=="boolean")e.screenshotEnabled=false;if(typeof e.screenshotCopyEnabled!=="boolean")e.screenshotCopyEnabled=false;')
+        bit=bit.replace(b'blockChineseOutgoing: !0, backTranslationEnabled:',b'blockChineseOutgoing: false, hideTranslationBox:true, backTranslationEnabled:')
         if name=='haituoApplyTranslationConfig':
+            bit=replace_one(bit,b'blockChineseOutgoing: t?.blockChineseOutgoing !== !1,',b'blockChineseOutgoing: false, _toolbar195:true,')
             bit=replace_one(bit,b'_nativeAppearanceV1111: true,',b'_nativeAppearanceV1111: true,_screenshotDefaultsV144:true,')
             anchor=b'function haituoApplyTranslationConfig(t) {'
             if bit.count(anchor)!=1:raise ValueError('changed settings entry')
@@ -320,23 +327,24 @@ def render(linked):
         settings:htSettings169,read:()=>ye().text,replace:value=>{Ce(value,[],true);ue.current.onEditorStateChange?.({bodyRanges:[],conversationId:o,messageText:value,sendCounter:ue.current.sendCounter})},
         translate:htTranslate169,preview:(...args)=>window.__haituoShowSignalTranslation?.(...args),hide:()=>window.__haituoHideSignalTranslation?.()})},[o,s,Ce]);
       let Ee=()=>(we(),!1),De=JM(m,m)''')
-    one(b'ue.current.large?!0:(we(),!1)},Me=()=>{let e=le.current', b'ue.current.large?!0:(htEnter(),!1)},Me=()=>{let e=le.current')
-    one(b'let Ee=()=>(we(),!1),De=JM(m,m)', '''const htFlight=b$.useRef(false),htEnter=async()=>{
-      const initial=ye(),source=initial.text.trim(),quill=le.current,ctx=ue.current,config=htSettings169();
-      if(!o||!source||!/[\\u3400-\\u9fff]/u.test(source)||!config.blockChineseOutgoing){we();return}
-      if(htFlight.current||!de.current||ctx.disabled)return;
-      htFlight.current=true;
-      try{
-       const result=(await htTranslate169(source,{...config,targetLanguage:config.targetLanguage||"en"},"input")).trim();
-       if(!quill?.root?.isConnected||le.current!==quill||ue.current.conversationId!==o||ue.current.disabled||ye().text.trim()!==source)return;
-       if(!result||/[\\u3400-\\u9fff]/u.test(result))throw Error("译文为空或仍含中文，已停止发送");
-       Ce(result,[],true);de.current=false;
-       if(!ue.current.onSubmit(result,[],Date.now()))de.current=true;
-       window.__haituoHideSignalTranslation?.();
-      }catch(err){if(le.current===quill&&quill?.root?.isConnected&&ue.current.conversationId===o)window.__haituoShowSignalTranslation?.(err?.message||"翻译失败",true)}
-      finally{htFlight.current=false}
-     };
-     let Ee=()=>(we(),!1),De=JM(m,m)'''.encode())
+    # Preserve the native Signal submit handler, including IME, attachments and edits.
+    def remove_span(start,end):
+        nonlocal linked
+        if linked.count(start)!=1:raise ValueError('Unexpected composer: '+repr(start))
+        i=linked.index(start)
+        linked=linked[:i]+linked[linked.index(end,i+len(start)):]
+    remove_span(b'        (0, l6.useEffect)(() => {\n            const onEnter = event => {',b'        (0, l6.useEffect)(() => {\n            const esc = e => {')
+    remove_span(b'                }), (0, u6.jsxs)(`label`, {\n                    children: [ (0, u6.jsx)(`input`, {\n                        checked: !!a.blockChineseOutgoing,',b'                }), (0, u6.jsx)(`button`, {')
+    remove_span(b'                    placeholder: a.translateShortcut ===',b'\n')
+    one(b'const nativeEvent = e.nativeEvent ?? e, shortcut',b'if(x_().backTranslationEnabled===false){haituoQuickSpaceRef.current.count=0;return} const nativeEvent = e.nativeEvent ?? e, shortcut')
+    one(b'async (forceAi = !1, sendAfter = !1) => {',b'async (forceAi = !1, sendAfter = !1, shortcut = false) => {const startEpoch=window.__haituoBackPolicyEpoch||0;')
+    one(b'const keepQuickFocus = document.activeElement',b'if(shortcut&&(x_().backTranslationEnabled===false||startEpoch!==(window.__haituoBackPolicyEpoch||0))){y("");return} const keepQuickFocus = document.activeElement')
+    linked=linked.replace(b'void haituoQuickTranslate(!1);',b'void haituoQuickTranslate(false,false,true);').replace(b'void haituoQuickTranslate(!1, !1);',b'void haituoQuickTranslate(false,false,true);')
+    one(b'blockChineseOutgoing: !0,',b'blockChineseOutgoing: false,')
+    one(b'hideTranslationBox: !1,',b'hideTranslationBox: true,')
+    one(b'e.hideTranslationBox=false',b'e.hideTranslationBox=true')
+    one(b'o(t), kve(t).catch(',b'o(t), (Object.hasOwn(e,"hideTranslationBox") ? haituoCheckedConfigSet({hideTranslationBox:e.hideTranslationBox}) : kve(t)).catch(')
+    one(b'right: `24px`, bottom: `76px`, width: `38px`, height: `34px`, borderRadius: `17px`',b'right: `64px`, bottom: `0px`, width: `36px`, height: `17px`, lineHeight: `17px`, borderRadius: `7px 7px 0 0`')
     # Retain Signal's current edit/attachment/quote routing. A translated draft
     # belongs to the conversation where its request started, even if its promise
     # finishes after switching conversations.
@@ -347,6 +355,6 @@ def render(linked):
       if(/[\\u3400-\\u9fff]/u.test(value))throw Error("Translated message still contains Chinese");
       if(bt){if(!St(value,[],Date.now()))throw Error("Unable to submit edited message")}else C(n,{draftAttachments:j,bodyRanges:[],message:value,timestamp:Date.now(),isViewOnce:ie});
       htApply("");ct(false)};
-    let St=(0,J6.useCallback)((e,t,r)=>/[\\u3400-\\u9fff]/u.test(e)&&(htSettings169().blockChineseOutgoing?(alert("已禁止发送中文，请先翻译。"),true):!confirm("检测到消息中包含中文，确定直接发送吗？"))?false:xt?'''.encode())
+    let St=(0,J6.useCallback)((e,t,r)=>xt?'''.encode())
     one(b'!Ht&&st?(0,X6.jsxs)(`div`,{className:(0,Y6.default)(`CompositionArea__row`,',b'Ht?null:(0,X6.jsx)(htComposer169,{disabled:d||!(ue??"").trim(),text:ue??"",onApplyTranslation:htApply,onSendTranslation:htSend},n),!Ht&&st?(0,X6.jsxs)(`div`,{className:(0,Y6.default)(`CompositionArea__row`,')
     return linked
