@@ -28,6 +28,7 @@ handlers=handlers[:ua_start]+b'''            const whatsappSession = p.session.f
             whatsappSession.setPermissionCheckHandler(haituoMediaPermissionCheckHandler);
             whatsappSession.setPermissionRequestHandler(haituoMediaPermissionHandler);
             whatsappSession.preconnect({ url: "https://web.whatsapp.com", numSockets: 6 });'''+handlers[ua_end:]
+handlers=handlers.replace(b'if (c === `whatsapp`) {',b'if(c===`telegram`)r.preload=require("node:url").pathToFileURL(t.preload).href; if (c === `whatsapp`) {')
 helpers=subprocess.check_output(['git','show',BASE+':src/app/bundles/chunks/notifications.std-OkEDVWTL.js'],cwd=ROOT)
 parser=between(helpers,b'function Xn(e){let t=/^persist:',b'function Zn(e,t){let n=t.trim().slice(0,40)')
 bootstrap=b'\n'.join(next(line for line in old.splitlines() if line.startswith(prefix)) for prefix in (b'const HaituoWorkspaceBySession = new WeakMap;',b'const HaituoWABootstrap=require('))+b'\n'
@@ -49,8 +50,12 @@ raw=restore_host(attach_existing_profiles(attach_profiles(raw)))
 # The 8.36 logger, per-profile config and backend IPC capture exist at this point.
 # The host and translation router must resolve a guest session using the same map.
 anchor=b'async function htProfileConfig(){'
-raw=swap(raw,anchor,b'const htGuestSessions=new WeakMap();const htWorkspaces='+workspace_factory()+b'({electron:f,accounts:htAccounts,getRoot:()=>Q,entry:()=>Kv([$,`background.html`]),workspaceForSession:s=>htGuestSessions.get(s)});const htTranslation='+desktop_tools(voice_tools(translation_factory()))+
-         b'({electron:f,log:Z,profile:htId,accounts:htAccounts,workspaceForSession:s=>htGuestSessions.get(s),setTheme:Vh,getRoot:()=>Q});'+anchor)
+raw=swap(raw,anchor,b'''const htGuestSessions=new WeakMap(),htWebRoutes=new Map();
+const htWebOwner=htAccounts.backend?null:htWebRuntime(f).owner({root:()=>Q,entry:()=>Kv([$,`background.html`]),
+ bind:(session,id)=>htGuestSessions.set(session,id),
+ dispatch:(channel,event,...args)=>htWebRoutes.get(channel)(event,...args)});
+const htWorkspaces='''+workspace_factory()+b'({electron:f,accounts:htAccounts,getRoot:()=>Q,entry:()=>Kv([$,`background.html`]),workspaceForSession:s=>htGuestSessions.get(s)});const htTranslation='+desktop_tools(voice_tools(translation_factory()))+
+         b'({electron:f,log:Z,profile:htId,accounts:htAccounts,webRoutes:htWebRoutes,webOwner:htWebOwner,workspaceForSession:s=>htGuestSessions.get(s),setTheme:Vh,getRoot:()=>Q});'+anchor)
 # Upstream readiness also dispatches URIs. Keep it and the independent build-expiry path.
 # With the upstream updater disabled its constructor no longer registers renderer IPC.
 # The renderer maps a missing handler to Cannot_Update, so handle both retry actions here.
@@ -69,10 +74,33 @@ if(ih()){for(const channel of ['updater/force-check','start-update']){
 raw=swap(raw,manual,notice.encode())
 raw=swap(raw,b't.chatFontSize >= 12 && t.chatFontSize <= 24',b't.chatFontSize >= 6 && t.chatFontSize <= 24')
 raw=swap(raw,b'name="chatFontSize" type="range" min="12" max="24"',b'name="chatFontSize" type="range" min="6" max="24"')
+# A separate Electron application process for each opted-in account.
+runtime=(HERE/'account-process.cjs').read_bytes().split(b'module.exports=',1)[1]
+local_routes=b'(function(p,accountOf,getWindow){const Jp=()=>{};'
+for name in ['activate-voice-control','capture-voice-media']:
+    begin=b'const channel="caisheng:'+name.encode()+b'";const handle='
+    assert raw.count(begin)==1
+    callback=raw.split(begin,1)[1].split(b'; install(channel,handle);',1)[0]
+    local_routes+=b'p.ipcMain.handle("caisheng:'+name.encode()+b'",'+callback+b');'
+local_routes+=b'''p.ipcMain.handle('caisheng:web-native-send',event=>{
+ accountOf(event);if(!getWindow())return false;
+ event.sender.focus();
+ for(const type of ['keyDown','keyUp'])event.sender.sendInputEvent({type,keyCode:'Enter'});
+ return true
+});})'''
+raw=b'''const htWebRuntime='''+runtime+b'''
+const htWorkerArgs=process.argv.filter(v=>v.startsWith('--haituo-web-account='));
+if(htWorkerArgs.length){
+ const electron=require('electron');
+ if(htWorkerArgs.length!==1||!process.connected)process.exit(2);
+ htWebRuntime(electron).child(htWorkerArgs[0].slice('--haituo-web-account='.length),'''+host+b','+local_routes+b''').catch(()=>electron.app.exit(2));
+}else{
+'''+raw+b'\n}\n'
 out=ROOT/'.build/core-port/candidate'/rel;out.parent.mkdir(parents=True,exist_ok=True);out.write_bytes(raw)
 subprocess.run(['node','--check',str(out)],check=True)
 subprocess.run(['node',str(HERE/'check-account-icons.cjs'),str(out)],check=True)
 # Use this same handler in the isolated native paint probe.
+(out.parent/'probe-routes.cjs').write_bytes(b'module.exports='+local_routes+b';')
 (out.parent/'probe-host.cjs').write_bytes(b'module.exports='+host+b';')
 js=out.parent.parent/'js'
 js.mkdir(exist_ok=True)

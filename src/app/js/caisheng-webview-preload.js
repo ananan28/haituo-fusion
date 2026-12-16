@@ -94,8 +94,12 @@ if (haituoProfileArg && (location.hostname === 'web.whatsapp.com' || (process.ar
 }
 
 
+const haituoInlineAccount=process.argv.includes('--haituo-inline-account');
 const {ipcRenderer: ipcRenderer, webFrame: webFrame} = require("electron"), HAN = /[\u3400-\u9fff]/u, busy = new WeakSet, recentSends = new WeakMap, voiceProcessed = new WeakSet;
 
+function haituoReportUnread(payload){
+    if(!haituoInlineAccount)ipcRenderer.sendToHost("caisheng:unread-count",payload);
+}
 let panel, settingsPanel, translatorFooter, backTranslationPreview, backTranslationTimer, backTranslationWatchdog, quickClearTimer, panelPreferencePendingUntil = 0, localPanelPreference = null, backTranslationGeneration = 0, backTranslationExpectedText = "", backTranslationOutgoingMatches = 0, backTranslationComposer = null, activeComposer, quickComposerSyncLock = 0, recentAction = {
     key: "",
     at: 0
@@ -421,7 +425,7 @@ document.addEventListener("paste", event => {
 let telegramChineseApplied = !1;
 
 function localizeTelegramLogin() {
-    if (!isTelegram()) return;
+    if (!isTelegram() || !document.documentElement) return;
     document.documentElement.lang = "zh-CN";
     const chineseLink = [ ...document.querySelectorAll("button,a,[role=button]") ].find(e => /使用简体中文继续/.test(String(e.textContent || "")));
     if (chineseLink && !telegramChineseApplied) {
@@ -1315,7 +1319,7 @@ let spaces = 0, spaceAt = 0, lastUnreadCount = null, lastIncomingKey = "", lastU
 window.addEventListener("haituo-wa-native-notification", () => {
     lastNativeNotificationAt = Date.now();
     const count = isTelegram() ? getTelegramUnreadCount() : getWhatsAppUnreadCount(), workspaceId = process.argv.find(e => e.startsWith("--caisheng-web-workspace="))?.slice("--caisheng-web-workspace=".length);
-    ipcRenderer.sendToHost("caisheng:unread-count", { count, increased: !0, incomingChanged: !0, authoritative: count > 0, stableZero: !1, archivedExcluded: !1 });
+    haituoReportUnread( { count, increased: !0, incomingChanged: !0, authoritative: count > 0, stableZero: !1, archivedExcluded: !1 });
     workspaceId && ipcRenderer.send("caisheng:web-unread-direct", { id: workspaceId, count, increased: !0, incomingChanged: !0, authoritative: count > 0, stableZero: !1, archivedExcluded: !1 });
     reportWhatsAppUnreadRealtime();
 });
@@ -1436,7 +1440,7 @@ function reportWhatsAppUnreadRealtime() {
         zeroUnreadScans = count === 0 && loaded ? zeroUnreadScans + 1 : 0;
         const increased = lastUnreadCount !== null && count > lastUnreadCount;
         if (count > 0) document.title = `(${count}) ${webPlatformLabel()}`;
-        ipcRenderer.sendToHost("caisheng:unread-count", {
+        haituoReportUnread( {
             count,
             increased,
             incomingChanged: !1,
@@ -1563,13 +1567,13 @@ document.addEventListener("keydown", e => {
     const domCount = isTelegram() ? getTelegramUnreadCount() : getWhatsAppUnreadCount();
     if (domCount > 0) {
         const expectedTitle = `(${domCount}) ${webPlatformLabel()}`;
-        document.title !== expectedTitle && (document.title = expectedTitle), ipcRenderer.sendToHost("caisheng:unread-count", { count: domCount, increased: lastUnreadCount !== null && domCount > lastUnreadCount, incomingChanged: !1, authoritative: !0, stableZero: !1 });
+        document.title !== expectedTitle && (document.title = expectedTitle), haituoReportUnread( { count: domCount, increased: lastUnreadCount !== null && domCount > lastUnreadCount, incomingChanged: !1, authoritative: !0, stableZero: !1 });
     }
     const t = domCount, incomingKey = isTelegram() ? getTelegramIncomingKey() : getWhatsAppIncomingKey(), unreadKey = isTelegram() ? getTelegramUnreadKey() : getWhatsAppUnreadKey();
         const incomingChanged = incomingReady && (incomingKey && incomingKey !== lastIncomingKey || unreadKey && unreadKey !== lastUnreadKey);
         const e = lastUnreadCount !== null && t > lastUnreadCount || incomingChanged && Date.now() - lastNativeNotificationAt > 2500;
         zeroUnreadScans = t === 0 && !e && !incomingChanged && Date.now() - lastNativeNotificationAt > 6000 ? zeroUnreadScans + 1 : 0;
-        ipcRenderer.sendToHost("caisheng:unread-count", {
+        haituoReportUnread( {
             count: t,
             increased: e,
             incomingChanged,
