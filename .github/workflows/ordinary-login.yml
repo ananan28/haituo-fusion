@@ -1,0 +1,28 @@
+name: Installed 1.9.7 login diagnostics
+on:
+  push:
+    branches: ['test/ordinary-197-login']
+permissions:
+  contents: read
+jobs:
+  login:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v1.9.7 -p 'Haituo-1.9.7-Windows-x64-Setup-bf274f42.exe' -O setup.exe
+          echo '72438c14de860df88e84266b6679e25027e2a46f092e3fe74abfdd2862f94270  setup.exe' | sha256sum -c
+          7z x -y setup.exe '$PLUGINSDIR/app-64.7z'
+          7z x -y -o.build/core836-final/payload '$PLUGINSDIR/app-64.7z'
+      - run: node scripts/core836/boot-smoke.cjs
+        env:
+          HAITUO_NATIVE_GATE: whatsapp
