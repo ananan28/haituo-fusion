@@ -45,61 +45,8 @@ function haituoKeepTranslationPosition(node, update) {
     }
 }
 
-// Apply only to WhatsApp. The stable account seed never enters HTTP headers.
-// This partitions Canvas text readback; it does not spoof OS/GPU or change audio.
-const haituoProfileArg = process.argv.find(value => /^--haituo-canvas-profile=[a-f0-9]{64}$/.test(value));
-if (haituoProfileArg && (location.hostname === 'web.whatsapp.com' || (process.argv.includes('--haituo-environment-fixture') && location.protocol === 'file:'))) {
-    const profileSeed = haituoProfileArg.split('=')[1];
-    require('electron').contextBridge.executeInMainWorld({
-        func: function(seed) {
-            const tagged = new WeakSet();
-            const ctxProto = CanvasRenderingContext2D.prototype;
-            const read = ctxProto.getImageData;
-            const put = ctxProto.putImageData;
-            const getContext = HTMLCanvasElement.prototype.getContext;
-            const bytes = seed.match(/../g).map(value => parseInt(value,16));
-            for (const name of ['fillText','strokeText']) {
-                const original = ctxProto[name];
-                ctxProto[name] = function(...args) { const result=Reflect.apply(original,this,args);tagged.add(this.canvas);return result; };
-            }
-            const protectedCanvas = canvas => tagged.has(canvas) && canvas.width>0 && canvas.height>0 && canvas.width<=1024 && canvas.height<=512;
-            const noise = image => {
-                // Touch RGB only, on opaque pixels: transparent pixels and alpha are preserved.
-                let index=0;
-                for(let offset=0;offset<image.data.length && index<bytes.length*8;offset+=4) {
-                    if(image.data[offset+3]!==255)continue;
-                    image.data[offset] ^= (bytes[Math.floor(index/8)] >>> (index%8)) & 1; index++;
-                }
-                return image;
-            };
-            ctxProto.getImageData = function(...args) {
-                const result=Reflect.apply(read,this,args);
-                return protectedCanvas(this.canvas) ? noise(result) : result;
-            };
-            const copy = canvas => {
-                const source=Reflect.apply(getContext,canvas,['2d']);
-                if(!source)return canvas;
-                const image=noise(Reflect.apply(read,source,[0,0,canvas.width,canvas.height]));
-                const clone=document.createElement('canvas');clone.width=canvas.width;clone.height=canvas.height;
-                Reflect.apply(put,Reflect.apply(getContext,clone,['2d']),[image,0,0]);return clone;
-            };
-            for(const name of ['toDataURL','toBlob']) {
-                const original=HTMLCanvasElement.prototype[name];
-                HTMLCanvasElement.prototype[name]=function(...args) {
-                    return Reflect.apply(original,protectedCanvas(this)?copy(this):this,args);
-                };
-            }
-        }, args: [profileSeed]
-    });
-}
-
-
-const haituoInlineAccount=process.argv.includes('--haituo-inline-account');
 const {ipcRenderer: ipcRenderer, webFrame: webFrame} = require("electron"), HAN = /[\u3400-\u9fff]/u, busy = new WeakSet, recentSends = new WeakMap, voiceProcessed = new WeakSet;
 
-function haituoReportUnread(payload){
-    if(!haituoInlineAccount)ipcRenderer.sendToHost("caisheng:unread-count",payload);
-}
 let panel, settingsPanel, translatorFooter, backTranslationPreview, backTranslationTimer, backTranslationWatchdog, quickClearTimer, panelPreferencePendingUntil = 0, localPanelPreference = null, backTranslationGeneration = 0, backTranslationExpectedText = "", backTranslationOutgoingMatches = 0, backTranslationComposer = null, activeComposer, quickComposerSyncLock = 0, recentAction = {
     key: "",
     at: 0
@@ -1319,7 +1266,7 @@ let spaces = 0, spaceAt = 0, lastUnreadCount = null, lastIncomingKey = "", lastU
 window.addEventListener("haituo-wa-native-notification", () => {
     lastNativeNotificationAt = Date.now();
     const count = isTelegram() ? getTelegramUnreadCount() : getWhatsAppUnreadCount(), workspaceId = process.argv.find(e => e.startsWith("--caisheng-web-workspace="))?.slice("--caisheng-web-workspace=".length);
-    haituoReportUnread( { count, increased: !0, incomingChanged: !0, authoritative: count > 0, stableZero: !1, archivedExcluded: !1 });
+    ipcRenderer.sendToHost("caisheng:unread-count", { count, increased: !0, incomingChanged: !0, authoritative: count > 0, stableZero: !1, archivedExcluded: !1 });
     workspaceId && ipcRenderer.send("caisheng:web-unread-direct", { id: workspaceId, count, increased: !0, incomingChanged: !0, authoritative: count > 0, stableZero: !1, archivedExcluded: !1 });
     reportWhatsAppUnreadRealtime();
 });
@@ -1440,7 +1387,7 @@ function reportWhatsAppUnreadRealtime() {
         zeroUnreadScans = count === 0 && loaded ? zeroUnreadScans + 1 : 0;
         const increased = lastUnreadCount !== null && count > lastUnreadCount;
         if (count > 0) document.title = `(${count}) ${webPlatformLabel()}`;
-        haituoReportUnread( {
+        ipcRenderer.sendToHost("caisheng:unread-count", {
             count,
             increased,
             incomingChanged: !1,
@@ -1567,13 +1514,13 @@ document.addEventListener("keydown", e => {
     const domCount = isTelegram() ? getTelegramUnreadCount() : getWhatsAppUnreadCount();
     if (domCount > 0) {
         const expectedTitle = `(${domCount}) ${webPlatformLabel()}`;
-        document.title !== expectedTitle && (document.title = expectedTitle), haituoReportUnread( { count: domCount, increased: lastUnreadCount !== null && domCount > lastUnreadCount, incomingChanged: !1, authoritative: !0, stableZero: !1 });
+        document.title !== expectedTitle && (document.title = expectedTitle), ipcRenderer.sendToHost("caisheng:unread-count", { count: domCount, increased: lastUnreadCount !== null && domCount > lastUnreadCount, incomingChanged: !1, authoritative: !0, stableZero: !1 });
     }
     const t = domCount, incomingKey = isTelegram() ? getTelegramIncomingKey() : getWhatsAppIncomingKey(), unreadKey = isTelegram() ? getTelegramUnreadKey() : getWhatsAppUnreadKey();
         const incomingChanged = incomingReady && (incomingKey && incomingKey !== lastIncomingKey || unreadKey && unreadKey !== lastUnreadKey);
         const e = lastUnreadCount !== null && t > lastUnreadCount || incomingChanged && Date.now() - lastNativeNotificationAt > 2500;
         zeroUnreadScans = t === 0 && !e && !incomingChanged && Date.now() - lastNativeNotificationAt > 6000 ? zeroUnreadScans + 1 : 0;
-        haituoReportUnread( {
+        ipcRenderer.sendToHost("caisheng:unread-count", {
             count: t,
             increased: e,
             incomingChanged,

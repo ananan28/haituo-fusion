@@ -19,6 +19,9 @@ let raw=process.argv[2];if(!raw)throw Error('expected linked factory module');co
  const clash=guest('whatsapp-dup',14,'web.whatsapp.com');
  clash.getOSProcessId=a.getOSProcessId;
  assert.equal(api.track(root.webContents,clash),false);
+ const tgClash=guest('telegram-dup',15,'web.telegram.org');
+ tgClash.getOSProcessId=b.getOSProcessId;
+ assert.equal(api.track(root.webContents,tgClash),false);
  assert.equal(api.track(root.webContents,other),true);
  assert.notEqual(other.session,a.session);
  assert.notEqual(other.getOSProcessId(),a.getOSProcessId());

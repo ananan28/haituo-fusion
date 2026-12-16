@@ -6,10 +6,6 @@ const fs=require('node:fs'),path=require('node:path'),assert=require('node:asser
 const root=path.resolve(__dirname,'../..'),bundles=path.join(root,'.build/core-port/candidate/bundles'),js=path.join(root,'src/app/js');
 const lock=JSON.parse(fs.readFileSync(path.join(__dirname,'lock.json'),'utf8'));
 const OBSOLETE={
- // A hidden probe window used to measure whether canvas capture survives a per-partition profile.
- // The 8.37 host keeps the hashed --haituo-canvas-profile argument it produced, and the capture
- // stack itself is gated by the screenshot and capture-failure suites.
- 'haituo-canvas-only.js':'environment probe; the profile token and capture path stay wired',
  // 1.6.9 defined haituoLocalChatStore/haituoLocalChatAccount and never called either; the live
  // translation cache is haituo-message-translations.js, which the host bundle does require.
  'haituo-local-chat-records.js':'unreached even in 1.6.9; replaced by haituo-message-translations.js',

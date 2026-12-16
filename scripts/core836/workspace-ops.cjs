@@ -12,7 +12,7 @@ module.exports=function workspace({electron:E,accounts,getRoot,entry,workspaceFo
   const root=getRoot();if(!live(root)||root.webContents!==owner||!g||g.isDestroyed()||g.getType()!=='webview')return false;
   const id=workspaceForSession(g.session);if(typeof id!=='string'||!guestID.test(id))return false;
   if(byID.get(id)===g&&byContents.get(g.id)===g)return true;
-  if(id.startsWith('whatsapp-')){
+  {
    // Keep the existing partition so upgrades preserve the local profile.
    // Check again when Chromium replaces the renderer during navigation.
    const isolated=()=>{
@@ -32,6 +32,7 @@ module.exports=function workspace({electron:E,accounts,getRoot,entry,workspaceFo
    };
    if(!enforce())return false;
    g.on('dom-ready',enforce);
+   g.on('did-navigate',enforce);
   }
   if(id.startsWith('whatsapp-'))g.on('context-menu',(event,params)=>{
    if(!validGuest(g)||event.defaultPrevented)return;

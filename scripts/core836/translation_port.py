@@ -135,6 +135,21 @@ def module():
             selectedProvider=msg.forceRefresh===true?'smart-retranslate':n.chatTranslationProvider;
             r=msg;
         }""")
+            # Scope both guest IPC routes, including keyboard translations and previews.
+            if ch in ('translate','webview-translate'):
+                anchor=b'        let a = {' if ch=='translate' else b'        const startedAt = Date.now();'
+                if ch=='translate':
+                    i=bit.index(b'        const waSession=')
+                    bit=bit[:i]+b'        delete r.__haituoWhatsAppSession;\n'+bit[bit.index(anchor,i):]
+                bit=replace_one(bit,anchor,b'''        if(new URL(e.senderFrame.url).protocol==='https:'){
+            const id=HaituoWorkspaceBySession.get(e.sender.session);
+            r.messageScope='web-session:'+id;
+            r.__haituoWhatsAppSession=id;
+            if(new URL(e.senderFrame.url).hostname==='web.whatsapp.com'){
+                const saved=haituoExistingChatTranslation(r);if(saved)return saved;
+            }
+        }
+'''+anchor)
             routes.append(b'install("caisheng:'+ch.encode()+b'",'+bit+b');')
             continue
         if kind:
@@ -176,8 +191,6 @@ def module():
     Zp=nextConfig;""".encode())
             bit=bit[:start]+draft+bit[end:]
             start=bit.index(b'    if (haituoPersisted === !1) return');end=bit.index(b'    return { ok: !0 };',start);bit=bit[:start]+bit[end:]
-        if name=='haituoBroadcastTranslationConfig':
-            bit=replace_one(bit,b'for (const contents of p.webContents.getAllWebContents())',b'deps.webOwner?.broadcast(payload); for (const contents of p.webContents.getAllWebContents())')
         if name=='haituoPublishGlobalSettings':
             anchor=b'if ($u !== `signal-main`) return;'
             if bit.count(anchor)!=1:raise ValueError('unexpected settings publication')
@@ -193,16 +206,14 @@ let latestSettings=null, appliedVersion=-1;
 const childPairs=()=>{const result=[];accounts.forEachChild((id,child)=>result.push([id,child]));return result;};
 const Yg={values:()=>childPairs().map(([,child])=>child),[Symbol.iterator]:()=>childPairs()[Symbol.iterator]()};
 const $g=(id,child)=>deps.syncPaneAppearance?.(id,child);
-const install=(channel,cb)=>{
- deps.webRoutes?.set(channel,cb);
- p.ipcMain.handle(channel,(event,...args)=>{
+const install=(channel,cb)=>p.ipcMain.handle(channel,(event,...args)=>{
  const relayed=accounts.translationOrigin?.(event);
  if(relayed)event={...event,senderFrame:{url:relayed}};
  const url=new URL(event.senderFrame?.url||'about:blank');
  if(url.protocol==='https:'&&(!HaituoWorkspaceBySession.get(event.sender?.session)||!['web.whatsapp.com','web.telegram.org'].includes(url.hostname)||event.senderFrame!==event.sender.mainFrame))throw Error('Unregistered translation guest');
  if(url.protocol!=='file:'&&url.protocol!=='https:')throw Error('Invalid translation sender');
  return cb(event,...args);
-});};""",coverage(),*pieces,*routes,"""
+});""",coverage(),*pieces,*routes,"""
 const seed=(id,child)=>{
  if(!latestSettings){if(!haituoAppReady())return;const cfg=$p();if(HaituoProtectedBlockedFiles.has(Qp)||HaituoProtectedDeferred.has(Qp))return;latestSettings={...cfg,__v:Math.max(HaituoConfigVersion,Number(cfg.__v)||0)}}
  caishengSendChild(child,{type:'haituo-global-settings-update',config:latestSettings});

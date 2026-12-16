@@ -49,6 +49,16 @@ function event(url,acct) {const session={},frame={url};if(acct)ss.set(session,ac
  assert.equal((await invoke('translate',a,{...payload,messageId:'different-chat'})).text,'原文的译文');
  assert.equal(calls.length,3,'different WhatsApp message IDs must not reuse a text-only cache entry');
  assert.equal((await invoke('webview-translate',a,'Synthetic input','en',{purpose:'input',provider:'google-free'})).text,'原文的译文');
+ const before=calls.length;
+ for(const platform of ['whatsapp','telegram']){
+  const domain='https://web.'+platform+(platform==='telegram'?'.org/k/':'.com/');
+  for(const suffix of ['a','b']){
+   const e=event(domain,platform+'-'+suffix);
+   await invoke('webview-translate',e,'same draft','en',{purpose:'input',provider:'google-free'});
+   await invoke('webview-translate',e,'same draft','en',{purpose:'input',provider:'google-free'});
+  }
+ }
+ assert.equal(calls.length-before,4,'same-account hits only, no draft reuse across guests');
  assert.equal(new URL(calls[0]).searchParams.get('tl'),'zh');
  assert.equal(new URL(calls.at(-1)).searchParams.get('tl'),'en');
  const incoming={...payload,text:source,targetLanguage:'zh-CN',messageId:'coverage-fixture',localMessageRecord:true};

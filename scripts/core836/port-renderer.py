@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import sys
 import json
-from port_shell import link, HERE
+from port_shell import link
 from translation_port import render
 from voice_port import render as voice_controls
 
@@ -34,21 +34,6 @@ with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
     tmp = pathlib.Path(tmp)
     transformed = src.replace(anchor,anchor.replace(b'async getLocalized',api+b'async getLocalized'))
     transformed = voice_controls(render(link(transformed, OLD, tmp)))
-    def inline(old,new):
-        global transformed
-        if transformed.count(old)!=1:raise ValueError('Unexpected account surface '+repr(old))
-        transformed=transformed.replace(old,new)
-    anchor=b'function SCr({signal: e}) {'
-    inline(anchor,(HERE/'inline-account.cjs').read_bytes()+b'\n'+anchor)
-    inline(b'id: a,\n                platformId: e,',b'id: a,\n                ...(e==="whatsapp"||e==="telegram"?{browserMode:"process-v1"}:{}),platformId: e,')
-    inline(b'return t.startUrl ? (0, D9.createElement)(`webview`, {',b'''if(e.browserMode==="process-v1")return D9.createElement(HaituoInlineAccount,{key:e.id,account:e,active:!haituoHome&&o===e.id&&!b&&!c,ready:()=>qSetReady(list=>list.includes(e.id)?list:[...list,e.id])});
-                    return t.startUrl ? (0, D9.createElement)(`webview`, {''')
-    inline('function V(e) {\n            if (!confirm(`删除'.encode(),'async function V(e) {\n            if (!confirm(`删除'.encode())
-    inline(b'F(t => t.filter(t => t.id !== e.id)), e.platformId',b'''if(e.browserMode==="process-v1")await htAccountAction('stop',e.id);
-            F(t => t.filter(t => t.id !== e.id)), e.platformId''')
-    inline(b'async function ne(e) {\n            if (x(void 0), e.id === `signal-main`)',b'''async function ne(e) {
-            if(e.browserMode==="process-v1"){x(void 0);s(e.id);await htAccountAction("reload",e.id,e.label);return}
-            if (x(void 0), e.id === `signal-main`)''')
     # Keep the wrapper's script completion value: append a declaration, not an expression.
     begin=OLD.index(b'const haituoSignalChatPreviewInit = (function(){')
     end=OLD.index(b'/* HAITUO_SIGNAL_CHAT_PREVIEW_END */',begin)

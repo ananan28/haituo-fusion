@@ -160,8 +160,7 @@
   ]
  },
  "sealed": {
-  "js/caisheng-webview-preload.js": "7cdfe45b2c81d26299b4ffda480746cb29ef8afb52357ac6ceaf6092e3e2e631",
-  "js/haituo-canvas-only.js": "3f0482a8f554bc126e8c2c147d12e571f9aff7b7d81123e26a202946977c10e1",
+  "js/caisheng-webview-preload.js": "624bbf5ea11ff92b661ff8bac29d87aa3bddf2af507ca6e028e03b342b691f7f",
   "js/haituo-captcha-relay.js": "00ff34a752054c20deced5e9a35c08b9305c119c70f92d9fe2a7ab1f4c5fc97d",
   "js/haituo-clipboard.js": "8f71bf57f7fac41ac41cfb39e17cba88e1aa1dd63167e3fc897eaca399954c78",
   "js/haituo-context-menu.js": "1ff046a4cb5a50d44459106beeb8035fdc340fefe03be247537cdd996bf9db52",
