@@ -40,6 +40,20 @@ async function verify({win,getGuest,ready,state,session,host,partition,other}){
   if(painted&&ready())break
  }
  if(!(authPage&&painted&&ready())){
+  // Only aggregate counts and boolean UI markers from a fresh signed-out fixture.
+  if(origin())try{
+   const summary=await getGuest().executeJavaScript('('+function(){
+    const body=document.body?.innerText||'';
+    return {ready:document.readyState,visible:document.visibilityState,chars:body.length,
+     linkPhone:/link with phone|phone number|使用手机号|电话号码|手机号码/i.test(body),
+     update:/update|not supported|newer|unsupported|不支持|更新浏览器/i.test(body),
+     retry:/retry|try again|重试|reload/i.test(body),
+     loading:/loading|加载中/i.test(body),
+     login:/log in|sign in|linked devices|登录|关联设备/i.test(body),
+     counts:['canvas','svg','img','input','button','[data-ref]','[aria-label*=QR i]','[role=button]'].map(s=>document.querySelectorAll(s).length)};
+   }.toString()+')()');
+   console.log('WA_LOGIN_VIEW '+JSON.stringify(summary))
+  }catch{console.log('WA_LOGIN_VIEW unavailable')}
   // Classify only confirmed transport failures; a renderer failure, HTTP denial, changed selector, or blank widget is not called a network outage.
   try{const res=await other.fetch(site+'/',{method:'HEAD',redirect:'manual',signal:AbortSignal.timeout(8000)});await res.body?.cancel()}catch(e){code=networkCode(e?.cause?.message)||networkCode(e.message)}
  }
