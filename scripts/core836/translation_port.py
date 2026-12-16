@@ -369,4 +369,14 @@ def render(linked):
       htApply("");ct(false)};
     let St=(0,J6.useCallback)((e,t,r)=>xt?'''.encode())
     one(b'!Ht&&st?(0,X6.jsxs)(`div`,{className:(0,Y6.default)(`CompositionArea__row`,',b'Ht?null:(0,X6.jsx)(htComposer169,{disabled:d||!(ue??"").trim(),text:ue??"",onApplyTranslation:htApply,onSendTranslation:htSend},n),!Ht&&st?(0,X6.jsxs)(`div`,{className:(0,Y6.default)(`CompositionArea__row`,')
+    # The settings panel reflects the same ordering as historyEntries.
+    one(b'const drawer=name=>{const rows=pools[name]', '''const htUsable=p=>p&&p.enabled!==false&&(p.apiKey?.trim()||['google-free','mymemory','libre'].includes(p.provider));
+        const htModel=p=>String(p.model||p.provider).trim().toLowerCase();
+        const htFirst=[...(pools.primary||[]),...(pools.backup||[])].find(htUsable);
+        const htRole=p=>!htUsable(p)?'待配置':p===htFirst?'主模型':htModel(p)===htModel(htFirst)?'同型号优先':'并行分流';
+        const drawer=name=>{const rows=pools[name]'''.encode())
+    start=linked.index("F.jsx('small',{children:name==='backup'?'只在主池".encode())
+    end=linked.index("'可选择 Google 本地识字".encode(),start)
+    linked=linked[:start]+'''F.jsx('small',{style:{display:'block',lineHeight:1.6,margin:'6px 0 10px',opacity:.85},children:name==='backup'?'复盘时，已启用的备用接口也会接收历史消息。手动翻译仍在主接口失败后使用备用接口。':name==='primary'?'首个启用且已配置的接口为主模型。复盘时优先使用同型号接口，其余接口并行分担。全部暂停时沿用免费翻译。':''' .encode()+linked[end:]
+    one("F.jsx('legend',{children:title+' '+(index+1)+(entry.enabled===false?'（已暂停）':'')})".encode(),'''F.jsxs('legend',{children:[title+' '+(index+1),entry.enabled===false?'（已暂停）':kind==='image'?null:F.jsx('span',{'data-ht-history-role':htRole(entry),style:{display:'inline-block',fontSize:'12px',lineHeight:'19px',padding:'0 7px',borderRadius:'6px',marginLeft:'8px',fontWeight:500,background:htUsable(entry)&&htModel(entry)===htModel(htFirst)?'rgba(55,139,245,.23)':'rgba(128,128,128,.15)'},children:htRole(entry)})]})'''.encode())
     return linked

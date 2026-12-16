@@ -56,3 +56,14 @@ async function verifyFieldWrites(){
  console.log('Rapid appearance edits coalesced without stale version or model fields.');
 }
 verifyFieldWrites().catch(err=>{console.error(err);process.exitCode=1});
+
+// Exercise the actual legend labels with an alternate primary and partial setup.
+{
+ const begin=text.indexOf('const htUsable=p=>'),end=text.indexOf('const drawer=name=>',begin);
+ assert(begin>0&&end>begin);
+ const primary=[{enabled:false,provider:'google-free'},{provider:'openai',model:'model-A',apiKey:'fixture'},
+  {provider:'openai',model:'model-B',apiKey:'fixture2'}, {provider:'custom',model:'model-a',apiKey:'fixture3'},
+  {provider:'openai',model:'model-C',apiKey:''}];
+ const role=new Function('pools',text.slice(begin,end)+';return htRole')({primary});
+ assert.deepEqual(primary.slice(1).map(role),['主模型','并行分流','同型号优先','待配置']);
+}
