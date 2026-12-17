@@ -86,9 +86,24 @@ with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
                     (b'type: `range`, min: 12, max: 24, step: 1,\n                            value: m.chatFontSize',b'type: `range`, min: 6, max: 24, step: 1,\n                            value: m.chatFontSize')]:
         if transformed.count(old)!=1:raise ValueError('Unexpected Signal font setting')
         transformed=transformed.replace(old,new)
+    # Preserve Signal's request schema, response handling and native installer.
+    # A 204 means the phone hasn't finished uploading. Upstream 8.37 tests
+    # remaining != null even after Math.max returns zero, creating a tight loop.
+    start=transformed.index(b'async function dMn({timeout:e=t.ur,abortSignal:n})')
+    end=transformed.index(b'async function fMn(',start)
+    old=transformed[start:end]
+    assert b'while(!e||a!=null)' in old and old.count(b'call:`transferArchive`')==1
+    request=old[old.index(b'bq({host:'):old.index(b';if(c.status===200)')]
+    poll=(ROOT/'scripts/core836/link-history.cjs').read_bytes().split(b'module.exports=',1)[1].strip().rstrip(b';')
+    request=request.replace(b'abortSignal:n,',b'abortSignal:signal,')
+    assert b'abortSignal:signal,' in request
+    transformed=transformed[:start]+b'async function dMn({timeout:e,abortSignal:n}){return ('+poll+b')({timeout:e,abortSignal:n,request:(o,signal)=>'+request.replace(b'urlParameters:e?',b'urlParameters:o?')+b'})}'+transformed[end:]
+    patch_notice(b'children:a(`icu:BackupImportScreen__progressbar-hint--preparing`)', 'children:navigator.language.startsWith("zh")?"正在等待手机上传聊天记录，请保持手机上的 Signal 联网。":a(`icu:BackupImportScreen__progressbar-hint--preparing`)'.encode())
+    patch_notice(b'description:t(`icu:BackupImportScreen__error__body`)', 'description:n===dg.WaitForBackup&&navigator.language.startsWith("zh")?"未收到完整的聊天记录。请检查手机和电脑网络，然后点击重试。":t(`icu:BackupImportScreen__error__body`)'.encode())
     testfile = tmp/'main.js'
     testfile.write_bytes(transformed)
     subprocess.run(['node','--check',str(testfile)],check=True)
+    subprocess.run(['node',str(ROOT/'scripts/core836/check-link-history.cjs'),str(testfile)],check=True)
     bridge = tmp/'bridge.cjs'
     bridge.write_bytes(formatter+b'module.exports=(u,process)=>({'+api+b'});')
     subprocess.run(['node',str(ROOT/'scripts/core836/check-bridge.cjs'),str(bridge)],check=True)
