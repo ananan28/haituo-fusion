@@ -52,6 +52,12 @@ module.exports=function workspace({electron:E,accounts,getRoot,entry,workspaceFo
   try{const u=new URL(g.getURL()),site=workspaceForSession(g.session).split('-')[0]==='whatsapp'?'web.whatsapp.com':'web.telegram.org';
    return u.protocol==='https:'&&u.host===site&&!u.username&&!u.password}catch{return false}
  }
+ function reveal(id,route){
+  const r=getRoot();if(!live(r)||r.webContents.isDestroyed()||r.webContents.mainFrame.url!==entry())return;
+  if(r.isMinimized())r.restore();
+  r.show();r.focus();r.flashFrame(false);
+  r.webContents.send('haituo:notification-selected',id,route);
+ }
  const handle=(name,fn)=>E.ipcMain.handle('caisheng:'+name,(event,...args)=>fn(host(event),event,...args));
  function menu(root,title,items){return new Promise(resolve=>{
   let finished=false;const done=v=>{if(!finished){finished=true;resolve(v)}};
@@ -85,8 +91,26 @@ module.exports=function workspace({electron:E,accounts,getRoot,entry,workspaceFo
   handle('reload-web-contents',(_r,_e,id)=>{const g=byContents.get(id);if(!g||g.isDestroyed())throw Error('网页账号不存在或尚未加载');g.reload();return {ok:true}});
   handle('get-web-unread-count',async(_r,_e,id)=>{const g=byContents.get(id);if(!validGuest(g))return 0;return readUnread(g)});
   handle('refresh-signal-profile',(_r,e,id)=>accounts.refresh(e,id));
-  handle('show-web-notification',(r,_e,d)=>{if(!d||typeof d!=='object')return false;
-   if(E.Notification.isSupported())new E.Notification({title:String(d.title||'WhatsApp').slice(0,80),body:String(d.body||'收到新消息').slice(0,200),silent:false}).show();
+  E.ipcMain.on('haituo:signal-notification-click',event=>{
+   const id=accounts.workspaceFor(event);
+   if(id)return reveal(id);
+   try{host(event);reveal('signal-main')}catch{}
+  });
+  E.ipcMain.on('haituo:web-notification-click',event=>{
+   const g=event.sender;
+   if(validGuest(g)&&event.senderFrame===g.mainFrame)reveal(workspaceForSession(g.session));
+  });
+  handle('show-web-notification',(r,_e,d)=>{
+   const id=d?.workspaceId,g=byID.get(id);
+   if(!validGuest(g)||g.id!==d.contentsId)return false;
+   const route=typeof d.route==='string'&&/^[a-z0-9-]{1,64}$/.test(d.route)?d.route:null;
+   if(E.Notification.isSupported()){
+    const notification=new E.Notification({title:String(d.title||'WhatsApp').slice(0,80),body:String(d.body||'收到新消息').slice(0,200),silent:false});
+    notification.once('click',()=>{
+     if(getRoot()===r&&validGuest(g)&&byID.get(id)===g)reveal(id,route?{key:route,contentsId:g.id}:null);
+    });
+    notification.show();
+   }
    if(!r.isFocused())r.flashFrame(true);return true});
   // No new server or credential path: the 1.6.9 shell never calls its legacy login wrapper.
   handle('login',()=>({ok:false,code:'NOT_ENABLED',error:'此版本未启用账号密码登录'}));

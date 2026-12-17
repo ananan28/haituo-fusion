@@ -61,3 +61,20 @@ test('Chinese send guard blocks repeated attempts and releases immediately when 
  assert.equal(ctx.haituoBlockedChinese('你好',event),false);
  assert.equal(stops,2);
 });
+
+for(const telegram of [false,true])test('notification retains original conversation across reorder '+(telegram?'TG':'WA'),()=>{
+ const opened=[],rows=[];
+ const make=(id,count)=>({count,closest:()=>({getAttribute:()=>id}),querySelector(sel){
+   if(sel.includes('cell-frame-container')||sel.includes('title'))return null;
+   return this.count?{textContent:String(this.count)}:null;
+ },scrollIntoView(){},dispatchEvent(){},click(){opened.push(id)}});
+ const ctx={isTelegram:()=>telegram,crypto:require('node:crypto'),document:{querySelectorAll:()=>rows},MouseEvent:class{}};
+ vm.runInNewContext(source.slice(source.indexOf('const haituoNotices='),source.indexOf('ipcRenderer.on("haituo:open-notified-chat"')),ctx);
+ const a=make('first',0),b=make('second',0);rows.push(a,b);ctx.haituoNoticeRoute(false);
+ a.count++;const first=ctx.haituoNoticeRoute(true);
+ b.count++;const second=ctx.haituoNoticeRoute(true);
+ rows.reverse();ctx.haituoOpenNotice(first);ctx.haituoOpenNotice(second);ctx.haituoOpenNotice(first);
+ assert.deepEqual(opened,['first','second']);
+ b.count++;const ambiguous=ctx.haituoNoticeRoute(true);rows.push(make('second',3));
+ ctx.haituoOpenNotice(ambiguous);assert.equal(opened.length,2);
+});

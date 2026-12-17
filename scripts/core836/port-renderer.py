@@ -42,6 +42,33 @@ with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
     tmp = pathlib.Path(tmp)
     transformed = src.replace(anchor,anchor.replace(b'async getLocalized',api+b'async getLocalized'))
     transformed = voice_controls(render(link(transformed, OLD, tmp)))
+    # Bind notification activation to this renderer, never a profile supplied by the page.
+    def patch_notice(key, replacement):
+        global transformed
+        assert transformed.count(key)==1,key
+        transformed=transformed.replace(key,replacement)
+    hook=b'u.ipcRenderer.on(`show-conversation-via-token`,'
+    patch_notice(hook,b'''u.ipcRenderer.on("haituo:notification-selected",(_,id,route)=>{
+        const tab=document.querySelector('button[data-caisheng-tab-workspace="'+CSS.escape(id)+'"]');
+        if(!tab)return;
+        tab.click();
+        if(!route)return;
+        let attempts=0;
+        requestAnimationFrame(function deliver(){
+            const view=document.querySelector('webview[data-caisheng-workspace="'+CSS.escape(id)+'"]');
+            if(!view||view.getWebContentsId()!==route.contentsId)return;
+            if(view.getAttribute("data-haituo-active")==="true")
+                Promise.resolve(view.send("haituo:open-notified-chat",route.key)).catch(()=>{});
+            else if(++attempts<10)requestAnimationFrame(deliver);
+        });
+    }),'''+hook)
+    hook=b'showConversationViaNotification({conversationId:e,messageId:t,storyId:n}){'
+    patch_notice(hook,hook+b'window.SignalContext.haituoSignalNoticeClick();')
+    hook=b'            caishengIsChildProfile:'
+    patch_notice(hook,b'            haituoSignalNoticeClick(){u.ipcRenderer.send("haituo:signal-notification-click")},'+hook)
+    hook=b'u.ipcRenderer.invoke(`caisheng:show-web-notification`, {'
+    patch_notice(hook,hook+b'workspaceId:e.id,contentsId:node.getWebContentsId(),route:payload.noticeRoute,')
+    patch_notice('body: `收到新的 WhatsApp 消息`'.encode(),'body: e.platformId==="telegram"?"收到新的 Telegram 消息":"收到新的 WhatsApp 消息"'.encode())
     # Keep the wrapper's script completion value: append a declaration, not an expression.
     begin=OLD.index(b'const haituoSignalChatPreviewInit = (function(){')
     end=OLD.index(b'/* HAITUO_SIGNAL_CHAT_PREVIEW_END */',begin)

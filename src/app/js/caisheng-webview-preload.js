@@ -1314,16 +1314,72 @@ document.addEventListener("beforeinput", e => {
 
 let spaces = 0, spaceAt = 0, lastUnreadCount = null, lastIncomingKey = "", lastUnreadKey = "", incomingReady = !1, lastNativeNotificationAt = 0, zeroUnreadScans = 0, unreadObserverTimer = 0;
 
+// Keep conversation identifiers local to this guest. Only a short-lived opaque
+// reference may leave it. Never resolve an old notice by current list position.
+const haituoNotices=new Map();
+let haituoUnreadSnapshot=new Map(),haituoRecentNotice=null;
+function haituoNoticeRows(){
+    const tg=isTelegram(), rows=[];
+    const selector=tg?".chatlist-chat":'#pane-side [data-testid="cell-frame-container"],#pane-side [role="row"],#pane-side [role="listitem"]';
+    for(const row of document.querySelectorAll(selector)){
+        if(!tg&&row.querySelector('[data-testid="cell-frame-container"],[role="row"],[role="listitem"]'))continue;
+        const holder=row.closest(tg?'[data-peer-id]':'[data-id]');
+        const id=holder?.getAttribute(tg?'data-peer-id':'data-id')||row.querySelector(tg?'[data-peer-id]':'[data-id]')?.getAttribute(tg?'data-peer-id':'data-id');
+        const name=row.querySelector(tg?'.peer-title,.dialog-title':"span[title]")?.textContent?.trim();
+        if(!id&&!name)continue;
+        const key=id?'id:'+id:'name:'+name;
+        const marker=row.querySelector(tg?'[class*="badge" i],[class*="unread" i]':'[data-testid="icon-unread-count"],[data-icon="unread-count"],[aria-label*="unread" i],[aria-label*="未读"]');
+        const count=marker?Number((marker.textContent||marker.getAttribute("aria-label")||"").match(/[0-9]+/)?.[0]||1):0;
+        rows.push({key,count,row});
+    }
+    return rows;
+}
+function haituoNoticeRoute(notify){
+    const rows=haituoNoticeRows(),next=new Map(),now=Date.now();
+    for(const {key,count} of rows)next.set(key,next.has(key)?null:count);
+    const changed=[...next].filter(([key,n])=>n>0&&haituoUnreadSnapshot.get(key)!==null&&n>(haituoUnreadSnapshot.get(key)||0));
+    haituoUnreadSnapshot=next;
+    for(const [key,value] of haituoNotices)if(value.until<now)haituoNotices.delete(key);
+    if(changed.length===1){
+        haituoRecentNotice={key:changed[0][0],at:now};
+        for(const value of haituoNotices.values())if(!value.key&&value.pendingUntil>=now)value.key=changed[0][0];
+    }
+    else if(changed.length>1)haituoRecentNotice=null;
+    if(!notify||changed.length>1)return;
+    const token=crypto.randomUUID();
+    if(haituoNotices.size>=100)haituoNotices.delete(haituoNotices.keys().next().value);
+    const key=haituoRecentNotice&&now-haituoRecentNotice.at<1200?haituoRecentNotice.key:null;
+    haituoRecentNotice=null;
+    haituoNotices.set(token,{key,pendingUntil:now+1500,until:now+3600000});
+    return token;
+}
+function haituoOpenNotice(token){
+    const target=haituoNotices.get(token);
+    if(!target||target.until<Date.now())return;
+    if(!target.key&&target.pendingUntil>=Date.now()){
+        haituoNoticeRoute(false);
+        if(!target.key){setTimeout(()=>haituoOpenNotice(token),150);return}
+    }
+    haituoNotices.delete(token);
+    const matches=haituoNoticeRows().filter(x=>x.key===target.key);
+    if(matches.length!==1)return;
+    const row=matches[0].row;
+    row.scrollIntoView({block:"nearest"});
+    if(!isTelegram())row.dispatchEvent(new MouseEvent("mousedown",{bubbles:true,button:0}));
+    row.click();
+}
+ipcRenderer.on("haituo:open-notified-chat",(_,token)=>haituoOpenNotice(token));
+window.addEventListener("haituo-notification-click",()=>ipcRenderer.send("haituo:web-notification-click"));
 window.addEventListener("haituo-wa-native-notification", () => {
     lastNativeNotificationAt = Date.now();
     const count = isTelegram() ? getTelegramUnreadCount() : getWhatsAppUnreadCount(), workspaceId = process.argv.find(e => e.startsWith("--caisheng-web-workspace="))?.slice("--caisheng-web-workspace=".length);
-    ipcRenderer.sendToHost("caisheng:unread-count", { count, increased: !0, incomingChanged: !0, authoritative: count > 0, stableZero: !1, archivedExcluded: !1 });
+    ipcRenderer.sendToHost("caisheng:unread-count", { noticeRoute:haituoNoticeRoute(true), count, increased: !0, incomingChanged: !0, authoritative: count > 0, stableZero: !1, archivedExcluded: !1 });
     workspaceId && ipcRenderer.send("caisheng:web-unread-direct", { id: workspaceId, count, increased: !0, incomingChanged: !0, authoritative: count > 0, stableZero: !1, archivedExcluded: !1 });
     reportWhatsAppUnreadRealtime();
 });
 
 function installWhatsAppNotificationBridge() {
-    webFrame.executeJavaScript(`(()=>{try{if(window.__haituoNotificationBridge)return;window.__haituoNotificationBridge=true;const notify=()=>window.dispatchEvent(new Event("haituo-wa-native-notification"));if(typeof Notification==="function"){const NativeNotification=Notification;window.Notification=new Proxy(NativeNotification,{construct(target,args,newTarget){notify();return Reflect.construct(target,args,newTarget)},apply(target,thisArg,args){notify();return Reflect.apply(target,thisArg,args)}})}const proto=window.ServiceWorkerRegistration&&ServiceWorkerRegistration.prototype;if(proto&&typeof proto.showNotification==="function"&&!proto.__haituoWrapped){const nativeShow=proto.showNotification;Object.defineProperty(proto,"__haituoWrapped",{value:true});proto.showNotification=function(...args){notify();return nativeShow.apply(this,args)}}}catch(e){}})()`).catch(() => {});
+    webFrame.executeJavaScript(`(()=>{try{if(window.__haituoNotificationBridge)return;window.__haituoNotificationBridge=true;const notify=()=>window.dispatchEvent(new Event("haituo-wa-native-notification"));if(typeof Notification==="function"){const NativeNotification=Notification;window.Notification=new Proxy(NativeNotification,{construct(target,args,newTarget){const result=Reflect.construct(target,args,newTarget);result.addEventListener("click",()=>window.dispatchEvent(new Event("haituo-notification-click")),{once:true});notify();return result},apply(target,thisArg,args){notify();return Reflect.apply(target,thisArg,args)}})}const proto=window.ServiceWorkerRegistration&&ServiceWorkerRegistration.prototype;if(proto&&typeof proto.showNotification==="function"&&!proto.__haituoWrapped){const nativeShow=proto.showNotification;Object.defineProperty(proto,"__haituoWrapped",{value:true});proto.showNotification=function(...args){notify();return nativeShow.apply(this,args)}}}catch(e){}})()`).catch(() => {});
 }
 
 function getWhatsAppIncomingKey() {
@@ -1439,7 +1495,7 @@ function reportWhatsAppUnreadRealtime() {
         const increased = lastUnreadCount !== null && count > lastUnreadCount;
         if (count > 0) document.title = `(${count}) ${webPlatformLabel()}`;
         ipcRenderer.sendToHost("caisheng:unread-count", {
-            count,
+            noticeRoute:haituoNoticeRoute(increased),count,
             increased,
             incomingChanged: !1,
             authoritative: !0,
@@ -1565,14 +1621,14 @@ document.addEventListener("keydown", e => {
     const domCount = isTelegram() ? getTelegramUnreadCount() : getWhatsAppUnreadCount();
     if (domCount > 0) {
         const expectedTitle = `(${domCount}) ${webPlatformLabel()}`;
-        document.title !== expectedTitle && (document.title = expectedTitle), ipcRenderer.sendToHost("caisheng:unread-count", { count: domCount, increased: lastUnreadCount !== null && domCount > lastUnreadCount, incomingChanged: !1, authoritative: !0, stableZero: !1 });
+        document.title !== expectedTitle && (document.title = expectedTitle), ipcRenderer.sendToHost("caisheng:unread-count", { noticeRoute:haituoNoticeRoute(lastUnreadCount!==null&&domCount>lastUnreadCount), count: domCount, increased: lastUnreadCount !== null && domCount > lastUnreadCount, incomingChanged: !1, authoritative: !0, stableZero: !1 });
     }
     const t = domCount, incomingKey = isTelegram() ? getTelegramIncomingKey() : getWhatsAppIncomingKey(), unreadKey = isTelegram() ? getTelegramUnreadKey() : getWhatsAppUnreadKey();
         const incomingChanged = incomingReady && (incomingKey && incomingKey !== lastIncomingKey || unreadKey && unreadKey !== lastUnreadKey);
         const e = lastUnreadCount !== null && t > lastUnreadCount || incomingChanged && Date.now() - lastNativeNotificationAt > 2500;
         zeroUnreadScans = t === 0 && !e && !incomingChanged && Date.now() - lastNativeNotificationAt > 6000 ? zeroUnreadScans + 1 : 0;
         ipcRenderer.sendToHost("caisheng:unread-count", {
-            count: t,
+            noticeRoute:haituoNoticeRoute(e||incomingChanged),count: t,
             increased: e,
             incomingChanged,
             authoritative: !0,

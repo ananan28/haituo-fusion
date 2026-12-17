@@ -6,7 +6,7 @@ let raw=process.argv[2];if(!raw)throw Error('expected linked factory module');co
  const main=new EventEmitter();const handlers=new Map();main.handle=(key,cb)=>handlers.set(key,cb);
  const url='file:///app/background.html',frame={url};const root={isDestroyed:()=>false,webContents:{isDestroyed:()=>false,mainFrame:frame,send(...args){sent.push(args)},async executeJavaScript(){return 'test note'}}},owner={sender:root.webContents,senderFrame:frame};
  const sent=[],ops=[],ws=new Map(),notifications=[];let currentMenu,scope;root.isFocused=()=>true;
- const E={ipcMain:main,Notification:class{constructor(d){this.d=d}static isSupported(){return true}show(){notifications.push(this.d)}},Menu:{buildFromTemplate(list){currentMenu=list;return {popup(o){scope=o}}}},session:{fromPartition:k=>s(k)}};
+ const E={ipcMain:main,Notification:class extends EventEmitter{constructor(d){super();this.d=d}static isSupported(){return true}show(){notifications.push(this)}},Menu:{buildFromTemplate(list){currentMenu=list;return {popup(o){scope=o}}}},session:{fromPartition:k=>s(k)}};
  const sessions=new Map();
  function s(k){if(!sessions.has(k))sessions.set(k,{clearStorageData:async()=>ops.push(['storage',k]),clearCache:async()=>ops.push(['cache',k]),closeAllConnections:async()=>ops.push(['connections',k])});return sessions.get(k)}
  let childMessage;const accounts={backend:false,onChildMessage(fn){childMessage=fn},order(e){assert.equal(e,owner);ops.push(['order'])},refresh(e,id){assert.equal(e,owner);return {profile:id}},forEachView(){}};
@@ -44,7 +44,7 @@ let raw=process.argv[2];if(!raw)throw Error('expected linked factory module');co
  assert.deepEqual(await call('reload-web-contents',owner,12),{ok:true});
  assert.throws(()=>call('reload-web-contents',owner,13));assert.deepEqual(ops,[['stop',11],['reload',11],['reload',12]]);
  assert.equal(await call('edit-account-label',owner,{id:'whatsapp-aaa',platformId:'whatsapp',label:'test note'}),'test note');
- assert.equal(await call('show-web-notification',owner,{title:'fixture',body:'demo'}),true);
+ assert.equal(await call('show-web-notification',owner,{title:'fixture',body:'demo',workspaceId:'whatsapp-aaa',contentsId:11,route:'route-a'}),true);
  assert.equal(notifications.length,1);
  assert.throws(()=>call('show-web-notification',{sender:a,senderFrame:a.mainFrame},{title:'fixture',body:'demo'}));
  const partition='persist:caisheng-telegram-bbb';
@@ -59,6 +59,17 @@ let raw=process.argv[2];if(!raw)throw Error('expected linked factory module');co
  main.emit('set-badge-count',owner,2);childMessage('signal-fixture-child',{}, {type:'ht169:badge',count:3,id:'wrong'});
  assert.deepEqual(sent.slice(-2),[['caisheng:unread-count',{id:'signal-main',count:2}],['caisheng:unread-count',{id:'signal-fixture-child',count:3}]]);
  assert.equal((await call('login',owner,{})).code,'NOT_ENABLED');
- a.emit('destroyed');assert.equal(await call('get-web-unread-count',owner,11),0);
+ const shown=[];Object.assign(root,{isMinimized:()=>true,restore:()=>shown.push('restore'),show:()=>shown.push('show'),focus:()=>shown.push('focus'),flashFrame:v=>shown.push(v)});
+ accounts.workspaceFor=ev=>ev.sender===b?'signal-fixture-child':null;
+ main.emit('haituo:signal-notification-click',owner);
+ main.emit('haituo:signal-notification-click',{sender:b});
+ assert.deepEqual(sent.slice(-2).map(x=>x[1]),['signal-main','signal-fixture-child']);
+ shown.length=0;
+ notifications[0].emit('click');
+ assert.deepEqual(shown,['restore','show','focus',false]);
+ assert.deepEqual(sent.at(-1),['haituo:notification-selected','whatsapp-aaa',{key:'route-a',contentsId:11}]);
+ assert.equal(await call('show-web-notification',owner,{workspaceId:'telegram-bbb',contentsId:11}),false);
+ assert.equal(await call('show-web-notification',owner,{workspaceId:'whatsapp-aaa',contentsId:11}),true);
+ a.emit('destroyed');notifications[1].emit('click');assert.equal(shown.length,4);assert.equal(await call('get-web-unread-count',owner,11),0);
  console.log('WORKSPACE_169_PASS: original menu values/dismissal, three platforms, independent refresh, guarded notifications/unread/reload, profile-scoped explicit clear only, inactive login.');
 })().catch(e=>{console.error(e);process.exitCode=1});
