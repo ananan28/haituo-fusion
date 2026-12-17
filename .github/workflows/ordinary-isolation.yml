@@ -1,7 +1,7 @@
 name: Personal native workspace regression checks
 on:
   push:
-    branches: ['dev/ordinary-account-processes','release/1.9.8']
+    branches: ['dev/ordinary-account-processes','release/1.9.9']
   workflow_dispatch:
 permissions:
   actions: read
@@ -45,10 +45,12 @@ jobs:
           npm install --prefix .build/probe electron@45.4.1 react@19.1.0 react-dom@19.1.0 --no-audit --no-fund
           node -e "const cp=require('node:child_process'),p=require('node:path');const r=cp.spawnSync(require('./.build/probe/node_modules/electron'),['scripts/core836/native-shell-probe.cjs'],{stdio:'inherit',env:{...process.env,PROBE_MODULES:p.resolve('.build/probe/node_modules')}});if(r.error)throw r.error;process.exit(r.status??1)"
       - name: Verify login page with a clean temporary WhatsApp profile
-        if: github.ref == 'refs/heads/release/1.9.8'
+        if: github.ref == 'refs/heads/release/1.9.9'
         shell: bash
         run: |
-          node -e "const cp=require('node:child_process'),p=require('node:path');const r=cp.spawnSync(require('./.build/probe/node_modules/electron'),['scripts/core836/native-shell-probe.cjs','--live-whatsapp'],{stdio:'inherit',env:{...process.env,PROBE_MODULES:p.resolve('.build/probe/node_modules')}});if(r.error)throw r.error;process.exit(r.status??1)"
+          mkdir -p .build/probe/product
+          node -e "const fs=require('fs'),file='./.build/probe/product/package.json';const pkg=require('./scripts/core836/lock.json');fs.writeFileSync(file,JSON.stringify({name:'haituo',productName:'海拓',version:pkg.signal,main:'main.cjs'}));fs.writeFileSync('./.build/probe/product/main.cjs','require(process.cwd()+\'/scripts/core836/native-shell-probe.cjs\')')"
+          node -e "const cp=require('node:child_process'),p=require('node:path');const r=cp.spawnSync(require('./.build/probe/node_modules/electron'),['.build/probe/product','--live-whatsapp'],{stdio:'inherit',env:{...process.env,PROBE_MODULES:p.resolve('.build/probe/node_modules')}});if(r.error)throw r.error;process.exit(r.status??1)"
       - name: Check isolated offline guests and native browser metadata
         shell: bash
         run: |
@@ -89,7 +91,7 @@ jobs:
 
   package:
     needs: shell
-    if: success() && github.ref == 'refs/heads/release/1.9.8'
+    if: success() && github.ref == 'refs/heads/release/1.9.9'
     permissions:
       contents: write
     strategy:
@@ -131,8 +133,14 @@ jobs:
         env:
           HAITUO_NATIVE_GATE: signal
         run: node scripts/core836/boot-smoke.cjs
+      - name: Verify shipped WhatsApp independently
+        if: ${{ !cancelled() && steps.packaged.outcome == 'success' }}
+        env:
+          HAITUO_NATIVE_GATE: whatsapp
+        run: node scripts/core836/boot-smoke.cjs
+
       - name: Stage verified installers and matching sources
-        if: success() && github.ref == 'refs/heads/release/1.9.8'
+        if: success() && github.ref == 'refs/heads/release/1.9.9'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -141,16 +149,11 @@ jobs:
           python - <<'PY'
           import hashlib,json,pathlib,os
           m=json.loads(pathlib.Path('candidate.json').read_bytes())
-          assert m['commit']==os.environ['GITHUB_SHA'] and m['version']=='1.9.8'
+          assert m['commit']==os.environ['GITHUB_SHA'] and m['version']=='1.9.9'
           assert m['shippedRuntime']['arch']=={'macos':'arm64','windows':'x64'}[m['target']]
           for name,sha in [(m['installer'],m['sha256']),(m['source']['name'],m['source']['sha256'])]:
               assert hashlib.file_digest(open(name,'rb'),'sha256').hexdigest()==sha
               print(name,sha)
           PY
           shopt -s nullglob
-          gh release upload v1.9.8 *.dmg *.exe *.zip --repo "$GITHUB_REPOSITORY"
-      - name: Verify shipped WhatsApp independently
-        if: ${{ !cancelled() && steps.packaged.outcome == 'success' }}
-        env:
-          HAITUO_NATIVE_GATE: whatsapp
-        run: node scripts/core836/boot-smoke.cjs
+          gh release upload v1.9.9 *.dmg *.exe *.zip --repo "$GITHUB_REPOSITORY"

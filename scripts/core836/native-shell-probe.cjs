@@ -7,6 +7,12 @@ const partition='persist:caisheng-whatsapp-fixture';
 const live=process.argv.includes('--live-whatsapp'), liveProbe=require('./live-whatsapp.cjs'), state={mainError:null};let preloadReady=false;
 const fail=setTimeout(()=>{console.error('Native shell verification timed out');app.exit(1)},live?150000:60000);
 app.whenReady().then(async()=>{
+ if(live){
+  require('./product-header.cjs')(app);
+  const ua=app.userAgentFallback;
+  assert.ok(ua.endsWith(' Haituo/'+app.getVersion()));
+  assert.ok(ua.includes(' Chrome/'+process.versions.chrome+' Electron/'+process.versions.electron+' '));
+ }
  const s=session.fromPartition(partition);
  if(!live)s.protocol.handle('https',r=>new URL(r.url).hostname==='web.whatsapp.com'?new Response(fixture,{headers:{'content-type':'text/html'}}):new Response(null,{status:403}));
  const win=new BrowserWindow({width:850,height:620,show:true,webPreferences:{nodeIntegration:true,contextIsolation:false,webviewTag:true}});
