@@ -48,8 +48,8 @@ def swap(src,a,b):
     if src.count(a)!=1: raise ValueError('Non-unique/missing 8.36 main hook: '+repr(a[:70]))
     return src.replace(a,b)
 opts=b'webPreferences:{...vv,nodeIntegration:!1,nodeIntegrationInWorker:!1,sandbox:!1,contextIsolation:!a.C(a.y()),preload:'
-# Keep Electron's browser product sequence contiguous, then identify the
-# packaged application. Do not change any browser version, OS or client hints.
+# Exclude only the localized desktop package token from HTTP.
+# Never override the browser version, Electron identity, OS or client hints.
 ready=b'f.app.on(`ready`,async()=>{'
 product=(HERE/'product-header.cjs').read_bytes().split(b'module.exports=',1)[1].strip().rstrip(b';')
 raw=swap(raw,ready,ready+b'('+product+b')(f.app);')

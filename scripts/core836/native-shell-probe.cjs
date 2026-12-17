@@ -10,7 +10,7 @@ app.whenReady().then(async()=>{
  if(live){
   require('./product-header.cjs')(app);
   const ua=app.userAgentFallback;
-  assert.ok(ua.endsWith(' Haituo/'+app.getVersion()));
+  assert.ok(!ua.includes(' 海拓/')&&!ua.includes(' Haituo/'));
   assert.ok(ua.includes(' Chrome/'+process.versions.chrome+' Electron/'+process.versions.electron+' '));
  }
  const s=session.fromPartition(partition);
