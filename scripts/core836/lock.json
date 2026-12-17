@@ -196,7 +196,7 @@
   "native/haituo-uninstall-macos.sh": "f4b331c772d42b09591d41e461c2ba6a7b6b1fa033d977e58c6808162ff2829a",
   "native/ocr-dark-line.png": "c6a50f1c15b783535d6daa61f22f6061bf010b45f7cb802918c62ee80c57fe57",
   "native/ocr-fixture.png": "373949355f1fe12dda015d80be806bb0c974c0d67049e4917866d0a9ae7de814",
-  "stylesheets/haituo-layout.css": "344ce91f1466fda5ce398a215203012cc620370bb2ea900c280469a89266b06a",
+  "stylesheets/haituo-layout.css": "70b766110caafff6a9168bca03a8cdd5619ec57762d561abcb8ac2b0ae41166e",
   "js/haituo-literal.js": "dac7c83769f7f8e22ca60f89472f5887b5333003c93200780b483aac9de2de2c"
  },
  "platformArchives": {
