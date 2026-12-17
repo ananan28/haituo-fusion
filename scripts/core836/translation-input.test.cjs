@@ -15,9 +15,12 @@ test('triple space only translates on the configured third key',async()=>{global
 
 test('disabled triple space and late replies leave the original draft intact',async()=>{
  global.window={};
- const f=fixture({translateShortcut:'triple-space',backTranslationEnabled:false});
+ const f=fixture({translateShortcut:'triple-space',spaceTranslationEnabled:false});
  for(let i=0;i<3;i++)await f.key(' ');
  assert.deepEqual(f.request,[]);f.off();
+ const h=fixture({translateShortcut:'triple-space',backTranslationEnabled:false});
+ for(let i=0;i<3;i++)await h.key(' ');
+ assert.deepEqual(h.request,['input']);h.off();
  const g=fixture({},true),pending=g.key();g.opts.backTranslationEnabled=false;g.resolve('late');await pending;
  assert.equal(g.source,'第一条消息');g.off();
 });

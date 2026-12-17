@@ -6,7 +6,7 @@ app.whenReady().then(async()=>{
  const win=new BrowserWindow({show:false,width:900,height:520,useContentSize:true});
  await win.loadURL('data:text/html;charset=utf-8,'+encodeURIComponent('<!doctype html><style>footer{position:fixed;bottom:0;left:0;right:0;height:60px}</style><footer><textarea>中文原稿</textarea></footer>'));
  const test=await win.webContents.executeJavaScript('(async()=>{'+
- 'let settings={hideTranslationBox:true,backTranslationEnabled:false},panel,translatorFooter,localPanelPreference,panelPreferencePendingUntil,activeComposer,changes=[],n=0,sent=0,busy=new Set(),haituoTranslationPolicyEpoch=1;'+
+ 'let settings={hideTranslationBox:true,spaceTranslationEnabled:false,backTranslationEnabled:false},panel,translatorFooter,localPanelPreference,panelPreferencePendingUntil,activeComposer,changes=[],n=0,sent=0,busy=new Set(),haituoTranslationPolicyEpoch=1;'+
  'const composer=document.querySelector("footer textarea"),findComposer=()=>composer,saveSettings=async x=>changes.push(x.hideTranslationBox),usableComposer=()=>true,webTranslationActive=()=>true,toggleApiSettings=()=>{},read=x=>x.value,toast=()=>{},recentMessageNodes=()=>[],translate=async()=>{n++;return "Original"},sendOnce=()=>{sent++},haituoWithoutQuickComposerSync=fn=>fn(),clearComposer=x=>x.value="",write=(x,v)=>x.value=v,settleComposer=async()=>{},haituoPairQuickComposer=()=>{};'+
  slice('function haituoSyncOutgoingControls()', 'async function refreshSettings()')+slice('function positionTranslator(', 'window.addEventListener("resize", () => positionTranslator')+
  `syncPanel(composer);
@@ -14,7 +14,7 @@ app.whenReady().then(async()=>{
  const centered=Math.abs((rect.x+rect.width/2)-(svg.x+svg.width/2))<1;
  panel.click();
  const quick=panel.querySelector('textarea');
- const clean=!quick.placeholder&&!panel.querySelector('input[type=checkbox]');
+ const clean=!quick.placeholder&&panel.querySelectorAll('input[type=checkbox]').length===3&&panel.querySelector('[data-send-policy=blockChineseOutgoing]').checked;
  quick.value='中文原稿';
  for(const key of [' ',' ',' ','Enter'])quick.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true}));
  await Promise.resolve();

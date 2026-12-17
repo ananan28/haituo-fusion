@@ -23,16 +23,20 @@ delete data.myLanguage;window.MessageCache=previousCache;
 data.autoTranslateIncoming=false;assert.equal(display().props.style.display,'none');
 kind='outgoing';assert.equal(display().props.children[0].props.children,'已有译文');
 data.backTranslationEnabled=false;assert.equal(display().props.style.display,'none');
+data.backTranslationEnabled=true;assert.equal(display().props.children[0].props.children,'已有译文');
 group=true;data.groupBackTranslationEnabled=false;data.backTranslationEnabled=true;assert.equal(display().props.style.display,'none');
 assert.equal(message({text:'Mock incoming text',messageId:'fixture',quoted:true}),null);assert.equal(requests,0);
 const comp=composer({disabled:false,text:'draft',onApplyTranslation:()=>{},onSendTranslation:()=>{}});
 assert.equal(comp.props.className,'CaishengComposerTranslator__restore');
 assert.equal(comp.props.style.bottom,'0px');
 assert(!text.includes('检测到消息中包含中文'));
-assert(!text.includes('禁止直接发送中文'));
+assert(text.includes('禁止直接发送中文')&&text.includes('空格翻译'));
 async function toolbar(){
- const seen=[];signal.caishengTranslate=async payload=>{seen.push(payload.purpose);return {text:'Faithful translation'}};data={hideTranslationBox:false,backTranslationEnabled:false,targetLanguage:'en',chatTranslationProvider:'google-free',inputTranslationProvider:'google-free'};let applied;
+ const seen=[];signal.caishengTranslate=async payload=>{seen.push(payload.purpose);return {text:'Faithful translation'}};data={blockChineseOutgoing:true,spaceTranslationEnabled:true,hideTranslationBox:false,backTranslationEnabled:false,targetLanguage:'en',chatTranslationProvider:'google-free',inputTranslationProvider:'google-free'};let applied;
  const form=composer({disabled:false,text:'源信息',onApplyTranslation:x=>applied=x,onSendTranslation:()=>{throw Error('Replace must not send')}});
+ const labels=form.props.children[0].props.children.filter(el=>el?.type==='label');
+ assert.deepEqual(labels.map(x=>x.props.children[1]),['禁止直接发送中文','空格翻译','发送回译']);
+ assert.deepEqual(labels.map(x=>x.props.children[0].props.checked),[true,true,false]);
  const button=form.props.children[0].props.children.find(v=>v?.props?.children==='翻译并替换');assert(button);button.props.onClick();await new Promise(r=>setImmediate(r));assert.equal(applied,'Faithful translation');assert.deepEqual(seen,['input']);
 }
 toolbar().catch(e=>{console.error(e);process.exitCode=1});

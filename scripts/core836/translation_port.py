@@ -174,16 +174,16 @@ def module():
             # Collapse once on upgrade. A later explicit choice survives restarts.
             bit=replace_one(bit,b'let changed = !1;',b"""let changed = !1;
         if(!e._toolbar195){e.hideTranslationBox=true;e._toolbar195=true;changed=true}
-        if(e.blockChineseOutgoing!==false){e.blockChineseOutgoing=false;changed=true}""")
-            bit=replace_one(bit,b'e.blockChineseOutgoing = !0',b'e.blockChineseOutgoing = !1')
+        if(!e._send198){e.blockChineseOutgoing=true;e.spaceTranslationEnabled=true;e._send198=true;changed=true}""")
+
             # Startup publishes a new revision without rewriting protected storage.
             # Return that same revision on every read, including retry/status reads.
             read=b'const e = haituoProtectedRead(Qp, {});'
             bit=replace_one(bit,read,read+b'\n    if(HaituoConfigVersion>0)e.__v=Math.max(HaituoConfigVersion,Number(e.__v)||0);')
             bit=replace_one(bit,b'e.screenshotEnabled=false;e.screenshotCopyEnabled=false;',b'if(typeof e.screenshotEnabled!=="boolean")e.screenshotEnabled=false;if(typeof e.screenshotCopyEnabled!=="boolean")e.screenshotCopyEnabled=false;')
-        bit=bit.replace(b'blockChineseOutgoing: !0, backTranslationEnabled:',b'blockChineseOutgoing: false, hideTranslationBox:true, backTranslationEnabled:')
+        bit=bit.replace(b'blockChineseOutgoing: !0, backTranslationEnabled:',b'blockChineseOutgoing: true, spaceTranslationEnabled:true, hideTranslationBox:true, backTranslationEnabled:')
         if name=='haituoApplyTranslationConfig':
-            bit=replace_one(bit,b'blockChineseOutgoing: t?.blockChineseOutgoing !== !1,',b'blockChineseOutgoing: false, _toolbar195:true,')
+            bit=replace_one(bit,b'blockChineseOutgoing: t?.blockChineseOutgoing !== !1,',b'blockChineseOutgoing: t?.blockChineseOutgoing !== !1, spaceTranslationEnabled:t?.spaceTranslationEnabled!==false,_send198:true,_toolbar195:true,')
             bit=replace_one(bit,b'_nativeAppearanceV1111: true,',b'_nativeAppearanceV1111: true,_screenshotDefaultsV144:true,')
             anchor=b'function haituoApplyTranslationConfig(t) {'
             if bit.count(anchor)!=1:raise ValueError('changed settings entry')
@@ -388,16 +388,32 @@ def render(linked):
         i=linked.index(start)
         linked=linked[:i]+linked[linked.index(end,i+len(start)):]
     remove_span(b'        (0, l6.useEffect)(() => {\n            const onEnter = event => {',b'        (0, l6.useEffect)(() => {\n            const esc = e => {')
-    remove_span(b'                }), (0, u6.jsxs)(`label`, {\n                    children: [ (0, u6.jsx)(`input`, {\n                        checked: !!a.blockChineseOutgoing,',b'                }), (0, u6.jsx)(`button`, {')
+    # Reuse the original label styles in both the toolbar and settings panel.
+    for name,react,label in [('blockChineseOutgoing','u6','禁止直接发送中文'),('backTranslationEnabled','O9','发送回译')]:
+        pos=linked.index(b'checked: !!a.blockChineseOutgoing' if react=='u6' else b'checked: m.backTranslationEnabled')
+        start=linked.rindex(('(0, '+react+'.jsxs)(`label`, {').encode(),0,pos)
+        end=linked.index(b'}), (0, ',linked.index(b']',pos))+4
+        original=linked[start:end]
+        assert label.encode() in original
+        extra=b''
+        for key,title in [('spaceTranslationEnabled','空格翻译'),('backTranslationEnabled','发送回译') if react=='u6' else ('blockChineseOutgoing','禁止直接发送中文')]:
+            extra+=original.replace(name.encode(),key.encode()).replace(label.encode(),title.encode())
+        linked=linked[:end]+extra+linked[end:]
+    one(b'blockChineseOutgoing: e.blockChineseOutgoing,',b'blockChineseOutgoing: e.blockChineseOutgoing,spaceTranslationEnabled:e.spaceTranslationEnabled,')
     remove_span(b'                    placeholder: a.translateShortcut ===',b'\n')
-    one(b'const nativeEvent = e.nativeEvent ?? e, shortcut',b'if(x_().backTranslationEnabled===false){haituoQuickSpaceRef.current.count=0;return} const nativeEvent = e.nativeEvent ?? e, shortcut')
+    one(b'const nativeEvent = e.nativeEvent ?? e, shortcut',b'const isSpace=e.key===` `||e.code===`Space`;if(isSpace?x_().spaceTranslationEnabled===false:x_().backTranslationEnabled===false){haituoQuickSpaceRef.current.count=0;return} const nativeEvent = e.nativeEvent ?? e, shortcut')
     one(b'async (forceAi = !1, sendAfter = !1) => {',b'async (forceAi = !1, sendAfter = !1, shortcut = false) => {const startEpoch=window.__haituoBackPolicyEpoch||0;')
-    one(b'const keepQuickFocus = document.activeElement',b'if(shortcut&&(x_().backTranslationEnabled===false||startEpoch!==(window.__haituoBackPolicyEpoch||0))){y("");return} const keepQuickFocus = document.activeElement')
+    one(b'const keepQuickFocus = document.activeElement',b'if(shortcut&&((shortcut==="space"?x_().spaceTranslationEnabled:x_().backTranslationEnabled)===false||startEpoch!==(window.__haituoBackPolicyEpoch||0))){y("");return} const keepQuickFocus = document.activeElement')
     linked=linked.replace(b'void haituoQuickTranslate(!1);',b'void haituoQuickTranslate(false,false,true);').replace(b'void haituoQuickTranslate(!1, !1);',b'void haituoQuickTranslate(false,false,true);')
-    one(b'blockChineseOutgoing: !0,',b'blockChineseOutgoing: false,')
+    pos=linked.index(b'if (shortcut === `triple-space` && (e.key')
+    linked=linked[:pos]+linked[pos:].replace(b'haituoQuickTranslate(false,false,true)',b'haituoQuickTranslate(false,false,"space")',1)
+    one(b'checked: !!a.spaceTranslationEnabled',b'checked:a.spaceTranslationEnabled!==false')
+    one(b'checked: !!a.backTranslationEnabled',b'checked:a.backTranslationEnabled!==false')
+    one(b'checked: !!a.blockChineseOutgoing',b'checked:a.blockChineseOutgoing!==false')
+    one(b'blockChineseOutgoing: !0,',b'blockChineseOutgoing:true,spaceTranslationEnabled:true,')
     one(b'hideTranslationBox: !1,',b'hideTranslationBox: true,')
     one(b'e.hideTranslationBox=false',b'e.hideTranslationBox=true')
-    one(b'o(t), kve(t).catch(',b'o(t), (Object.hasOwn(e,"hideTranslationBox") ? haituoCheckedConfigSet({hideTranslationBox:e.hideTranslationBox}) : kve(t)).catch(')
+    one(b'o(t), kve(t).catch(',b'o(t), (Object.keys(e).every(k=>["hideTranslationBox","blockChineseOutgoing","spaceTranslationEnabled","backTranslationEnabled"].includes(k)) ? haituoCheckedConfigSet(e) : kve(t)).catch(')
     one(b'right: `24px`, bottom: `76px`, width: `38px`, height: `34px`, borderRadius: `17px`',b'right: `64px`, bottom: `0px`, width: `36px`, height: `17px`, lineHeight: `17px`, borderRadius: `7px 7px 0 0`')
     # Retain Signal's current edit/attachment/quote routing. A translated draft
     # belongs to the conversation where its request started, even if its promise
@@ -406,10 +422,10 @@ def render(linked):
     const htCanApply=()=>{if(!ht.current||htCurrent.current!==n||d)throw Error("This conversation is no longer active")};
     const htApply=value=>{htCanApply();ht.current.setContents(value,[],true);pe({bodyRanges:[],conversationId:n,messageText:value,sendCounter:ge});ot(!!value)};
     const htSend=value=>{htCanApply();if(!value.trim()||j.some(item=>item.pending))throw Error("Message or attachment is not ready");
-      if(/[\\u3400-\\u9fff]/u.test(value))throw Error("Translated message still contains Chinese");
+      if(htSettings169().blockChineseOutgoing!==false&&/[㐀-鿿豈-﫿]/u.test(value))throw Error("已禁止直接发送中文");
       if(bt){if(!St(value,[],Date.now()))throw Error("Unable to submit edited message")}else C(n,{draftAttachments:j,bodyRanges:[],message:value,timestamp:Date.now(),isViewOnce:ie});
       htApply("");ct(false)};
-    let St=(0,J6.useCallback)((e,t,r)=>xt?'''.encode())
+    let St=(0,J6.useCallback)((e,t,r)=>htSettings169().blockChineseOutgoing!==false&&/[㐀-鿿豈-﫿]/u.test(e)?(window.__haituoShowSignalTranslation?.("已禁止直接发送中文",true),false):xt?'''.encode())
     one(b'!Ht&&st?(0,X6.jsxs)(`div`,{className:(0,Y6.default)(`CompositionArea__row`,',b'Ht?null:(0,X6.jsx)(htComposer169,{disabled:d||!(ue??"").trim(),text:ue??"",onApplyTranslation:htApply,onSendTranslation:htSend},n),!Ht&&st?(0,X6.jsxs)(`div`,{className:(0,Y6.default)(`CompositionArea__row`,')
     # The settings panel reflects the same ordering as historyEntries.
     one(b'const drawer=name=>{const rows=pools[name]', '''const htUsable=p=>p&&p.enabled!==false&&(p.apiKey?.trim()||['google-free','mymemory','libre'].includes(p.provider));

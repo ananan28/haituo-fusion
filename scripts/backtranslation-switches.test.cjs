@@ -36,10 +36,10 @@ test('WhatsApp native and quick shortcuts honour disabled state without swallowi
  for(const key of [quickKey,nativeKey]){
   let blocked=0;
   const space=()=>key({key:' ',preventDefault(){blocked++},stopImmediatePropagation(){},stopPropagation(){}});
-  ctx.settings.backTranslationEnabled=false;calls.length=0;
+  ctx.settings.spaceTranslationEnabled=false;ctx.settings.backTranslationEnabled=false;calls.length=0;
   space();space();space();if(key===quickKey)key({key:'Enter'});
   assert.equal(blocked,0);assert.equal(calls.length,0);
-  ctx.settings.backTranslationEnabled=true;space();space();space();
+  ctx.settings.spaceTranslationEnabled=true;space();space();space();
   assert.equal(blocked,1);assert.equal(calls.length,1);assert.equal(calls[0][0],false);
   if(key===quickKey)assert.equal(calls[0][1],false);
  }
@@ -49,4 +49,15 @@ test('literal translations keep questions distinct and preserve protected Englis
  assert.equal(repair('How are you today?','zh-CN','你今天怎么样？'),'你今天怎么样？');
  assert.equal(repair('How was your day today?','zh-CN','你今天怎么样？'),'你今天过得怎么样？');
  assert.equal(repair('','en',"I’m here. Can't you see? John's car. https://a.test/don't"),"I am here. Can you not see? John's car. https://a.test/don't");
+});
+
+test('Chinese send guard blocks repeated attempts and releases immediately when disabled',()=>{
+ const settings={},ctx={settings,toast:()=>{}};
+ vm.runInNewContext(source.slice(source.indexOf('function haituoBlockedChinese('),source.indexOf('async function sendOnce(')),ctx);
+ let stops=0;const event={preventDefault(){stops++},stopImmediatePropagation(){}};
+ for(let i=0;i<2;i++)assert.equal(ctx.haituoBlockedChinese('hello你好',event),true);
+ assert.equal(ctx.haituoBlockedChinese('hello',event),false);
+ settings.blockChineseOutgoing=false;
+ assert.equal(ctx.haituoBlockedChinese('你好',event),false);
+ assert.equal(stops,2);
 });

@@ -21,7 +21,7 @@ const invoke=(name,event,...args)=>routes.get(name)(event,...args);
  w.webContents.emit('will-navigate',{preventDefault(){}},'haituo-settings://preview?value='+encodeURIComponent(JSON.stringify({chatFontSize:18,chatTextColor:'#123456',groqApiKey:'',targetLanguage:'nonexistent',screenshotCopyEnabled:false})));
  const after=await invoke('caisheng:get-translation-config',ev);
  assert.equal(after.chatFontSize,18);assert.equal(after.chatTextColor,'#123456');assert.equal(after.groqApiKey,before.groqApiKey);
- const switches=['autoTranslateIncoming','backTranslationEnabled','groupBackTranslationEnabled'];
+ const switches=['autoTranslateIncoming','backTranslationEnabled','groupBackTranslationEnabled','blockChineseOutgoing','spaceTranslationEnabled'];
  const start=text.indexOf('for(const k of ["autoTranslateIncoming"'),end=text.indexOf('function collect(){',start);
  assert(start>0 && end>start);
  const form={elements:Object.fromEntries(switches.map(k=>[k,{checked:true}]))},location={set href(url){w.webContents.emit('will-navigate',{preventDefault(){}},url)}};

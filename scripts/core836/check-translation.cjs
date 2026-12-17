@@ -26,7 +26,7 @@ function event(url,acct) {const session={},frame={url};if(acct)ss.set(session,ac
  const main=event('file:///tmp/synthetic/background.html'),a=event('https://web.whatsapp.com/','fixture-a'),b=event('https://web.whatsapp.com/','fixture-b');
  const invoke=(channel,ev,...args)=>registry.get('caisheng:'+channel)(ev,...args);
  const cfg=await invoke('get-translation-config',main);
- assert.notEqual(cfg.backTranslationEnabled,false);assert.equal(cfg.blockChineseOutgoing,false);assert.equal(cfg.hideTranslationBox,true);
+ assert.notEqual(cfg.backTranslationEnabled,false);assert.equal(cfg.blockChineseOutgoing,true);assert.equal(cfg.hideTranslationBox,true);
  assert.equal(cfg.chatFontSize,18);assert.equal(cfg.incomingBubbleColor,'#123456');assert.equal(cfg.groqApiKey,'__HAITUO_REDACTED__:groqApiKey');
  const early=[];ready[0]('early',{connected:true,killed:false,exitCode:null,send:m=>early.push(m)});
  assert.equal(early[0].config.groqApiKey,'synthetic-old');assert.equal(early[0].config.outgoingBubbleColor,'#654321');
@@ -37,9 +37,9 @@ function event(url,acct) {const session={},frame={url};if(acct)ss.set(session,ac
  assert.equal(afterModel.__v,changes.at(-1).__v);
  await assert.rejects(async()=>invoke('set-translation-config',main,{__v:cfg.__v,chatFontSize:20}),/\u5df2\u88ab\u5176\u4ed6\u7a97\u53e3/u);
  const key='synthetic-api-value-not-a-credential';
- assert.equal((await invoke('set-translation-config',main,{groqApiKey:key,hideTranslationBox:false,blockChineseOutgoing:true,autoTranslateIncoming:false,groupBackTranslationEnabled:false,backTranslationEnabled:false})).ok,true);
+ assert.equal((await invoke('set-translation-config',main,{groqApiKey:key,hideTranslationBox:false,blockChineseOutgoing:false,spaceTranslationEnabled:false,autoTranslateIncoming:false,groupBackTranslationEnabled:false,backTranslationEnabled:false})).ok,true);
  const saved=await invoke('get-translation-config',a);
- assert.equal(saved.hideTranslationBox,false);assert.equal(saved.blockChineseOutgoing,false);
+ assert.equal(saved.hideTranslationBox,false);assert.equal(saved.blockChineseOutgoing,false);assert.equal(saved.spaceTranslationEnabled,false);assert.equal(cfg.spaceTranslationEnabled,true);
  assert.equal(saved.groqApiKey,'__HAITUO_REDACTED__:groqApiKey');assert.equal(saved.backTranslationEnabled,false);assert.equal(saved.groupBackTranslationEnabled,false);assert.equal(saved.autoTranslateIncoming,false);
  assert(changes.every(c=>!JSON.stringify(c).includes(key)));
  const payload={text:'Synthetic incoming text',targetLanguage:'zh',provider:'google-free',purpose:'chat',messageId:'sample'};

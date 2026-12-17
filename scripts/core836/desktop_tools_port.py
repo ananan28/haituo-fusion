@@ -13,8 +13,9 @@ def extend(factory):
     settings=between(src,b'async function haituoShowSettingsWindow() {',b'p.ipcMain.removeHandler(`caisheng:show-settings-window`)')
     settings=replace(settings,b'async function haituoShowSettingsWindow() {',b'async function haituoShowSettingsWindow() {const Z=deps.getRoot();if($u!=="signal-main"){process.send?.({type:"haituo-show-settings-panel"});return {ok:true}}')
     settings=replace(settings,b'JSON.stringify({ ...$p(), brandBadgeText:',b'JSON.stringify({ ...haituoRedactTranslationConfig($p()), brandBadgeText:')
-    settings=replace(settings,'<label class="check"><input type="checkbox" name="blockChineseOutgoing">禁止直接发送中文</label>'.encode(),b'')
-    settings=replace(settings,b",'blockChineseOutgoing']",b"]")
+    block='<label class="check"><input type="checkbox" name="blockChineseOutgoing">禁止直接发送中文</label>'
+    settings=replace(settings,block.encode(),(block+block.replace('blockChineseOutgoing','spaceTranslationEnabled').replace('禁止直接发送中文','空格翻译')).encode())
+    settings=replace(settings,b",'blockChineseOutgoing']",b",'blockChineseOutgoing','spaceTranslationEnabled']")
     # The reader target is fixed; do not show an unrelated preference as effective.
     row_start='<label class="row"><span>我的语言（WhatsApp 入站 / 回译）'.encode()
     assert settings.count(row_start)==1
@@ -29,7 +30,7 @@ def extend(factory):
     settings=replace(settings,b"function send(action){location.href=",b"function send(action){const all=action==='close'?{}:collect();const data=action==='preview'?Object.fromEntries("+appearance+b".map(k=>[k,all[k]])):all;location.href=")
     settings=replace(settings,b'encodeURIComponent(JSON.stringify(collect()))',b'encodeURIComponent(JSON.stringify(data))')
     settings=replace(settings,b'const applied = haituoApplyTranslationConfig(payload);',b'const patch=action==="preview"?Object.fromEntries('+appearance+b'.filter(k=>Object.hasOwn(payload,k)).map(k=>[k,payload[k]])):payload;const applied = haituoApplyTranslationConfig(patch);')
-    keys=b'["autoTranslateIncoming","backTranslationEnabled","groupBackTranslationEnabled"]'
+    keys=b'["autoTranslateIncoming","backTranslationEnabled","groupBackTranslationEnabled","blockChineseOutgoing","spaceTranslationEnabled"]'
     settings=replace(settings,b'["close","save","screenshot","preview"]',b'["close","save","screenshot","preview","policy"]')
     settings=replace(settings,b'function collect(){',b"for(const k of "+keys+b"){form.elements[k].onchange=()=>{const patch=Object.fromEntries("+keys+b".map(name=>[name,form.elements[name].checked]));location.href='haituo-settings://policy?value='+encodeURIComponent(JSON.stringify(patch))}}function collect(){")
     settings=replace(settings,b'const patch=action==="preview"?',b'const patch=action==="policy"?Object.fromEntries('+keys+b'.filter(k=>typeof payload[k]==="boolean").map(k=>[k,payload[k]])):action==="preview"?')
