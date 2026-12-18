@@ -1,0 +1,37 @@
+name: Survey upstream archives
+on:
+  push:
+    branches: [test/signal-839-survey]
+permissions:
+  contents: read
+jobs:
+  survey:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - shell: bash
+        run: |
+          export PYTHONUTF8=1
+          for v in 8.39.2 8.39.1; do
+            win=signal-desktop-win-x64-$v.exe
+            mac=signal-desktop-mac-arm64-$v.zip
+            curl -fsSL --retry 2 https://updates.signal.org/desktop/$win -o $win && curl -fsSL --retry 2 https://updates.signal.org/desktop/$mac -o $mac && break
+          done
+          echo "$v"
+          mkdir -p result
+          python scripts/core836/rebuild_lock.py --archive "$win" --version "$v" --target windows --out result/windows.json
+          python -c "import zipfile;z=zipfile.ZipFile('$mac');z.extractall('.build/core-src/$v/macos',members=[n for n in z.namelist() if n.startswith('Signal.app/Contents/Resources/app.asar')])"
+          mv ".build/core-src/$v/macos/Signal.app/Contents/Resources" ".build/core-src/$v/macos/resources"
+          python scripts/core836/rebuild_lock.py --archive "$mac" --version "$v" --target macos --out result/macos.json
+          cd .build/core-src/$v/windows/app
+          7z a -tzip -mx=7 ../../../../../result/core.zip bundles/main.js bundles/preload/main.js bundles/preload/wrapper.js package.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: upstream
+          path: result/
+          retention-days: 2
