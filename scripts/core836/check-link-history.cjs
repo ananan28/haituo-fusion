@@ -1,12 +1,12 @@
 'use strict';
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const code=fs.readFileSync(process.argv[2],'utf8');
-const a=code.indexOf('async function dMn('),b=code.indexOf('async function fMn(',a);
+const a=code.indexOf('async function Fkn('),b=code.indexOf('async function Ikn(',a);
 assert(a>0&&b>a);
 let now=0,steps=[],calls=0;
 const env={Date:{now:()=>now},AbortSignal,setTimeout:fnTimer,clearTimeout,
- t:{pr:1000,ko:()=>null},XPn:{or:()=>null},
- bq:async opts=>{
+ t:{$n:1000,eo:()=>null},wMn:{or:()=>null},
+ jG:async opts=>{
   assert.equal(opts.call,'transferArchive');assert.equal(opts.httpType,'GET');
   assert.match(opts.urlParameters,/^\?timeout=([1-9]|[12]\d|30)$/);
   assert.ok(opts.abortSignal);calls++;
@@ -33,6 +33,6 @@ const run=vm.runInNewContext('('+code.slice(a,b)+')',env);
  const keepAlive=setTimeout(()=>{throw Error('history poll stalled')},2000);
  try{await assert.rejects(run({timeout:35}),/timed out/)}finally{clearTimeout(keepAlive);env.bq=transport}
  steps=[archive];assert.equal(await run({}),archive);
- assert.ok(code.includes('new pQt')&&code.includes('YK.retryBackupImport()'));
+ assert.ok(code.includes('new sJt')&&code.includes('iG.retryBackupImport()'));
  console.log('Signal history polling: ready, delay, deadline, retry, refusal, primary decisions, abort passed');
 })().catch(err=>{console.error(err);process.exitCode=1});

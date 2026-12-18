@@ -14,7 +14,7 @@ from port_shell import between, ROOT, BASE, HERE
 rel='bundles/main.js'
 old=subprocess.check_output(['git','show',BASE+':src/app/'+rel],cwd=ROOT)
 cfg=json.loads((HERE/'lock.json').read_bytes())
-raw=(ROOT/'.build/core-port/8.37.0'/rel).read_bytes()
+raw=(ROOT/'.build/core-port/8.39.1'/rel).read_bytes()
 size,digest=cfg['upstream'][rel]
 if len(raw)!=size or hashlib.sha256(raw).hexdigest()!=digest:raise SystemExit('Unverified upstream main')
 handlers=between(old,b'    function haituoMediaPermissionHandler(',b'    Z.webContents.on(`will-attach-webview`, haituoAttachWebviewHandler)')
@@ -47,37 +47,37 @@ host=(b'(function(p,s,$,X,sessionMap=new WeakMap()){'+bootstrap+parser+b';const 
 def swap(src,a,b):
     if src.count(a)!=1: raise ValueError('Non-unique/missing 8.36 main hook: '+repr(a[:70]))
     return src.replace(a,b)
-opts=b'webPreferences:{...vv,nodeIntegration:!1,nodeIntegrationInWorker:!1,sandbox:!1,contextIsolation:!a.C(a.y()),preload:'
+opts=b'webPreferences:{...Sv,nodeIntegration:!1,nodeIntegrationInWorker:!1,sandbox:!1,contextIsolation:!a.C(a.y()),preload:'
 # Exclude only the localized desktop package token from HTTP.
 # Never override the browser version, Electron identity, OS or client hints.
-ready=b'f.app.on(`ready`,async()=>{'
+ready=b'p.app.on(`ready`,async()=>{'
 product=(HERE/'product-header.cjs').read_bytes().split(b'module.exports=',1)[1].strip().rstrip(b';')
-raw=swap(raw,ready,ready+b'('+product+b')(f.app);')
-raw=swap(raw,opts,opts.replace(b'...vv,',b'...vv,webviewTag:!process.argv.some(x=>x.startsWith(`--caisheng-profile=`)&&x!==`--caisheng-profile=signal-main`),'))
+raw=swap(raw,ready,ready+b'('+product+b')(p.app);')
+raw=swap(raw,opts,opts.replace(b'...Sv,',b'...Sv,webviewTag:!process.argv.some(x=>x.startsWith(`--caisheng-profile=`)&&x!==`--caisheng-profile=signal-main`),'))
 guard=b't.on(`will-attach-webview`,e=>{e.preventDefault()}),t.setWindowOpenHandler'
 # Keep the publisher's global deny. Only the active main contents, on its exact local document,
 # can ask for the baseline platform allowlist; the baseline handles web preferences and preload.
 local=b'(()=>{try{const u=new URL(t.getURL());u.search="";u.hash="";return u.href===require("node:url").pathToFileURL(s.join($,"background.html")).href}catch{return false}})()'
-raw=swap(raw,guard,b'const isHost=()=>t===Q?.webContents&&'+local+b';let h;t.on(`will-attach-webview`,(ev,prefs,params)=>{try{const endpoint=new URL(params.src);if(!isHost()||endpoint.protocol!=="https:"||endpoint.username||endpoint.password||endpoint.port)return ev.preventDefault();h??='+host+b'(f,s,$,Z,htGuestSessions);h.attach(ev,prefs,params)}catch{ev.preventDefault()}});t.on(`did-attach-webview`,(ev,g)=>{if(isHost()&&h){g.setBackgroundThrottling(!1);h.track(ev,g);htWorkspaces.track(t,g)}});t.setWindowOpenHandler')
+raw=swap(raw,guard,b'const isHost=()=>t===Q?.webContents&&'+local+b';let h;t.on(`will-attach-webview`,(ev,prefs,params)=>{try{const endpoint=new URL(params.src);if(!isHost()||endpoint.protocol!=="https:"||endpoint.username||endpoint.password||endpoint.port)return ev.preventDefault();h??='+host+b'(p,s,$,Z,htGuestSessions);h.attach(ev,prefs,params)}catch{ev.preventDefault()}});t.on(`did-attach-webview`,(ev,g)=>{if(isHost()&&h){g.setBackgroundThrottling(!1);h.track(ev,g);htWorkspaces.track(t,g)}});t.setWindowOpenHandler')
 raw=restore_host(attach_existing_profiles(attach_profiles(raw)))
 # The 8.36 logger, per-profile config and backend IPC capture exist at this point.
 # The host and translation router must resolve a guest session using the same map.
 anchor=b'async function htProfileConfig(){'
-raw=swap(raw,anchor,b'const htGuestSessions=new WeakMap();const htWorkspaces='+workspace_factory()+b'({electron:f,accounts:htAccounts,getRoot:()=>Q,entry:()=>Kv([$,`background.html`]),workspaceForSession:s=>htGuestSessions.get(s)});const htTranslation='+desktop_tools(voice_tools(translation_factory()))+
-         b'({electron:f,log:Z,profile:htId,accounts:htAccounts,workspaceForSession:s=>htGuestSessions.get(s),setTheme:Vh,getRoot:()=>Q});'+anchor)
+raw=swap(raw,anchor,b'const htGuestSessions=new WeakMap();const htWorkspaces='+workspace_factory()+b'({electron:p,accounts:htAccounts,getRoot:()=>Q,entry:()=>Xv([$,`background.html`]),workspaceForSession:s=>htGuestSessions.get(s)});const htTranslation='+desktop_tools(voice_tools(translation_factory()))+
+         b'({electron:p,log:Z,profile:htId,accounts:htAccounts,workspaceForSession:s=>htGuestSessions.get(s),setTheme:Uh,getRoot:()=>Q});'+anchor)
 # Upstream readiness also dispatches URIs. Keep it and the independent build-expiry path.
 # With the upstream updater disabled its constructor no longer registers renderer IPC.
 # The renderer maps a missing handler to Cannot_Update, so handle both retry actions here.
-manual=b'async function oy(){try{$_.info(`starting force update`),await nh()}catch(e){$_.error(`Error during force update:`,t.fo(e))}}'
-notice="""let htUpdateNotice;async function oy(){
+manual=b'async function uy(){try{rv.info(`starting force update`),await ih()}catch(e){rv.error(`Error during force update:`,t.La(e))}}'
+notice="""let htUpdateNotice;async function uy(){
  if(htAccounts.backend)return;
  try{if(!htUpdateNotice){
    const options={type:'info',title:'海拓更新',message:'请使用海拓安装包更新',detail:'Signal 随海拓一起更新，无需单独安装 Signal Desktop。',buttons:['知道了']};
-   htUpdateNotice=(Q&&!Q.isDestroyed()?f.dialog.showMessageBox(Q,options):f.dialog.showMessageBox(options)).finally(()=>{htUpdateNotice=undefined});
- }await htUpdateNotice}catch(e){$_.error('Haituo update notice failed:',t.fo(e))}
+   htUpdateNotice=(Q&&!Q.isDestroyed()?p.dialog.showMessageBox(Q,options):p.dialog.showMessageBox(options)).finally(()=>{htUpdateNotice=undefined});
+ }await htUpdateNotice}catch(e){rv.error('Haituo update notice failed:',t.La(e))}
 }
-if(ih()){for(const channel of ['updater/force-check','start-update']){
- f.ipcMain.handle(channel,event=>{if(Q&&event.sender===Q.webContents)return oy()})
+if(oh()){for(const channel of ['updater/force-check','start-update']){
+ p.ipcMain.handle(channel,event=>{if(Q&&event.sender===Q.webContents)return uy()})
 }}
 """
 raw=swap(raw,manual,notice.encode())
