@@ -41,7 +41,7 @@ if (app/'js').exists():shutil.rmtree(app/'js')
 shutil.copytree(base/'js',app/'js')
 for f in ['bundles/main.js','bundles/preload/main.js','bundles/preload/wrapper.js']:shutil.copy2(prepared/f,app/f)
 pkg=json.loads((app/'package.json').read_bytes())
-assert pkg['version']=='8.37.0' and pkg['dependencies']['@signalapp/libsignal-client']=='0.108.0'
+assert pkg['version']=='8.39.2' and pkg['dependencies']['@signalapp/libsignal-client']=='0.109.3'
 # Electron derives storage identity from package metadata before Javascript starts.
 # Restore only the 1.8.5 brand; keep Signal's actual core version and native dependencies.
 identity=json.loads((donor/'src/app/package.json').read_bytes())
@@ -49,7 +49,7 @@ for k,v in {'name':'haituo','productName':'海拓','desktopName':'haituo.desktop
     assert identity[k]==v,'Unexpected old desktop identity'
     pkg[k]=identity[k]
 pkg['signalProtocolVersion']=pkg['version']
-pkg['main']='bundles/main.js';pkg['version']='8.37.0'
+pkg['main']='bundles/main.js';pkg['version']='8.39.2'
 pkg.pop('haituoVersion',None)
 (app/'package.json').write_text(json.dumps(pkg,ensure_ascii=False),encoding='utf-8')
 # Keep the upstream HTML and CSP, adding only the local shell stylesheet.
@@ -76,8 +76,11 @@ for f in (base/'images').glob('haituo*'):
  if f.is_file():shutil.copy2(f,app/'images'/f.name)
 cache=app/'preload.bundle.cache'
 cache.unlink(missing_ok=True)
+# Since 0.109 the platform prebuild lives beside the JS package.
+native=tools['REQUIRED_NATIVE_MODULES']
+native[native.index('@signalapp/libsignal-client')]+='-'+sys.platform
 tools['check_staged_modules'](app)
 tools['run'](['node','scripts/test-native-ocr.cjs',app])
 tools['run'](['node','scripts/staged-native-load.cjs',app])
 
-print('Candidate native app staged; original shell modules and layout restored; Signal 8.37.0 native dependencies ready.')
+print('Candidate native app staged; original shell modules and layout restored; Signal 8.39.2 native dependencies ready.')

@@ -35,9 +35,11 @@ BUILD = ROOT / '.build'
 # Each official core, from whichever source holds it.  'git' is the pristine
 # bundle an upgrade line was anchored on; 'asar' is a vendor installer payload.
 CORES = {
+    '8.39.1': {'dir': BUILD / 'core-src' / '8.39.1' / 'windows' / 'app'},
+    '8.39.2': {'dir': BUILD / 'core-src' / '8.39.2' / 'windows' / 'app'},
     '8.29.0-alpha.1': {'asar': WORKSPACE / 'core' / '829' / 'app.asar'},
     '8.36.0': {'git': '038e5a10b53a0ab91a19b6cd0ac15172169363c4'},
-    '8.37.0': {'dir': BUILD / 'core-src' / '8.37.0' / 'windows' / 'app'},
+    '8.37.0': {'dir': BUILD / 'core-port' / '8.37.0'},
     '8.38.0-beta.1': {'dir': BUILD / 'core-src-r2' / '8.38.0-beta.1' / 'windows' / 'app'},
 }
 BUNDLES = ['bundles/main.js', 'bundles/preload/main.js']

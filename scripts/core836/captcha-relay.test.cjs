@@ -65,7 +65,7 @@ test('the shipped main process registers waiters and routes the link',{skip:!fs.
  const s=fs.readFileSync(bundle,'utf8');
  assert.equal([...s.matchAll(/htAccounts\.captcha\.local\(t\.seq,token=>this\.handleCaptcha\(token\)\)/g)].length,1);
  assert.equal([...s.matchAll(/htAccounts\.captcha\.finished\(t\.seq\)/g)].length,1);
- assert.equal([...s.matchAll(/htAccounts\.captcha\.route\(e\.args\.captchaId,token=>pv\.handleCaptcha\(token\)\)/g)].length,1);
+ assert.equal([...s.matchAll(/htAccounts\.captcha\.route\(e\.args\.captchaId,token=>_v\.handleCaptcha\(token\)\)/g)].length,1);
  assert.equal(s.includes('if(captcha.receive(m))return'),true);
  assert.equal(s.includes("if(m?.type==='haituo-captcha-pending'){captcha.claimed(id,m.seq);return}"),true);
 });

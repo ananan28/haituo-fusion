@@ -23,9 +23,9 @@ APP = INPUT / 'macos/staging/app'
 CAND = ROOT / '.build/core-port/candidate'
 OUT = ROOT / '.build/core836-final'
 DONOR = '9915aa5b18c20661e57eaa914b3f0bbda5064879'
-VERSION = '1.9.10'
-CORE = '8.37.0'
-ELEC = '45.4.1'
+VERSION = '1.9.11'
+CORE = '8.39.2'
+ELEC = '45.8.2'
 LOCK = platform_lock()
 PATCHED = {'bundles/main.js', 'bundles/preload/main.js', 'bundles/preload/wrapper.js'}
 META = {'name':'haituo','productName':'海拓','desktopName':'haituo.desktop','main':'bundles/main.js','version':CORE,'signalProtocolVersion':CORE,'haituoVersion':VERSION}
@@ -109,7 +109,7 @@ def expected(app, target):
         require(digest(app/rel)==h, 'Staging digest changed: '+rel)
     for rel in PATCHED:
         require(HOOK not in (app/rel).read_bytes(), 'Test hook in '+rel)
-    for name in ('sqlcipher','libsignal-client','ringrtc'):
+    for name in ('sqlcipher','libsignal-client-'+('darwin' if target=='macos' else 'win32'),'ringrtc'):
         require(any(k.startswith('node_modules/@signalapp/'+name+'/') and k.endswith('.node') for k in expected),
                 'No native binary: '+name)
     return expected
@@ -218,6 +218,8 @@ def build(source):
     # doing so would silently swap the adapted candidate back to the donor shell.
     api=runpy.run_path(str(INPUT/'scripts/build.py'))
     require(LOCK['electron']==ELEC,'Wrong Electron pin')
+    native=api['REQUIRED_NATIVE_MODULES']
+    native[native.index('@signalapp/libsignal-client')]+='-'+sys.platform
     api['CFG']['tools']['electron']=ELEC
     if target=='macos':
         # This directory is already a complete official production distribution.

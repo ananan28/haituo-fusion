@@ -22,7 +22,7 @@ if len(src) != size or hashlib.sha256(src).hexdigest() != digest:
     sys.exit('Unexpected upstream Signal preload')
 begin = b'            caishengIsChildProfile:'
 end = b'            async getLocalizedEmojiList(e)'
-anchor = b'timers:new Ee,Emojify:xe,async getLocalizedEmojiList(e)'
+anchor = b'...ft,i18n:Pe,Emojify:ve,async getLocalizedEmojiList(e)'
 if any(OLD.count(m) != 1 for m in (begin, end)) or src.count(anchor) != 1 or b'caishengIsChildProfile:' in src:
     sys.exit('Non-unique or changed renderer entry point')
 api = OLD[OLD.index(begin):OLD.index(end)]
@@ -34,7 +34,7 @@ for channel in [b'translate',b'transcribe-audio']:
     api=api.replace(call, call+b'.catch(error=>{throw Error(haituoModelError(error))})')
 src=src.replace(b'(function(require, __dirname, exports){',b'(function(require, __dirname, exports){'+formatter,1)
 assert src.count(b'function haituoModelError(')==1
-if b'u=require(`electron`)' not in src or b'setIsCallActive(e){u.ipcRenderer.send(' not in src:
+if b'd=require(`electron`)' not in src or b'setIsCallActive:e=>d.ipcRenderer.send(' not in src:
     sys.exit('8.36 Electron binding changed')
 out = ROOT / '.build/core-port/candidate' / REL
 out.parent.mkdir(parents=True, exist_ok=True)
@@ -47,8 +47,8 @@ with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
         global transformed
         assert transformed.count(key)==1,key
         transformed=transformed.replace(key,replacement)
-    hook=b'u.ipcRenderer.on(`show-conversation-via-token`,'
-    patch_notice(hook,b'''u.ipcRenderer.on("haituo:notification-selected",(_,id,route)=>{
+    hook=b'd.ipcRenderer.on(`show-conversation-via-token`,'
+    patch_notice(hook,b'''d.ipcRenderer.on("haituo:notification-selected",(_,id,route)=>{
         const tab=document.querySelector('button[data-caisheng-tab-workspace="'+CSS.escape(id)+'"]');
         if(!tab)return;
         tab.click();
@@ -77,7 +77,7 @@ with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
     transformed+=b'\n'+preview+b'\n'
     for old,new in [(b'Math.max(12, Math.min(24, Number(config?.chatFontSize)',b'Math.max(6, Math.min(24, Number(config?.chatFontSize)'),
                     # This span is the shared Signal 8.36 body (plain text and rich runs).
-                    (b'(0,ex.jsxs)(`span`,{children:[e&&(0,ex.jsxs)(ex.Fragment',b'(0,ex.jsxs)(`span`,{className:(p===Yb.Timeline||p===Yb.Quote)?"haituo-signal-message-body":undefined,children:[e&&(0,ex.jsxs)(ex.Fragment'),
+                    (b'(0,RT.jsxs)(`span`,{children:[e&&(0,RT.jsxs)(RT.Fragment',b'(0,RT.jsxs)(`span`,{className:(p===NT.Timeline||p===NT.Quote)?"haituo-signal-message-body":undefined,children:[e&&(0,RT.jsxs)(RT.Fragment'),
                     (b'html body .module-message__text,html body .MessageText,html body .module-message-body__text{line-height:1.34!important;height:auto!important}${fontSize > 18 ? `html body .module-message__container--incoming:has(.module-message__text),html body .module-message__container--outgoing:has(.module-message__text){min-width:${Math.min(300, 160 + (fontSize - 18) * 18)}px!important;box-sizing:border-box!important}` : ``}',
                      b'html body .haituo-signal-message-body,html body .CaishengMessageTranslation__result{font-size:${fontSize}px!important;line-height:1.4!important}'),
                     (b'const size=Math.max(12,Math.min(24,Number(cfg.chatFontSize)||15));',b''),
@@ -89,17 +89,44 @@ with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
     # Preserve Signal's request schema, response handling and native installer.
     # A 204 means the phone hasn't finished uploading. Upstream 8.37 tests
     # remaining != null even after Math.max returns zero, creating a tight loop.
-    start=transformed.index(b'async function dMn({timeout:e=t.ur,abortSignal:n})')
-    end=transformed.index(b'async function fMn(',start)
+    start=transformed.index(b'async function Fkn({timeout:e=t.Xn,abortSignal:n})')
+    end=transformed.index(b'async function Ikn(',start)
     old=transformed[start:end]
     assert b'while(!e||a!=null)' in old and old.count(b'call:`transferArchive`')==1
-    request=old[old.index(b'bq({host:'):old.index(b';if(c.status===200)')]
+    request=old[old.index(b'jG({host:'):old.index(b';if(c.status===200)')]
     poll=(ROOT/'scripts/core836/link-history.cjs').read_bytes().split(b'module.exports=',1)[1].strip().rstrip(b';')
     request=request.replace(b'abortSignal:n,',b'abortSignal:signal,')
     assert b'abortSignal:signal,' in request
-    transformed=transformed[:start]+b'async function dMn({timeout:e,abortSignal:n}){return ('+poll+b')({timeout:e,abortSignal:n,request:(o,signal)=>'+request.replace(b'urlParameters:e?',b'urlParameters:o?')+b'})}'+transformed[end:]
+    transformed=transformed[:start]+b'async function Fkn({timeout:e,abortSignal:n}){return ('+poll+b')({timeout:e,abortSignal:n,request:(o,signal)=>'+request.replace(b'urlParameters:e?',b'urlParameters:o?')+b'})}'+transformed[end:]
     patch_notice(b'children:a(`icu:BackupImportScreen__progressbar-hint--preparing`)', 'children:navigator.language.startsWith("zh")?"正在等待手机上传聊天记录，请保持手机上的 Signal 联网。":a(`icu:BackupImportScreen__progressbar-hint--preparing`)'.encode())
-    patch_notice(b'description:t(`icu:BackupImportScreen__error__body`)', 'description:n===dg.WaitForBackup&&navigator.language.startsWith("zh")?"未收到完整的聊天记录。请检查手机和电脑网络，然后点击重试。":t(`icu:BackupImportScreen__error__body`)'.encode())
+    patch_notice(b'description:t(`icu:BackupImportScreen__error__body`)', 'description:n===Tg.WaitForBackup&&navigator.language.startsWith("zh")?"未收到完整的聊天记录。请检查手机和电脑网络，然后点击重试。":t(`icu:BackupImportScreen__error__body`)'.encode())
+    # Re-enter the official download path only after the previous stream
+    # has settled. It stats the partial file and uses the stored CDN archive.
+    hook=b'async#d({downloadPath:e,ephemeralBackupKey:n,onProgress:a}){'
+    patch_notice(hook,hook.replace(b'onProgress:a',b'onProgress:a,htAttempt=0'))
+    hook=b'let c=(e,t)=>{a?.(Tg.Download,e,t)};'
+    patch_notice(hook,hook+b'''const htResume=async()=>{
+      await new Promise(resolve=>{
+        function done(){clearTimeout(timer);o.signal.removeEventListener("abort",done);resolve()}
+        const timer=setTimeout(done,1000*2**htAttempt);
+        o.signal.addEventListener("abort",done,{once:true});
+        if(o.signal.aborted)done();
+      });
+      if(o.signal.aborted)throw new PL;
+      return this.#d({downloadPath:e,ephemeralBackupKey:n,onProgress:a,htAttempt:htAttempt+1})
+    };
+    const htTransient=err=>n!=null&&htAttempt<3&&V.get("backupTransitArchive")!=null&&
+      !(err instanceof NL)&&err.name!=="AbortError"&&
+      [-1,408,502,503,504,"ETIMEDOUT","ECONNRESET","ERR_STREAM_PREMATURE_CLOSE","EPIPE"].includes(err.code);
+    ''')
+    hook=b'if(e instanceof t.Ra&&e.code===404)return!1;throw e instanceof NL?e:(nG.error('
+    patch_notice(hook,b'if(htTransient(e))return htResume();'+hook)
+    hook=b'await(0,_.pipeline)(l,(0,f.createWriteStream)(e,{flags:`a`,start:s})),o.signal.aborted'
+    patch_notice(b'if('+hook,b'try{'+hook.split(b',o.signal')[0]+b'}catch(err){if(o.signal.aborted)throw new PL;if(htTransient(err))return htResume();throw err}if(o.signal.aborted')
+    # The donor used u for Electron. Isolate it from the new URL binding.
+    transformed=transformed.replace(b'u.ipcRenderer',b'htNativeElectron.ipcRenderer')
+    transformed=transformed.replace(b'let d=require(`electron`),',b'let d=require(`electron`),htNativeElectron=d,',1)
+    assert b'htNativeElectron=d,' in transformed
     testfile = tmp/'main.js'
     testfile.write_bytes(transformed)
     subprocess.run(['node','--check',str(testfile)],check=True)
