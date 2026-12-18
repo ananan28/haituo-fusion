@@ -76,6 +76,9 @@ for f in (base/'images').glob('haituo*'):
  if f.is_file():shutil.copy2(f,app/'images'/f.name)
 cache=app/'preload.bundle.cache'
 cache.unlink(missing_ok=True)
+# Since 0.109 the platform prebuild lives beside the JS package.
+native=tools['REQUIRED_NATIVE_MODULES']
+native[native.index('@signalapp/libsignal-client')]+='-'+sys.platform
 tools['check_staged_modules'](app)
 tools['run'](['node','scripts/test-native-ocr.cjs',app])
 tools['run'](['node','scripts/staged-native-load.cjs',app])

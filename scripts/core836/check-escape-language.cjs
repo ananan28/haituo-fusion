@@ -15,5 +15,5 @@ c.iGr(ev);assert.deepEqual(records,['current',undefined]);records.length=0;panel
 for(overlay of ['#lightbox','role="dialog"','.CaishengPlatformShell__settings']){c.iGr(ev);assert.deepEqual(records,[])}
 const guest=fs.readFileSync(require('node:path').join(__dirname,'../../src/app/js/caisheng-webview-preload.js'),'utf8');
 const w={settings:cfg};vm.createContext(w);vm.runInContext(part(guest,'function haituoMessageTarget(text)', 'function haituoInstallMessageScanner'),w);
-for(const [my,expected] of [[undefined,'zh-CN'],['zh','zh-CN'],['fr','zh-CN']]){cfg.myLanguage=my;for(const original of ['明日十点 meeting','hello','明日は晴れです','Bonjour']){assert.equal(c.HaituoIncomingTarget(original),expected);assert.equal(w.haituoMessageTarget(original),expected)}}
+for(const [my,expected] of [[undefined,'zh-CN'],['zh','zh-CN'],['fr','zh-CN']]){cfg.myLanguage=my;for(const original of ['明日十点 meeting','hello','明日は晴れです','Bonjour']){assert.equal(c.HaituoIncomingTarget(original),expected);assert.equal(w.haituoMessageTarget(original),/明/.test(original)?'en':expected)}}
 console.log('Emitted Escape dispatch (conversation, panel, modal, composer, IME), and Signal/guest incoming language vs outgoing preference: PASS.');

@@ -109,7 +109,7 @@ def expected(app, target):
         require(digest(app/rel)==h, 'Staging digest changed: '+rel)
     for rel in PATCHED:
         require(HOOK not in (app/rel).read_bytes(), 'Test hook in '+rel)
-    for name in ('sqlcipher','libsignal-client','ringrtc'):
+    for name in ('sqlcipher','libsignal-client-'+('darwin' if target=='macos' else 'win32'),'ringrtc'):
         require(any(k.startswith('node_modules/@signalapp/'+name+'/') and k.endswith('.node') for k in expected),
                 'No native binary: '+name)
     return expected
