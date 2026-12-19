@@ -1,4 +1,53 @@
 "use strict";
+// Preserve the browser's file grant. Never open a path or fetch a dragged URL.
+function haituoTransferFiles(transfer) {
+    const files = Array.from(transfer?.files || []);
+    if (files.length) return files;
+    return Array.from(transfer?.items || []).filter(x => x.kind === 'file')
+        .map(x => x.getAsFile()).filter(Boolean);
+}
+function haituoPhotoFile(file) {
+    const ext = file.name.includes('.') ? file.name.split('.').pop().toLowerCase() : '';
+    const mime = {jpg:'image/jpeg',jpeg:'image/jpeg',png:'image/png',gif:'image/gif',webp:'image/webp',bmp:'image/bmp',avif:'image/avif'}[ext];
+    if (!file.size || typeof mime !== 'string' || file.webkitRelativePath ||
+        (file.type && file.type !== 'application/octet-stream' && file.type !== 'image/jpg' && file.type !== mime)) return file;
+    // Make a Blob-backed File synchronously, before Chromium clears the drag store.
+    // Do not delay dispatch across a conversation change.
+    try {
+        return new File([file.slice(0,file.size,mime)],file.name,{type:mime,lastModified:file.lastModified});
+    } catch { return file; }
+}
+function haituoInstallPhotoTransfer(scope) {
+    const normalized = new WeakSet();
+    function prepare(event) {
+        if (!event.isTrusted || normalized.has(event)) return;
+        const drop = event.type === 'drop', target = event.target;
+        if (drop ? !target?.closest?.('#main') :
+            !(target instanceof HTMLInputElement && target.type === 'file' && !target.webkitdirectory)) return;
+        const files = haituoTransferFiles(drop ? event.dataTransfer : target);
+        if (!files.length || files.some(file => normalized.has(file))) return;
+        const converted = files.map(haituoPhotoFile);
+        if (converted.every((file,i) => file === files[i])) return;
+        const data = new DataTransfer();
+        for (const file of converted) {
+            if (!data.items.add(file)) return;
+            normalized.add(file);
+        }
+        if (!drop) {
+            target.files = data.files;
+            return;
+        }
+        const replacement = new DragEvent('drop',{dataTransfer:data,bubbles:true,cancelable:true,composed:true,
+            clientX:event.clientX,clientY:event.clientY,screenX:event.screenX,screenY:event.screenY,
+            ctrlKey:event.ctrlKey,altKey:event.altKey,shiftKey:event.shiftKey,metaKey:event.metaKey});
+        normalized.add(replacement);
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        target.dispatchEvent(replacement);
+    }
+    for (const name of ['input','change','drop']) scope.addEventListener(name,prepare,true);
+}
+if (location.hostname === 'web.whatsapp.com') haituoInstallPhotoTransfer(window);
 // P0-01/P2-11: report real user gestures (record-button clicks) to the main
 // process so the media permission gate can distinguish "user just clicked
 // record" from silent probes. before-input-event alone is not reliably

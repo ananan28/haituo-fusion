@@ -47,6 +47,12 @@ with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
         global transformed
         assert transformed.count(key)==1,key
         transformed=transformed.replace(key,replacement)
+    # Both Signal's picker and drop feed the same native attachment action.
+    photo=guest[guest.index(b'function haituoTransferFiles('):guest.index(b'function haituoInstallPhotoTransfer(')]
+    hook=b'function aon({conversationId:e,files:n,flags:r}){return async(a,o)=>{if(!n.length||jb(o())!==e)return;'
+    patch_notice(hook,photo+hook+b'n=n.map(haituoPhotoFile);')
+    patch_notice(b'if(t.stopPropagation(),t.preventDefault(),!t.dataTransfer||t.dataTransfer.types[0]!==`Files`)return;let{files:n}=t.dataTransfer;o({conversationId:e,files:Array.from(n),flags:null})',
+                 b't.stopPropagation();t.preventDefault();let n=haituoTransferFiles(t.dataTransfer);if(n.length)o({conversationId:e,files:n,flags:null})')
     hook=b'd.ipcRenderer.on(`show-conversation-via-token`,'
     patch_notice(hook,b'''d.ipcRenderer.on("haituo:notification-selected",(_,id,route)=>{
         const tab=document.querySelector('button[data-caisheng-tab-workspace="'+CSS.escape(id)+'"]');
