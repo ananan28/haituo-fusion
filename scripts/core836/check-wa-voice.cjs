@@ -11,9 +11,9 @@ async function check(){
  promise=run();timer.f();await assert.rejects(promise,/完整语音超时/);assert.equal(stopTrack,2);
  const voice={isConnected:true,before(x){this.line=x},replaceWith(x){this.output=x}},speaker={src:'blob:voice',getAttribute:()=>''};
  let n=0,tries=0,mutes=[],translatedText;
- const e={getAttribute:()=> 'msg1',querySelector:q=>q==='audio'?speaker:null};
+ const e={getAttribute:()=> 'msg1',querySelector:q=>(q==='audio'||q==='audio[src],audio source[src]')?speaker:null};
  const el=()=>({style:{},append(){},remove(){}});
- const opts={voice,e,voiceTrigger:{getBoundingClientRect:()=>({})},document:{querySelectorAll:()=>[],createElement:el},
+ const opts={voice,e,haituoInvokeModel:(...args)=>opts.ipcRenderer.invoke(...args),toast:()=>{},webFrame:{executeJavaScript:async()=>{}},automaticallyLoadVoiceAudio:async()=>speaker,voiceTrigger:{getBoundingClientRect:()=>({})},document:{querySelectorAll:()=>[],createElement:el},
  ipcRenderer:{invoke:async(ch,arg)=>{if(ch.endsWith('capture-voice-media')){mutes.push(arg.muteOnly);return}
  assert(ch.endsWith('transcribe-audio'));assert.deepEqual([...arg.bytes],[1,2]);n++;return {text:'hello'}}},
  fetchVoiceBlob:async()=>new Blob([new Uint8Array([1,2])],{type:'audio/ogg'}),translateVoiceText:async(t,row)=>{assert.equal(row,e);translatedText=t;assert.deepEqual(mutes,[true,false]);if(++tries===1)throw Error('HTTP 503');return '你好'},

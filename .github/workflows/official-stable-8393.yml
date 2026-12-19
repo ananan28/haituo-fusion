@@ -1,0 +1,135 @@
+name: Verify pinned official stable inputs and check the 1.9.11 long-voice baseline
+on:
+  push:
+    branches: ['upgrade/signal-desktop-8.39.3-stable']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inputs:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: signalapp/Signal-Desktop
+          ref: v8.39.3
+          path: .official-source
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Fetch only the architecture-specific official stable, verify native publisher and embedded version
+        shell: bash
+        run: |
+          set -eu
+          git merge-base --is-ancestor 0970e02e6123711ed4aa2422b06b935dea12e5ce HEAD
+          git cat-file -e '895e52437a9da85473129561215f3c1f583fb134^{commit}'
+          test "$(git -C .official-source rev-parse HEAD)" = 1b0f205b9acb6282e16eaaca960da6d01c88fbf5
+          python - <<'PY'
+          import json, pathlib, sys, subprocess as sp, hashlib, zipfile, shutil, struct, platform, plistlib
+          p=pathlib.Path
+          pkg=json.loads(p('.official-source/package.json').read_bytes())
+          version='8.39.3'
+          assert pkg['devDependencies']['electron']=='45.8.2'
+          assert pkg['version']==version and pkg['dependencies']['@signalapp/libsignal-client']=='0.109.3'
+          mac=sys.platform=='darwin'; osarch='mac-arm64' if mac else 'win-x64'
+          assert platform.machine().lower() in (['arm64'] if mac else ['amd64','x86_64'])
+          ext='zip' if mac else 'exe';tmp=p('stable-input');tmp.mkdir()
+          for prefix in ['signal-desktop']:
+              name=f'{prefix}-{osarch}-{version}.{ext}'; url='https://updates.signal.org/desktop/'+name; dest=tmp/name
+              res=sp.run(['curl','--fail','--silent','--show-error','--location','--proto','=https','--proto-redir','=https','--retry','2','--max-time','240','-o',str(dest),url])
+              if res.returncode==0:break
+          else:raise SystemExit('Requested exact official stable input unavailable')
+          if mac:
+              sp.run(['ditto','-x','-k',str(dest),str(tmp/'dist')],check=True)
+              app,=(tmp/'dist').glob('*.app')
+              sp.run(['codesign','--verify','--deep','--strict','-R=anchor apple generic and certificate leaf[subject.OU] = "U68MSDN6DR"',str(app)],check=True)
+              info=plistlib.loads((app/'Contents/Info.plist').read_bytes());assert info['CFBundleIdentifier']=='org.whispersystems.signal-desktop'
+              asar=app/'Contents/Resources/app.asar'
+          else:
+              sp.run(['powershell','-NoProfile','-Command',"$s=Get-AuthenticodeSignature '"+str(dest)+"'; if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch 'Signal Messenger') {throw 'Unexpected publisher or invalid signature'}"],check=True)
+              sp.run(['7z','x','-y','-o'+str(tmp/'nsis'),str(dest),'$PLUGINSDIR/app-64.7z','resources/app.asar','resources/app.asar.unpacked/*'],check=True,stdout=sp.DEVNULL)
+              asar=tmp/'nsis/resources/app.asar'
+              if not asar.exists():sp.run(['7z','x','-y','-o'+str(tmp/'nsis'),str(tmp/'nsis/$PLUGINSDIR/app-64.7z'),'resources/app.asar','resources/app.asar.unpacked/*'],check=True,stdout=sp.DEVNULL)
+          raw=asar.read_bytes();_,h,_,n=struct.unpack_from('<4I',raw);root=json.loads(raw[16:16+n]);start=8+h
+          def read(path):
+              node=root
+              for part in path.split('/'):node=node['files'][part]
+              assert not node.get('unpacked');a=start+int(node['offset']);return raw[a:a+node['size']]
+          manifest=json.loads(read('package.json'))
+          assert manifest['version']==version
+          lib=json.loads(read('node_modules/@signalapp/libsignal-client/package.json'));assert lib['version']=='0.109.3'
+          digest=lambda data:hashlib.sha256(data).hexdigest()
+          evidence={'source':'1b0f205b9acb6282e16eaaca960da6d01c88fbf5','version':version,'osarch':osarch,'url':url,'bytes':dest.stat().st_size,'archiveSHA256':digest(dest.read_bytes()),'archiveSHA512':__import__('base64').b64encode(hashlib.sha512(dest.read_bytes()).digest()).decode(),'asarSHA256':digest(raw),'libsignal':lib['version'],'mainSHA256':digest(read('bundles/main.js'))}
+          def walk(node, prefix=''):
+              for k, v in node['files'].items():
+                  path=prefix+k
+                  if 'files' in v: yield from walk(v,path+'/')
+                  else: yield path,v
+          natives={};bundles={}
+          for path,node in walk(root):
+              if node.get('unpacked'):
+                  data=(asar.parent/'app.asar.unpacked'/path).read_bytes();natives[path]=[len(data),digest(data)]
+              elif path.startswith(('bundles/','config/')):
+                  data=read(path);bundles[path]=[len(data),digest(data)]
+          assert natives and bundles
+          (tmp/'inventory.json').write_text(json.dumps({'unpacked':natives,'bundles':bundles},sort_keys=True))
+          print(json.dumps(evidence));(tmp/'verified.json').write_text(json.dumps(evidence,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Official-stable-input-receipt-${{ runner.os }}
+          path: stable-input/*.json
+          if-no-files-found: error
+  voice185:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Exercise the 1.9.11 WhatsApp long audio baseline (not a paid service test)
+        run: |
+          node scripts/core836/check-wa-voice-flow.cjs
+          npm install --prefix .build/probe electron@45.8.2 --no-audit --no-fund
+          node -e "const c=require('node:child_process').spawnSync(require('./.build/probe/node_modules/electron'),['scripts/core836/check-wa-voice.cjs'],{stdio:'inherit',timeout:60000});if(c.error)throw c.error;process.exit(c.status??1)"
+
+  port:
+    needs: inputs
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: Official-stable-input-receipt-*
+          path: .receipts
+      - run: python scripts/core836/lock-8393.py
+      - run: python scripts/core836/official_input.py
+      - run: python scripts/core836/stage.py .build/official-app
+        id: stage
+      - run: python scripts/core836/port-host.py
+      - if: ${{ !cancelled() && steps.stage.outcome == 'success' }}
+        run: python scripts/core836/port-renderer.py

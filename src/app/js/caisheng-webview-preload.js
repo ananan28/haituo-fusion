@@ -1581,23 +1581,42 @@ async function automaticallyLoadVoiceAudio(message, trigger) {
     throw new Error("语音文件自动获取失败，请检查网络后重试");
 }
 
+async function recordCompleteVoice(audio) {
+    const seconds = Number(audio.duration);
+    if (!Number.isFinite(seconds) || seconds <= 0) throw Error("未能读取语音时长，请等待下载完成");
+    const origin = audio.currentSrc || audio.src, stream = audio.captureStream(), recorder = new MediaRecorder(stream);
+    let timer, ended = false, fail, onEnd, onError;
+    const chunks = [];
+    const done = new Promise((resolve,reject) => {
+        fail=reject;recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};
+        recorder.onerror=()=>reject(Error("音频录制失败"));
+        recorder.onstop=()=>ended && chunks.length ? resolve(new Blob(chunks,{type:recorder.mimeType||"audio/webm"})) : reject(Error("语音未录完整"));
+        onError=()=>reject(Error("语音播放中断，请重试"));
+        onEnd=()=>{ended=audio.ended && Math.abs(audio.currentTime-seconds)<1.5 && (audio.currentSrc||audio.src)===origin;if(recorder.state!=="inactive")recorder.stop();else if(!ended)onError()};
+    });
+    try {
+        audio.addEventListener("ended",onEnd);audio.addEventListener("error",onError);audio.addEventListener("emptied",onError);
+        audio.currentTime=0;recorder.start(250);
+        timer=setTimeout(()=>fail(Error("等待完整语音超时，请重试")),Math.min(2147483000,Math.ceil(seconds*1000/Math.max(0.1,audio.playbackRate||1))+30000));
+        Promise.resolve(audio.play()).catch(onError);
+        return await done;
+    } finally {
+        clearTimeout(timer);audio.removeEventListener("ended",onEnd);audio.removeEventListener("error",onError);audio.removeEventListener("emptied",onError);
+        if(recorder.state!=="inactive")recorder.stop();audio.pause();for(const track of stream.getTracks())track.stop();
+    }
+}
 async function fetchVoiceBlob(audio) {
     const source = audio?.currentSrc || audio?.src || audio?.querySelector?.("source")?.src;
     if (source) try {
-        const response = await fetch(source, { credentials: "include" });
-        if (response.ok) return await response.blob();
+        const response = await fetch(source,{credentials:"include"});
+        if (response.ok && response.status!==206) {const blob=await response.blob();if(blob.size)return blob}
     } catch {}
-    const result = await webFrame.executeJavaScript(`(async()=>{const list=[...document.querySelectorAll("audio")],audio=list.find(a=>!a.paused&&(a.currentSrc||a.src))||list.reverse().find(a=>a.currentSrc||a.src);if(!audio)return null;const src=audio.currentSrc||audio.src||audio.querySelector("source")?.src;if(!src)return null;const response=await fetch(src);if(!response.ok)return null;const blob=await response.blob();const dataUrl=await new Promise((resolve,reject)=>{const reader=new FileReader;reader.onload=()=>resolve(reader.result);reader.onerror=reject;reader.readAsDataURL(blob)});return {dataUrl,type:blob.type}})()`).catch(() => null);
-    if (!result?.dataUrl && typeof audio?.captureStream === "function" && typeof MediaRecorder === "function") {
-        const stream = audio.captureStream(), chunks = [], recorder = new MediaRecorder(stream);
-        const done = new Promise((resolve, reject) => (recorder.ondataavailable = event => event.data.size && chunks.push(event.data), recorder.onerror = reject, recorder.onstop = () => resolve(new Blob(chunks, { type: recorder.mimeType || "audio/webm" }))));
-        recorder.start(250), audio.currentTime = 0, await audio.play(), await Promise.race([ new Promise(resolve => audio.addEventListener("ended", resolve, { once: !0 })), new Promise(resolve => setTimeout(resolve, Math.min(120000, Math.max(5000, 1000 * (Number(audio.duration) || 60) + 1500)))) ]), recorder.state !== "inactive" && recorder.stop();
-        const blob = await done;
-        if (blob.size) return blob;
+    if (source) {
+        const result=await webFrame.executeJavaScript(`(async()=>{const src=${JSON.stringify(source)};const res=await fetch(src);if(!res.ok||res.status===206)return null;const blob=await res.blob();if(!blob.size)return null;return new Promise((resolve,reject)=>{const r=new FileReader;r.onload=()=>resolve({dataUrl:r.result,type:blob.type});r.onerror=reject;r.readAsDataURL(blob)})})()`).catch(()=>null);
+        if(result?.dataUrl){const bytes=Uint8Array.from(atob(result.dataUrl.split(",")[1]),x=>x.charCodeAt(0));if(bytes.length)return new Blob([bytes],{type:result.type||"audio/ogg"})}
     }
-    if (!result?.dataUrl) throw new Error("语音文件自动获取失败，请等待语音下载完成后重试");
-    const base64 = String(result.dataUrl).split(",")[1] || "", binary = atob(base64), bytes = Uint8Array.from(binary, e => e.charCodeAt(0));
-    return new Blob([ bytes ], { type: result.type || "audio/ogg" });
+    if(typeof audio?.captureStream==="function" && typeof MediaRecorder==="function")return recordCompleteVoice(audio);
+    throw Error("无法读取完整语音，请等待这条语音下载完成后重试");
 }
 
 function getVoiceMessageMount(message, trigger) {
@@ -1718,10 +1737,23 @@ function haituoInstallMessageScanner() {
                 const voice = document.createElement("button");
                 voice.type = "button", voice.className = "haituo-voice-transcribe", voice.textContent = "语音转文字并翻译";
                 Object.assign(voice.style, { display: "block", marginTop: "6px", border: "0", background: "transparent", color: "inherit", textDecoration: "underline", cursor: "pointer" });
+                const rowId=e.getAttribute?.("data-id")||e.getAttribute?.("data-mid");
+                const sameRow=()=>voice.isConnected!==false && (e.getAttribute?.("data-id")||e.getAttribute?.("data-mid"))===rowId;
+                let savedTranscript="",transcriptLine=null;
                 voice.onclick = async event => {
                     event.preventDefault(), event.stopPropagation(), voice.disabled = !0, voice.textContent = "识别中…";
                     let muteAcquired=false;
+                    const releaseMute=async()=>{
+                        if(muteAcquired){muteAcquired=false;
+                            const pause=e.querySelector('button[aria-label*="pause" i],button[aria-label*="暂停"],[data-icon*="audio-pause" i],[data-icon*="ptt-pause" i]');
+                            try{(pause?.closest('button,[role="button"]')||pause)?.click()}catch{}
+                            await webFrame.executeJavaScript(`(()=>{document.querySelectorAll('audio,video').forEach(media=>{try{media.pause()}catch{}})})()`).catch(()=>{});
+                            await ipcRenderer.invoke("caisheng:capture-voice-media",{muteOnly:false}).catch(()=>{});
+                        }
+};
+                    if(!sameRow())return;
                     try {
+                        if(!savedTranscript){
                         await ipcRenderer.invoke("caisheng:capture-voice-media",{muteOnly:true});muteAcquired=true;
                         const control = voiceTrigger.closest?.('button,[role="button"]') || voiceTrigger, rect = control.getBoundingClientRect();
                         let captured = null;
@@ -1734,8 +1766,15 @@ function haituoInstallMessageScanner() {
                         }
                         const extension = /webm/iu.test(mimeType) ? "webm" : /mp4|m4a/iu.test(mimeType) ? "m4a" : /mpeg|mp3/iu.test(mimeType) ? "mp3" : /wav/iu.test(mimeType) ? "wav" : "ogg";
                         const result = await haituoInvokeModel("caisheng:transcribe-audio", { bytes, mimeType, fileName: `voice.${extension}` });
+                        await releaseMute();
+                        if(!sameRow())return;
+                        savedTranscript=String(result?.text||"").trim();if(!savedTranscript)throw Error("服务未返回文字");
+                        transcriptLine=document.createElement("div");transcriptLine.textContent="原文："+savedTranscript;voice.before(transcriptLine);
+                        }
                         voice.textContent = "翻译中…";
-                        const translated = await translateVoiceText(result.text);
+                        const result={text:savedTranscript};
+                        const translated = await translateVoiceText(result.text,e);
+                        if(!sameRow())return;
                         const output = document.createElement("div"), transcript = document.createElement("div"), translation = document.createElement("div"), voiceActions = document.createElement("span");
                         output.className = "haituo-voice-result", Object.assign(output.style, { display: "grid", gap: "5px", width: "100%", maxWidth: "420px", boxSizing: "border-box", marginTop: "7px", padding: "9px 11px", borderRadius: "10px", background: "rgba(255,255,255,.46)", border: "1px solid rgba(127,127,127,.22)", userSelect: "text", cursor: "text", whiteSpace: "pre-wrap", overflowWrap: "anywhere", lineHeight: "1.45" }), transcript.textContent = `原文：${result.text}`, translation.textContent = `译文：${translated}`;
                         Object.assign(voiceActions.style, { display: "flex", alignItems: "center", gap: "4px", whiteSpace: "nowrap", width: "max-content", marginTop: "3px", marginRight: "34px", transform: "translateY(-1px)", userSelect: "none" }), voiceActions.append(translationAction("原文", "复制语音转写原文", event => {
@@ -1743,16 +1782,12 @@ function haituoInstallMessageScanner() {
                         }, "📄"), translationAction("译文", "复制语音译文", event => {
                             copyTranslationText(translated, "译文");
                         }, "🌐")), output.append(transcript, translation, voiceActions);
-                        voice.replaceWith(output);
+                        transcriptLine?.remove();voice.replaceWith(output);
                     } catch (error) {
-                        voice.disabled = !1, voice.textContent = "失败，点击重试", voice.title = error instanceof Error ? error.message : "语音翻译失败", toast(error instanceof Error ? error.message : "语音识别失败", !0);
+                        if(!sameRow())return;
+                        voice.disabled = !1, voice.textContent = savedTranscript?"翻译失败，点击重试："+(error?.message||"翻译失败"):"失败，点击重试", voice.title = error instanceof Error ? error.message : "语音翻译失败", toast(error instanceof Error ? error.message : "语音识别失败", !0);
                     } finally {
-                        if(muteAcquired){
-                            const pause=e.querySelector('button[aria-label*="pause" i],button[aria-label*="暂停"],[data-icon*="audio-pause" i],[data-icon*="ptt-pause" i]');
-                            try{(pause?.closest('button,[role="button"]')||pause)?.click()}catch{}
-                            await webFrame.executeJavaScript(`(()=>{document.querySelectorAll('audio,video').forEach(media=>{try{media.pause()}catch{}})})()`).catch(()=>{});
-                            await ipcRenderer.invoke("caisheng:capture-voice-media",{muteOnly:false}).catch(()=>{});
-                        }
+                        await releaseMute();
                     }
                 }, voiceMount.append(voice);
             }

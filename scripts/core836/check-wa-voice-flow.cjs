@@ -4,15 +4,15 @@
 // a missing 原文 line or a dead copy action cannot pass silently.
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict'),path=require('node:path');
 const src=fs.readFileSync(path.join(__dirname,'../../src/app/js/caisheng-webview-preload.js'),'utf8');
-const start=src.indexOf('voice.onclick = async event => {'),stop=src.indexOf(', voiceMount.append(voice);',start);
+const start=src.indexOf('                const rowId=e.getAttribute?.'),stop=src.indexOf(', voiceMount.append(voice);',start);
 assert.ok(start>0&&stop>start,'WhatsApp voice onclick anchors moved');
 const body=src.slice(start,stop);
-const node=(extra={})=>{const n={style:{},children:[],textContent:'',disabled:false,className:'',title:'',
+const node=(extra={})=>{const n={remove(){},style:{},children:[],textContent:'',disabled:false,className:'',title:'',
  append(...kids){n.children.push(...kids)},replaceWith(fresh){n.replacement=fresh},
  getBoundingClientRect:()=>({left:4,top:6,width:20,height:10}),querySelector:()=>null,closest:()=>null};return Object.assign(n,extra)};
 async function run({audio=false,leaseRefused=false,capture=null,translateError=null}={}){
  const invokes=[],toasts=[],copies=[],paused=[];
- const voice=node(),voiceTrigger=node(),row=node();
+ const voice=node({before(n){this.transcript=n}}),voiceTrigger=node(),row=node();
  row.querySelector=selector=>selector==='audio[src],audio source[src]'?(audio?{}:null):/pause/i.test(selector)?(paused.push(selector),null):null;
  const record=(channel,arg)=>{invokes.push({channel,arg});
   if(channel==='caisheng:capture-voice-media'){
@@ -32,7 +32,7 @@ async function run({audio=false,leaseRefused=false,capture=null,translateError=n
   webFrame:{executeJavaScript:code=>{paused.push(code);return Promise.resolve()}},
   document:{createElement:()=>node()}};
  const helpers=src.slice(src.indexOf('function haituoModelError('),src.indexOf('async function translate(e)'));
- await vm.runInNewContext(helpers+'void ('+body+')',ctx);
+ await vm.runInNewContext(helpers+body,ctx);
  await voice.onclick({preventDefault(){},stopPropagation(){}});
  return {voice,invokes,toasts,copies,paused,output:voice.replacement};
 }
@@ -56,7 +56,7 @@ async function run({audio=false,leaseRefused=false,capture=null,translateError=n
  assert.deepEqual(blob.invokes[1].arg.bytes,new Uint8Array([1,2]),'the downloaded voice file is transcribed instead of a screenshot');
  assert.equal(blob.invokes[1].arg.fileName,'voice.ogg');
  assert.equal(blob.voice.disabled,false,'a failed row must stay clickable');
- assert.equal(blob.voice.textContent,'失败，点击重试');assert.equal(blob.voice.title,'HTTP 503');
+ assert.equal(blob.voice.transcript.textContent,'原文：hello voice');assert.match(blob.voice.textContent,/翻译失败.*503/);assert.equal(blob.voice.title,'HTTP 503');
  assert.deepEqual(blob.toasts,[['HTTP 503',true]]);assert.equal(blob.output,undefined);
 
  const refused=await run({leaseRefused:true});
