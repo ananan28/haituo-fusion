@@ -1,6 +1,8 @@
 'use strict';
 const {app,BrowserWindow,nativeImage}=require('electron');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),assert=require('node:assert/strict');
+const media=require('../../src/app/js/haituo-signal-media.js');
+require('electron').protocol.registerSchemesAsPrivileged([{scheme:'attachment',privileges:{standard:true,supportFetchAPI:true,corsEnabled:true,stream:true}}]);
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'ht-photo-'));
 app.setPath('userData',dir);
 app.whenReady().then(async()=>{
@@ -21,7 +23,16 @@ app.whenReady().then(async()=>{
  fs.writeFileSync(jpg,img.toJPEG(85));fs.writeFileSync(png,img.toPNG());
  const win=new BrowserWindow({show:false,width:550,height:400,webPreferences:{preload,contextIsolation:true,sandbox:true}});
  const w=win.webContents;
- await win.loadURL('data:text/html,'+encodeURIComponent('<body style="margin:0"><div id="main" style="height:250px"></div><input type=file multiple></body>'));
+ const child=require('node:child_process').spawn(process.execPath,['-e',`
+  const media=require('./src/app/js/haituo-signal-media.js');
+  media.serve(process,new Map([['attachment',async req=>{
+   if(req.method!=='PUT'||new URL(req.url).searchParams.get('disposition')!=='draft')return new Response(null,{status:400});
+   const bytes=await req.arrayBuffer();
+   return new Response(bytes,{headers:{'access-control-allow-origin':'*'}});
+  }]]));
+ `],{serialization:'advanced',stdio:['ignore','inherit','inherit','ipc'],env:{...process.env,ELECTRON_RUN_AS_NODE:'1'}});
+ const bridge=media.install(w.session,child);
+ const page=path.join(dir,'test.html');fs.writeFileSync(page,'<body style="margin:0"><div id="main" style="height:250px"></div><input type=file multiple></body>');await win.loadFile(page);
  await w.executeJavaScript(`
  window.results=[];window.dropTypes=[];
  const read=async f=>{const bitmap=await createImageBitmap(f);bitmap.close();return [f.name,f.type,f.size]};
@@ -54,5 +65,18 @@ app.whenReady().then(async()=>{
  return [out.length,out[0].conversationId,photo.type,photo.name,haituoPhotoFile(doc)===doc,out[1].files.length];
  })()`);
  assert.deepEqual(other,[2,'fixture','image/png','照片.png',true,1]);
- dev.detach();console.log('Photo picker, drag, decode, mixed types, item fallback and document checks passed',process.versions.electron);app.exit(0);
+ dev.detach();
+ try{
+  const size=await w.executeJavaScript(`(async()=>{
+   const f=document.querySelector('input').files[1],pic=new Uint8Array(await f.arrayBuffer());
+   const body=new ReadableStream({start(controller){controller.enqueue(pic);controller.close()}});
+   const r=await fetch('attachment://v2/?disposition=draft',{method:'PUT',duplex:'half',body});
+   if(!r.ok)throw Error('draft '+r.status);
+   const b=new Uint8Array(await r.arrayBuffer());
+   if(!b.every((x,i)=>x===pic[i]))throw Error('draft bytes');
+   return b.length;
+  })()`);
+  assert.equal(size,fs.statSync(png).size);
+ }finally{bridge.dispose();child.kill()}
+console.log('Photo picker, drag, decode, native draft PUT through IPC, mixed types, item fallback and document checks passed',process.versions.electron);app.exit(0);
 }).catch(err=>{console.error(err);app.exit(1)});
