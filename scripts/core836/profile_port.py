@@ -14,8 +14,9 @@ def attach(raw):
     # Verify a flag on a trusted child is the ONLY change from the 8.36 wrapper.
     rel='bundles/preload/wrapper.js'
     original=subprocess.check_output(['git','show',BASE+':src/app/'+rel],cwd=ROOT)
-    upstream=(ROOT/'.build/core-port/8.39.2'/rel).read_bytes()
-    length,digest=json.loads((HERE/'lock.json').read_bytes())['upstream'][rel]
+    lock=json.loads((HERE/'lock.json').read_bytes())
+    upstream=(ROOT/'.build/core-port'/lock['signal']/rel).read_bytes()
+    length,digest=lock['upstream'][rel]
     if len(upstream)!=length or hashlib.sha256(upstream).hexdigest()!=digest:raise ValueError('Unexpected 8.36 wrapper')
     hook=b"process.argv.includes(`--caisheng-inprocess`)&&require('../../js/haituo-inprocess-ipc.js').wrapRenderer(t.ipcRenderer);"
     if original.count(hook)!=1 or original.replace(hook,b'').strip()!=upstream.strip():raise ValueError('Original child IPC hook is not the only change to the Signal preload wrapper')

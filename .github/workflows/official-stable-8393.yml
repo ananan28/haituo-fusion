@@ -3,6 +3,10 @@ on:
   push:
     branches: ['upgrade/signal-desktop-8.39.3-stable']
   workflow_dispatch:
+env:
+  GIT_CONFIG_COUNT: '1'
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: 'false'
 permissions:
   contents: read
 jobs:
@@ -126,7 +130,11 @@ jobs:
         with:
           pattern: Official-stable-input-receipt-*
           path: .receipts
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
       - run: python scripts/core836/lock-8393.py
+      - run: git diff --exit-code -- scripts/core836/lock.json
       - run: python scripts/core836/official_input.py
       - run: python scripts/core836/stage.py .build/official-app
         id: stage

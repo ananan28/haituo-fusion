@@ -1,0 +1,253 @@
+name: 8.39.3 full installed-app acceptance
+on:
+  push:
+    branches: ['upgrade/signal-desktop-8.39.3-stable']
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+env:
+  MACOSX_DEPLOYMENT_TARGET: '13.0'
+  GIT_CONFIG_COUNT: '1'
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: 'false'
+jobs:
+  shell:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/checkout@v4
+        with:
+          ref: 9915aa5b18c20661e57eaa914b3f0bbda5064879
+          persist-credentials: false
+          path: .upstream-inputs
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+      - run: python scripts/core836/official_input.py
+      - run: python scripts/core836/stage.py .build/official-app
+      - run: python scripts/core836/port-renderer.py
+      - run: python scripts/core836/port-host.py
+      - name: Paint the original shell's real Electron guest (offline content)
+        shell: bash
+        run: |
+          npm install --prefix .build/probe electron@45.8.2 react@19.1.0 react-dom@19.1.0 --no-audit --no-fund
+          node -e "const cp=require('node:child_process'),p=require('node:path');const r=cp.spawnSync(require('./.build/probe/node_modules/electron'),['scripts/core836/native-shell-probe.cjs'],{stdio:'inherit',env:{...process.env,PROBE_MODULES:p.resolve('.build/probe/node_modules')}});if(r.error)throw r.error;process.exit(r.status??1)"
+      - name: Verify login page with a clean temporary WhatsApp profile
+        if: github.ref == 'refs/heads/upgrade/signal-desktop-8.39.3-stable'
+        shell: bash
+        run: |
+          mkdir -p .build/probe/product
+          node -e "const fs=require('fs'),file='./.build/probe/product/package.json';const pkg=require('./scripts/core836/lock.json');fs.writeFileSync(file,JSON.stringify({name:'haituo',productName:'海拓',version:pkg.signal,main:'main.cjs'}));fs.writeFileSync('./.build/probe/product/main.cjs','require(process.cwd()+\'/scripts/core836/native-shell-probe.cjs\')')"
+          node -e "const cp=require('node:child_process'),p=require('node:path');const r=cp.spawnSync(require('./.build/probe/node_modules/electron'),['.build/probe/product','--live-whatsapp'],{stdio:'inherit',env:{...process.env,PROBE_MODULES:p.resolve('.build/probe/node_modules')}});if(r.error)throw r.error;process.exit(r.status??1)"
+      - name: Check isolated offline guests and native browser metadata
+        shell: bash
+        run: |
+          test -s .build/core-port/shell-guest.png
+          node -e "const r=require('node:child_process').spawnSync(require('./.build/probe/node_modules/electron'),['scripts/core836/check-native-environment.cjs'],{stdio:'inherit',timeout:45000});process.exit(r.status??1)"
+      - name: Verify native WhatsApp composer, dock and shortcut behavior
+        shell: bash
+        run: |
+          node -e "const r=require('node:child_process').spawnSync(require('./.build/probe/node_modules/electron'),['scripts/core836/check-wa-composer.cjs'],{stdio:'inherit',timeout:45000});process.exit(r.status??1)"
+      - name: Verify native Signal backend does not present a desktop icon
+        run: node -e "const c=require('node:child_process').spawn(require('./.build/probe/node_modules/electron'),['scripts/core836/native-account-icon.cjs','--caisheng-profile=signal-icon-fixture'],{stdio:['ignore','inherit','inherit','ipc'],timeout:45000});c.on('error',e=>{throw e});c.on('exit',code=>process.exit(code??1))"
+      - name: Prepare full 8.39.3 application with original desktop shell
+        run: python scripts/core836/assemble-smoke.py
+      - name: Verify packaged Signal updater policy and main-window manual actions
+        run: node scripts/core836/check-update-policy.cjs .upstream-inputs/macos/staging/app/config/production.json
+      - name: Verify Signal toolbar at wide and narrow widths with shipped styles
+        run: node -e "const c=require('node:child_process').spawnSync(require('./.build/probe/node_modules/electron'),['scripts/core836/check-toolbar-layout.cjs'],{stdio:'inherit'});if(c.error)throw c.error;process.exit(c.status??1)"
+      - name: Check three hover previews, unread accumulation, chat font and bubble colours, WhatsApp context actions and voice rows
+        run: |
+          node -e "const r=require('node:child_process').spawnSync(require('./.build/probe/node_modules/electron'),['scripts/core836/check-wa-voice.cjs'],{stdio:'inherit',timeout:60000});if(r.error)throw r.error;process.exit(r.status??1)"
+          node scripts/core836/check-wa-voice-flow.cjs
+          node --test scripts/wa-rollback.test.cjs scripts/unread-preview.test.cjs scripts/preview-concurrency.test.cjs scripts/context-menu.test.cjs scripts/screenshot-source.test.cjs scripts/screenshot-input.test.cjs scripts/capture-failure.test.cjs scripts/config-redaction.test.cjs scripts/signal-media.test.cjs scripts/translation-pools-rotation.test.cjs scripts/inprocess-view-security.test.cjs
+          node -e "const p=require('node:child_process').spawnSync(require('./.build/probe/node_modules/electron'),['scripts/core836/check-chat-interactions.cjs'],{stdio:'inherit'});if(p.error)throw p.error;process.exit(p.status??1)"
+      - name: Verify translated routes and settings before packaging
+        run: |
+          python scripts/core836/translation_port.py .build/translation-check.cjs
+          node scripts/core836/check-translation.cjs .build/translation-check.cjs
+          node scripts/core836/check-text-adapters.cjs .build/translation-check.cjs src/app
+          node scripts/core836/check-signal-voice-read.cjs .build/core-port/candidate/bundles/preload/main.js
+          node scripts/core836/check-child-translation.cjs .build/translation-check.cjs
+          node --test scripts/core836/chat-coverage.test.cjs scripts/core836/translation-input.test.cjs scripts/core836/existing-profile-key.test.cjs scripts/core836/signal-accounts.test.cjs scripts/core836/captcha-relay.test.cjs
+          node --test scripts/history-dispatch.test.cjs scripts/backtranslation-switches.test.cjs scripts/startup-keyboard.test.cjs scripts/translation-queue.test.cjs scripts/translate-core.test.cjs
+          python scripts/core836/test_package_candidate.py
+          python scripts/core836/check-baseline-routes.py
+          node scripts/core836/check-wired-modules.cjs
+          node scripts/core836/check-escape-language.cjs .build/core-port/candidate/bundles/preload/main.js
+          node scripts/core836/check-translation-renderer.cjs .build/core-port/candidate/bundles/preload/main.js
+          python scripts/core836/desktop_tools_port.py .build/desktop-check.cjs
+          node scripts/core836/check-desktop-tools.cjs .build/desktop-check.cjs
+
+  package:
+    needs: shell
+    if: success() && github.ref == 'refs/heads/upgrade/signal-desktop-8.39.3-stable'
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/checkout@v4
+        with:
+          ref: 9915aa5b18c20661e57eaa914b3f0bbda5064879
+          persist-credentials: false
+          path: .upstream-inputs
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+      - run: python scripts/core836/official_input.py
+      - run: python scripts/core836/stage.py .build/official-app
+      - run: python scripts/core836/port-renderer.py
+      - run: python scripts/core836/port-host.py
+      - name: Stage application from the tested commit
+        run: python scripts/core836/assemble-smoke.py
+      - name: Build candidate, extract installer, verify shipped bytes and source snapshot
+        id: packaged
+        run: python scripts/core836/package-candidate.py --source
+      - name: Exercise child translations through the installed app before delivery
+        env:
+          HAITUO_NATIVE_GATE: child-translation
+        run: node scripts/core836/boot-smoke.cjs
+      - name: Start shipped app and open five fresh embedded Signal accounts
+        env:
+          HAITUO_NATIVE_GATE: signal
+        run: node scripts/core836/boot-smoke.cjs
+      - name: Verify shipped WhatsApp independently
+        if: ${{ !cancelled() && steps.packaged.outcome == 'success' }}
+        env:
+          HAITUO_NATIVE_GATE: whatsapp
+        run: node scripts/core836/boot-smoke.cjs
+
+      - name: Stage verified installers and matching sources
+        if: success() && github.ref == 'refs/heads/upgrade/signal-desktop-8.39.3-stable'
+        shell: bash
+        run: |
+          cd .build/core836-final
+          python - <<'PY'
+          import hashlib,json,pathlib,os
+          m=json.loads(pathlib.Path('candidate.json').read_bytes())
+          assert m['commit']==os.environ['GITHUB_SHA'] and m['version']=='1.9.13'
+          assert m['shippedRuntime']['arch']=={'macos':'arm64','windows':'x64'}[m['target']]
+          for name,sha in [(m['installer'],m['sha256']),(m['source']['name'],m['source']['sha256'])]:
+              assert hashlib.file_digest(open(name,'rb'),'sha256').hexdigest()==sha
+              print(name,sha)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Haituo-1.9.13-packaged-${{ runner.os }}-${{ github.sha }}
+          path: |
+            .build/core836-final/*.dmg
+            .build/core836-final/*.exe
+            .build/core836-final/*.zip
+            .build/core836-final/candidate.json
+          include-hidden-files: true
+          if-no-files-found: error
+          compression-level: 0
+  upgrade189_mac:
+    name: In-place upgrade from shipped 1.8.9 (macos-15)
+    needs: package
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps: &upgrade189_steps
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+      - uses: actions/download-artifact@v4
+        with:
+          name: Haituo-1.9.13-packaged-${{ runner.os }}-${{ github.sha }}
+          path: .build/core836-final
+      - uses: actions/download-artifact@v4
+        with:
+          name: Haituo-1.8.9-candidate-${{ runner.os }}-7f13b8d0c8f7af604273aecdba018d92189bcbe5
+          run-id: 47606876444
+          github-token: ${{ github.token }}
+          path: .build/old185
+      - run: node --test scripts/core836/upgrade-log-witness.test.cjs
+      - name: Install 1.8.9 then overwrite with candidate and verify persisted settings
+        env:
+          HAITUO_UPGRADE_FROM: 1.8.9
+        run: node scripts/core836/overwrite-185.cjs
+  upgrade189_win:
+    name: In-place upgrade from shipped 1.8.9 (windows-2022)
+    needs: package
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps: *upgrade189_steps
+  upgrade_mac:
+    name: In-place upgrade from shipped 1.8.5 (macos-15)
+    needs: package
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps: &upgrade_steps
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+      - uses: actions/download-artifact@v4
+        with:
+          name: Haituo-1.9.13-packaged-${{ runner.os }}-${{ github.sha }}
+          path: .build/core836-final
+      - uses: actions/download-artifact@v4
+        with:
+          name: Haituo-1.8.5-candidate-${{ runner.os }}-895e52437a9da85473129561215f3c1f583fb134
+          run-id: 47207348483
+          github-token: ${{ github.token }}
+          path: .build/old185
+      - run: node --test scripts/core836/upgrade-log-witness.test.cjs
+      - name: Install 1.8.5 then overwrite with candidate and verify persisted settings
+        run: node scripts/core836/overwrite-185.cjs
+  upgrade_win:
+    name: In-place upgrade from shipped 1.8.5 (windows-2022)
+    needs: package
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps: *upgrade_steps
+  verified_mac:
+    needs: [upgrade_mac, upgrade189_mac]
+    runs-on: macos-15
+    steps: &verified_steps
+      - uses: actions/download-artifact@v4
+        with:
+          name: Haituo-1.9.13-packaged-${{ runner.os }}-${{ github.sha }}
+          path: .build/core836-final
+      - name: Supply native-tested candidate installer and matching source (no website publication)
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Haituo-1.9.13-candidate-${{ runner.os }}-${{ github.sha }}
+          path: |
+            .build/core836-final/*.dmg
+            .build/core836-final/*.exe
+            .build/core836-final/*.zip
+            .build/core836-final/candidate.json
+          include-hidden-files: true
+          if-no-files-found: error
+          compression-level: 0
+  verified_win:
+    needs: [upgrade_win, upgrade189_win]
+    runs-on: windows-2022
+    steps: *verified_steps

@@ -1,8 +1,8 @@
 {
   "base": "acba10a49ebf7039f22a631a29417d5ff8862da8",
-  "signal": "8.39.2",
+  "signal": "8.39.3",
   "anchorBase": "8.39.2",
-  "officialCommit": "d2b3eb68125c5df35a41ca112a5f3bd31bbf7ac0",
+  "officialCommit": "1b0f205b9acb6282e16eaaca960da6d01c88fbf5",
   "libsignal": "0.109.3",
   "electron": "45.8.2",
   "upstream": {
@@ -155,16 +155,16 @@
       "d7709b5b950ba442c02f47b062e46dbc95ff35c4a68a2aa009146be9aa03992a"
     ],
     "config/default.json": [
-      4970,
-      "ed3688e001b59d54a308dc986f67c4b49bade1c727f2bcb5172b09e258c91bf6"
-    ],
-    "config/production.json": [
-      2264,
-      "6e02c0cefeec71933a4947761872516ed65bd9ef8966749545feed40e48070df"
+      4938,
+      "df16b59a043ac47c39b8d21cbc35cbe10459d8801dcc628df12d53491f46a869"
     ],
     "config/local-production.json": [
       64,
-      "1435b8b506894fd52b7780c4907345bd033f2375856a518f86b5ca92b57c38f0"
+      "1626ff80a45bf741afeb4afd73bcc825a5d24f386be3fcd1f7082c64d5ef1f86"
+    ],
+    "config/production.json": [
+      2243,
+      "ecca3abbc682fc7bfc04eb31713c4915bb546ab3ef3eb3bb6dcc06d0c78f29d4"
     ]
   },
   "sealed": {
@@ -209,13 +209,17 @@
   },
   "platformArchives": {
     "windows": {
-      "file": "signal-desktop-win-x64-8.39.2.exe",
-      "url": "https://updates.signal.org/desktop/signal-desktop-win-x64-8.39.2.exe",
-      "bytes": 144047192,
-      "sha256": "39aa08e60c9050130843b930108b3ffd0f781c0b7f61e965c6ada826e1ce7ea0",
-      "sha512_b64": "PqeP1kXnc9V/n1zeR2fUDK+aJDeCug/5XMMRpIYRrPuaM98+BP3fwCv9MFRWS6v1yOeS7TQlTgKZ9FKYhSIvGg==",
-      "asarSha256": "3fc61cc37de7c6f486f7327015cc61abe6393fa1351e2899e7b768ef72a5aa63",
+      "file": "signal-desktop-win-x64-8.39.3.exe",
+      "url": "https://updates.signal.org/desktop/signal-desktop-win-x64-8.39.3.exe",
+      "bytes": 144047768,
+      "sha256": "d516a22491f36f16502e028c65f81f31e2a5d5eb6fc5225548c92088f95b5440",
+      "sha512_b64": "9jGh8UoJ8/fDXHJDomme2Fo5ZHecsyoDJaCO5hllftzOnWA0O5e4WucVct5EFHehIXNZsxQoGEIJu/GhMgNlJw==",
+      "asarSha256": "d11b18397c7d2663685b46b1731dc7b22242c559d75121177d93d260a4988b07",
       "unpacked": {
+        "build/icons/win/icon.ico": [
+          192369,
+          "472c761d6f7f8d7c3a78f14a8fe0b33477a4d9be1b3c8b6f96420724d250c47d"
+        ],
         "node_modules/@indutny/simple-windows-notifications/prebuilds/win32-x64/@indutny+simple-windows-notifications.node": [
           210864,
           "dca44a5004c42da4cffd64d6846f8a062685cc4be776af5960b8b72f963ec234"
@@ -234,62 +238,58 @@
         ],
         "node_modules/@signalapp/windows-ucv/build/Release/windows-ucv.node": [
           228784,
-          "4130b563d996051a24612e0a61a91e94966be6836083f077010797b363f03d50"
-        ],
-        "build/icons/win/icon.ico": [
-          192369,
-          "472c761d6f7f8d7c3a78f14a8fe0b33477a4d9be1b3c8b6f96420724d250c47d"
-        ]
-      },
-      "overrides": {}
-    },
-    "macos": {
-      "file": "signal-desktop-mac-arm64-8.39.2.zip",
-      "url": "https://updates.signal.org/desktop/signal-desktop-mac-arm64-8.39.2.zip",
-      "bytes": 145490447,
-      "sha256": "3f439df10982b3f584f6c5c9e2633f29614847994fd5b8dff8a213ca70699e54",
-      "sha512_b64": "H14fjjpLx1iz2eSEjPlGwSAwXKnaKnGtOHG4pWLtNfbrF+Qnsc3gnT9dNrmxRr4s7VcvnUAdyVTFrhp/6V4ZSw==",
-      "asarSha256": "40092cd04409df626fa957f44f1748659076e60df4e84015e8de9aa38c313119",
-      "unpacked": {
-        "node_modules/@indutny/mac-screen-share/prebuilds/darwin-arm64/@indutny+mac-screen-share.node": [
-          131072,
-          "fd2b09ee2cf3c1dbf57566f38da4e11a0a44f594f4cc9f4f6b045d5cc4e805c5"
-        ],
-        "node_modules/@signalapp/clonefile/build/Release/clonefile.node": [
-          81920,
-          "bc40cc3a78844fb2d03009ac1936fa1449fa28b12f21878668f9e0c5e43993e5"
-        ],
-        "node_modules/@signalapp/libsignal-client-darwin/prebuilds/darwin-arm64/@signalapp+libsignal-client.node": [
-          16105472,
-          "da125f982ace1fd3071a980fca2dd72d750975a575ab056cdecef1e4efe81856"
-        ],
-        "node_modules/@signalapp/mute-state-change/build/Release/mute-state-change.node": [
-          98304,
-          "30148511921e7f05f657cdfbe72619ea9bacce5be0cf068e28bd57acab46236a"
-        ],
-        "node_modules/@signalapp/ringrtc/build/darwin/libringrtc-arm64.node": [
-          11862016,
-          "0ee6e88698fa160a6304a19d82d57b365a13b2fb3069fe6cbafba0cad935f0a7"
-        ],
-        "node_modules/@signalapp/sqlcipher/prebuilds/darwin-arm64/@signalapp+sqlcipher.node": [
-          2015232,
-          "46edebff0882f2dc6e8ba43e141e4650bab2668c3749b3d06b21bbb163f1589f"
-        ],
-        "node_modules/fs-xattr/build/Release/xattr.node": [
-          114688,
-          "fa0e9e416f12a550a093d789ca883fd6d336583bb04ceb74f9607918bc6a001b"
+          "6a57d51c178101015f98b379b464dcaff2c75bfe6585eec1d1000409be9d7ce1"
         ]
       },
       "overrides": {
         "config/default.json": [
-          4938,
-          "df16b59a043ac47c39b8d21cbc35cbe10459d8801dcc628df12d53491f46a869"
+          4970,
+          "ed3688e001b59d54a308dc986f67c4b49bade1c727f2bcb5172b09e258c91bf6"
         ],
         "config/production.json": [
-          2243,
-          "ecca3abbc682fc7bfc04eb31713c4915bb546ab3ef3eb3bb6dcc06d0c78f29d4"
+          2264,
+          "6e02c0cefeec71933a4947761872516ed65bd9ef8966749545feed40e48070df"
         ]
       }
+    },
+    "macos": {
+      "file": "signal-desktop-mac-arm64-8.39.3.zip",
+      "url": "https://updates.signal.org/desktop/signal-desktop-mac-arm64-8.39.3.zip",
+      "bytes": 145490447,
+      "sha256": "e5becc905ee2072bdbe8150a175865575126d6337eadecbb4ca5deaa0238d9f0",
+      "sha512_b64": "Yf7YjjCWMbK9WXiP1+q7to7sHjCNyMX54p84cR3xHD+xe3E70qCN4onPbve9HXjUpIuKIvLl0hbA9SzgxzYCGQ==",
+      "asarSha256": "389759b4e15ece684c8ad0106c7f88e1505f19acaa7af92fa921010926f557b0",
+      "unpacked": {
+        "node_modules/@indutny/mac-screen-share/prebuilds/darwin-arm64/@indutny+mac-screen-share.node": [
+          131072,
+          "cd5687e44597b587c188209d59769083d6a55bf353a3342f663aab73dbafff6c"
+        ],
+        "node_modules/@signalapp/clonefile/build/Release/clonefile.node": [
+          81920,
+          "569c3660bac3c3e509ef9a4113e90c5b9131998442b3d4932ba15e517533e576"
+        ],
+        "node_modules/@signalapp/libsignal-client-darwin/prebuilds/darwin-arm64/@signalapp+libsignal-client.node": [
+          16105472,
+          "fc0c092f63af7f43f80ed99127e038f794902decce24c3b908a7b23cc9d3bfa5"
+        ],
+        "node_modules/@signalapp/mute-state-change/build/Release/mute-state-change.node": [
+          98304,
+          "e20297eed9ee32aba78880f795b2f1b53b0ce908aee91d5eb03973ce17a783b8"
+        ],
+        "node_modules/@signalapp/ringrtc/build/darwin/libringrtc-arm64.node": [
+          11862016,
+          "26216baf00285867015f4dbc5a49c244a8c22ac7646bb7e00d99de5007b470fd"
+        ],
+        "node_modules/@signalapp/sqlcipher/prebuilds/darwin-arm64/@signalapp+sqlcipher.node": [
+          2015232,
+          "37f7fb4b059480ea50475e8b2d4848f5bad71359a118fc6bb5dffd260c5107ed"
+        ],
+        "node_modules/fs-xattr/build/Release/xattr.node": [
+          114688,
+          "83e5b64ecbba8f8ec9248bb4237a9497e30975d9e23dbb9bf61c6a0c2fe61aed"
+        ]
+      },
+      "overrides": {}
     }
   }
 }
