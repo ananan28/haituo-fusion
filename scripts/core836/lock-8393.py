@@ -16,4 +16,4 @@ for platform,artifact,arch in [('macos','macOS','mac-arm64'),('windows','Windows
     if platform=='macos':lock['upstream']=bundles
     assert set(bundles)==set(lock['upstream'])
     lock['platformArchives'][platform]=dict(file=name,url=v['url'],bytes=v['bytes'],sha256=v['archiveSHA256'],sha512_b64=v['archiveSHA512'],asarSha256=v['asarSHA256'],unpacked=i['unpacked'],overrides={k:v for k,v in bundles.items() if v!=lock['upstream'][k]})
-path.write_text(json.dumps(lock,indent=2)+'\n')
+path.write_bytes((json.dumps(lock,indent=2)+'\n').encode('utf-8'))
