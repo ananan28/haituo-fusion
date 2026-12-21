@@ -8,6 +8,16 @@ const SCHEMES=new Set(['attachment','asset','emoji']);
 function canWrite(url,method){
  return method==='PUT'&&url.protocol==='attachment:'&&url.host==='v2'&&url.pathname==='/'&&!url.username&&!url.password;
 }
+// Signal waits for partial-file cleanup before publishing a received image.
+// Only forward Signal-generated names to the owning official protocol handler.
+function canClean(url,method){
+ if(method!=='DELETE'||url.protocol!=='attachment:'||url.host!=='v2'||url.username||url.password||url.hash)return false;
+ const kind=url.searchParams.get('disposition');
+ if(url.search!=='?disposition='+kind)return false;
+ const match=/^\/(?:([0-9a-f]{2})\/)?([0-9a-f]{64})$/.exec(url.pathname);
+ if(!match||match[1]&&!match[2].startsWith(match[1]))return false;
+ return kind==='download'||(kind==='attachment'&&!!match[1]);
+}
 function createRegistry(){
  const handlers=new Map();
  return {handlers,handle(protocol,scheme,handler){if(!SCHEMES.has(scheme))throw Error('Unsupported media scheme');const result=protocol.handle(scheme,handler);handlers.set(scheme,handler);return result;}};
@@ -36,7 +46,7 @@ function serve(endpoint,handlers){
     if(streams.has(id)||streams.size>=128)throw Error('Media request limit');
     const url=new URL(message.url),scheme=url.protocol.slice(0,-1),handler=handlers.get(scheme);
     const writing=canWrite(url,message.method);
-    if(!SCHEMES.has(scheme)||!handler||(!writing&&!['GET','HEAD'].includes(message.method)))throw Error('Invalid media request');
+    if(!SCHEMES.has(scheme)||!handler||(!writing&&!canClean(url,message.method)&&!['GET','HEAD'].includes(message.method)))throw Error('Invalid media request');
     const state={abort:new AbortController(),reader:null};streams.set(id,state);
     const options={method:message.method,headers:message.headers,signal:state.abort.signal};
     if(writing){
@@ -113,6 +123,7 @@ function install(session,child){
  for(const scheme of SCHEMES)session.protocol.handle(scheme,request=>new Promise((resolve,reject)=>{
   if(disposed||request.signal?.aborted)return reject(Error('Media request cancelled'));
   const id=randomUUID(),state={resolve,reject,method:request.method,signal:request.signal};
+  if(request.method==='DELETE'&&(scheme!=='attachment'||!canClean(new URL(request.url),request.method)))return reject(Error('Invalid attachment cleanup'));
   if(request.method==='PUT'){
    if(scheme!=='attachment'||!canWrite(new URL(request.url),request.method)||!request.body)return reject(Error('Invalid attachment upload'));
    state.source=request.body.getReader();

@@ -51,3 +51,43 @@ test('upload read failure propagates and another draft still works',async()=>{
   assert.equal(await (await handler(put('ok'))).text(),'ok');
  }finally{x.close()}
 });
+
+const fs=require('node:fs'),vm=require('node:vm');
+const renderer=require('node:path').join(__dirname,'../.build/core-port/candidate/bundles/preload/main.js');
+test('Signal incoming download cleans the partial file before updating the bubble',{skip:!fs.existsSync(renderer)},async()=>{
+ const source=fs.readFileSync(renderer,'utf8');
+ const part=(left,right)=>{const i=source.indexOf(left),j=source.indexOf(right,i);assert(i>0&&j>i);return source.slice(i,j)};
+ const removed=[],updates=[];
+ const x=fixture({attachment:req=>{
+  assert.equal(req.method,'DELETE');removed.push(req.url);return new Response(null,{status:204});
+ }});
+ try{
+  const env={URL,fetch:(url,opts)=>x.registered.get('attachment')(new Request(url,opts)),
+   VMt:()=>'',Gs:()=>false,a:{qn:()=>false,fr:()=>false},window:{reduxStore:{getState:()=>({lightbox:{}})}},
+   RP:async(id,data)=>updates.push(data),JMt:fn=>fn,AA:{Default:1},$h:async()=>null,
+   qMt:(o,keys)=>Object.fromEntries(Object.entries(o).filter(([k])=>!keys.includes(k))),
+   JNt:()=>true};
+  const remove=vm.runInNewContext('('+part('lg=e=>async t=>{let n=new URL(`attachment://v2/`)', ',Lme=lg(').slice(3)+')',env);
+  const run=vm.runInNewContext('('+part('async function UMt(','async function WMt(')+')',env);
+  const file='e'.repeat(64);
+  const dependencies={downloadAttachment:async()=>({path:'image',pending:false}),processNewAttachment:async a=>a,deleteDownloadFile:remove('download')};
+  await run({job:{messageId:'one',attachmentType:'attachment',attachment:{downloadPath:file,size:476*1024}},dependencies,abortSignal:new AbortController().signal});
+  assert.deepEqual(removed,['attachment://v2/'+file+'?disposition=download']);
+  assert.equal(updates.length,2);assert.equal(updates[0].pending,true);
+  assert.equal(updates[1].path,'image');assert.equal(updates[1].downloadPath,undefined);
+ }finally{x.close()}
+});
+test('cleanup is scoped to the current backend and generated media names',async()=>{
+ const removed=[];
+ const one=fixture({attachment:r=>{removed.push(r.url);return new Response(null,{status:204})}});
+ const two=fixture({attachment:()=>{throw Error('wrong account')}});
+ try{
+  const name='a'.repeat(64);
+  const clean=path=>one.registered.get('attachment')(new Request('attachment://v2/'+path,{method:'DELETE'}));
+  for(const path of ['?disposition=download','settings.json?disposition=download',name+'?disposition=avatarData',name+'?disposition=download&disposition=attachment','ab/'+name+'?disposition=attachment']){
+   await assert.rejects(clean(path));
+  }
+  assert.equal((await clean('aa/'+name+'?disposition=attachment')).status,204);
+  assert.equal(removed.length,1);
+ }finally{one.close();two.close()}
+});

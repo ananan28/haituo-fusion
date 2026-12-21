@@ -26,11 +26,18 @@ app.whenReady().then(async()=>{
  const child=require('node:child_process').spawn(process.execPath,['-e',`
   const media=require('./src/app/js/haituo-signal-media.js');
   media.serve(process,new Map([['attachment',async req=>{
+   if(req.method==='DELETE'&&new URL(req.url).searchParams.get('disposition')==='download')
+    return new Response(null,{status:204,headers:{'access-control-allow-origin':'*'}});
+   if(req.method==='GET'&&new URL(req.url).pathname==='/test'){
+    const data=Buffer.alloc(476*1024);
+    require('node:fs').readFileSync(process.env.TEST_PNG).copy(data);
+    return new Response(data,{headers:{'content-type':'image/png','content-length':String(data.length),'access-control-allow-origin':'*'}});
+   }
    if(req.method!=='PUT'||new URL(req.url).searchParams.get('disposition')!=='draft')return new Response(null,{status:400});
    const bytes=await req.arrayBuffer();
    return new Response(bytes,{headers:{'access-control-allow-origin':'*'}});
   }]]));
- `],{serialization:'advanced',stdio:['ignore','inherit','inherit','ipc'],env:{...process.env,ELECTRON_RUN_AS_NODE:'1'}});
+ `],{serialization:'advanced',stdio:['ignore','inherit','inherit','ipc'],env:{...process.env,ELECTRON_RUN_AS_NODE:'1',TEST_PNG:png}});
  const bridge=media.install(w.session,child);
  const page=path.join(dir,'test.html');fs.writeFileSync(page,'<body style="margin:0"><div id="main" style="height:250px"></div><input type=file multiple></body>');await win.loadFile(page);
  await w.executeJavaScript(`
@@ -67,6 +74,16 @@ app.whenReady().then(async()=>{
  assert.deepEqual(other,[2,'fixture','image/png','照片.png',true,1]);
  dev.detach();
  try{
+  const received=await w.executeJavaScript(`(async()=>{
+   const url='attachment://v2/test?disposition=attachment&size=487424';
+   const cleanup=await fetch('attachment://v2/'+'a'.repeat(64)+'?disposition=download',{method:'DELETE'});
+   if(cleanup.status!==204)throw Error('cleanup failed');
+   const img=new Image();img.src=url;await img.decode();
+   const response=await fetch(url);
+   return [img.naturalWidth,img.naturalHeight,(await response.arrayBuffer()).byteLength];
+  })()`);
+  assert.deepEqual(received,[1,1,476*1024]);
+  console.log('Incoming 476 KiB image: full body and preview passed');
   const size=await w.executeJavaScript(`(async()=>{
    const f=document.querySelector('input').files[1],pic=new Uint8Array(await f.arrayBuffer());
    const body=new ReadableStream({start(controller){controller.enqueue(pic);controller.close()}});
