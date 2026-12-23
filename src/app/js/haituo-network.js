@@ -20,7 +20,9 @@ async function requestJSON(fetcher, url, init, timeout, sleep = ms => new Promis
       const response = await fetcher(url, { ...init, signal: controller.signal });
       if (!response.ok) {
         const status = response.status;
-        retryAfter = Math.min(status === 429 ? 60000 : 3000, Math.max(0, Number(response.headers?.get('retry-after')) * 1000 || 0));
+        const hint=String(response.headers?.get('retry-after')||'').trim();
+        const wait=/^\d+(?:\.\d+)?$/.test(hint)?Number(hint)*1000:Date.parse(hint)-Date.now();
+        retryAfter = Math.min(status===429?60000:3000,Math.max(0,wait||0));
         let code = '';
         try {
           const body = await response.json();

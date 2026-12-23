@@ -232,11 +232,11 @@ function haituoSyncOutgoingControls() {
     if (send) send.textContent = "直接发送";
 }
 
-async function refreshSettings() {
+async function refreshSettings(skipUnchanged=false) {
     try {
         const wasHidden = !!settings.hideTranslationBox;
         const e = await ipcRenderer.invoke("caisheng:get-translation-config");
-        if (e?.__v < settings.__v) return;
+        if (e?.__v < settings.__v || (skipUnchanged && Number.isSafeInteger(e?.__v) && e.__v===settings.__v)) return;
         e && "object" == typeof e && (settings = {
             ...settings,
             ...e, ...haituoPendingValues()
@@ -427,7 +427,7 @@ document.addEventListener("paste", event => {
 let telegramChineseApplied = !1;
 
 function localizeTelegramLogin() {
-    if (!isTelegram() || !document.documentElement) return;
+    if (!isTelegram() || !document.documentElement || document.querySelector('.chatlist-chat,.bubbles .bubble')) return;
     document.documentElement.lang = "zh-CN";
     const chineseLink = [ ...document.querySelectorAll("button,a,[role=button]") ].find(e => /使用简体中文继续/.test(String(e.textContent || "")));
     if (chineseLink && !telegramChineseApplied) {
@@ -443,7 +443,8 @@ function localizeTelegramLogin() {
 
 localizeTelegramLogin(), document.addEventListener("DOMContentLoaded", localizeTelegramLogin, {
     once: !0
-}), setInterval(localizeTelegramLogin, 1e3);
+});
+if(isTelegram())setInterval(localizeTelegramLogin, 1e3);
 
 function read(e) {
     return (e instanceof HTMLInputElement || e instanceof HTMLTextAreaElement ? e.value : e.innerText).replace(/\u00a0/g, " ").replace(/[\u200b-\u200d\ufeff]/g, "");
@@ -1509,6 +1510,8 @@ function getWhatsAppUnreadCount() {
     let directCount = 0;
     for (const e of document.querySelectorAll('button,[role="button"],[aria-label],[data-testid],[data-icon]')) {
         if (!(e instanceof HTMLElement)) continue;
+        const label=e.getAttribute("aria-label")||"";
+        if(!/未读|unread/iu.test(label) && !/未读|unread/iu.test(e.textContent||""))continue;
         const text = String(e.innerText || e.textContent || "").replace(/\s+/gu, " ").trim(), rect = e.getBoundingClientRect();
         if (!text || rect.width <= 0 || rect.height <= 0 || rect.width > 180 || rect.height > 70) continue;
         const labelMatch = text.match(/^(?:未读|Unread)\s*(\d{1,4})$/iu) || String(e.getAttribute("aria-label") || "").match(/(?:未读|unread)[^\d]*(\d{1,4})/iu);
@@ -1586,32 +1589,63 @@ function webPlatformLabel() {
     return isTelegram() ? "Telegram" : "WhatsApp";
 }
 
-function reportWhatsAppUnreadRealtime() {
-    if (!(isWhatsApp() || isTelegram())) return;
-    clearTimeout(unreadObserverTimer), unreadObserverTimer = setTimeout(() => {
-        const count = isTelegram() ? getTelegramUnreadCount() : getWhatsAppUnreadCount(), loaded = !!document.querySelector("#pane-side,[aria-label*='WhatsApp'],[data-testid='chat-list'],.chatlist,.chatlist-container");
-        zeroUnreadScans = count === 0 && loaded ? zeroUnreadScans + 1 : 0;
-        const increased = lastUnreadCount !== null && count > lastUnreadCount;
-        if (count > 0) document.title = `(${count}) ${webPlatformLabel()}`;
-        ipcRenderer.sendToHost("caisheng:unread-count", {
-            noticeRoute:haituoNoticeRoute(increased),count,
-            increased,
-            incomingChanged: !1,
-            authoritative: !0,
-            stableZero: loaded && zeroUnreadScans >= 2,
-            archivedExcluded: isWhatsAppArchivedSurface()
-        });
-        const workspaceId = process.argv.find(e => e.startsWith("--caisheng-web-workspace="))?.slice("--caisheng-web-workspace=".length);
-        workspaceId && ipcRenderer.send("caisheng:web-unread-direct", { id: workspaceId, count, increased, authoritative: !0, stableZero: loaded && zeroUnreadScans >= 2, archivedExcluded: isWhatsAppArchivedSurface() });
-        lastUnreadCount = count;
-    }, 600);
+// Native notification callbacks stay immediate. DOM changes share one leading
+// timer per guest so continuous mutations cannot postpone delivery indefinitely.
+let haituoLastUnreadReport,haituoLastUnreadCheck=0,haituoLastUnreadSent=0;
+function haituoCheckUnread() {
+    const now=Date.now();
+    const tg=isTelegram(),count=tg?getTelegramUnreadCount():getWhatsAppUnreadCount();
+    const loaded=!!document.querySelector("#pane-side,[aria-label*='WhatsApp'],[data-testid='chat-list'],.chatlist,.chatlist-container");
+    const incomingKey=tg?getTelegramIncomingKey():getWhatsAppIncomingKey();
+    const unreadKey=tg?getTelegramUnreadKey():getWhatsAppUnreadKey();
+    const incomingChanged=!!(incomingReady && ((incomingKey && incomingKey!==lastIncomingKey)||(unreadKey && unreadKey!==lastUnreadKey)));
+    const increased=(lastUnreadCount!==null && count>lastUnreadCount)||(incomingChanged && now-lastNativeNotificationAt>2500);
+    const archivedExcluded=isWhatsAppArchivedSurface();
+    zeroUnreadScans=count===0 && loaded && !increased && !incomingChanged && now-lastNativeNotificationAt>6000 ? Math.min(2,zeroUnreadScans+1) : 0;
+    const stableZero=zeroUnreadScans>=2;
+    if(count>0){
+        const title='('+count+') '+webPlatformLabel();
+        if(document.title!==title)document.title=title;
+    }
+    const signature=[count,stableZero,archivedExcluded,loaded].join(':');
+    haituoLastUnreadCheck=now;
+    if(increased||incomingChanged||signature!==haituoLastUnreadReport||now-haituoLastUnreadSent>=30000){
+        const payload={count,increased,incomingChanged,authoritative:true,stableZero,archivedExcluded};
+        ipcRenderer.sendToHost("caisheng:unread-count",{...payload,noticeRoute:haituoNoticeRoute(increased||incomingChanged)});
+        const id=process.argv.find(e=>e.startsWith("--caisheng-web-workspace="))?.slice("--caisheng-web-workspace=".length);
+        if(id)ipcRenderer.send("caisheng:web-unread-direct",{...payload,id});
+        haituoLastUnreadReport=signature;
+        haituoLastUnreadSent=now;
+    }else if([...haituoNotices.values()].some(v=>!v.key && v.pendingUntil>=now)){
+        haituoNoticeRoute(false);
+    }
+    lastUnreadCount=count;
+    if(incomingKey)lastIncomingKey=incomingKey;
+    if(unreadKey)lastUnreadKey=unreadKey;
+    incomingReady=true;
+    if(zeroUnreadScans===1)reportWhatsAppUnreadRealtime();
 }
-
+function reportWhatsAppUnreadRealtime() {
+    if(unreadObserverTimer || !(isWhatsApp()||isTelegram()))return;
+    unreadObserverTimer=setTimeout(()=>{
+        unreadObserverTimer=0;
+        haituoCheckUnread();
+    },250);
+}
 function installWhatsAppUnreadObserver() {
     if ((!isWhatsApp() && !isTelegram()) || window.__haituoUnreadObserverInstalled || !document.body) return;
-    window.__haituoUnreadObserverInstalled = !0;
-    const observer = new MutationObserver(reportWhatsAppUnreadRealtime);
-    observer.observe(document.body, { subtree: !0, childList: !0 });
+    window.__haituoUnreadObserverInstalled = true;
+    const observer = new MutationObserver(records=>{
+        if(unreadObserverTimer)return;
+        for(const record of records){
+            const node=record.target.nodeType===1?record.target:record.target.parentElement;
+            if(node?.closest?.('#haituo-whatsapp-translator,.haituo-wa-message-translation,.haituo-wa-translation-error,#haituo-backtranslation-preview,style'))continue;
+            if(record.type==='attributes'&&!node?.closest?.('#pane-side,.chatlist,.chatlist-container,[data-testid="chat-list"],[aria-label*="unread" i],[aria-label*="未读"]'))continue;
+            reportWhatsAppUnreadRealtime();break;
+        }
+    });
+    observer.observe(document.body,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['aria-label','data-icon','data-testid','data-mid','data-id','class']});
+    if(document.querySelector('title'))observer.observe(document.querySelector('title'),{childList:true,characterData:true,subtree:true});
     reportWhatsAppUnreadRealtime();
 }
 
@@ -1716,25 +1750,20 @@ document.addEventListener("keydown", e => {
         spaces = t - spaceAt < 1200 ? spaces + 1 : 1, spaceAt = t, spaces >= 3 && (spaces = 0, 
         e.preventDefault(), e.stopImmediatePropagation(), run(false, composerFrom(e.target), "space"));
     }
-}, !0), refreshSettings(), setInterval(() => {
-    const domCount = isTelegram() ? getTelegramUnreadCount() : getWhatsAppUnreadCount();
-    if (domCount > 0) {
-        const expectedTitle = `(${domCount}) ${webPlatformLabel()}`;
-        document.title !== expectedTitle && (document.title = expectedTitle), ipcRenderer.sendToHost("caisheng:unread-count", { noticeRoute:haituoNoticeRoute(lastUnreadCount!==null&&domCount>lastUnreadCount), count: domCount, increased: lastUnreadCount !== null && domCount > lastUnreadCount, incomingChanged: !1, authoritative: !0, stableZero: !1 });
-    }
-    const t = domCount, incomingKey = isTelegram() ? getTelegramIncomingKey() : getWhatsAppIncomingKey(), unreadKey = isTelegram() ? getTelegramUnreadKey() : getWhatsAppUnreadKey();
-        const incomingChanged = incomingReady && (incomingKey && incomingKey !== lastIncomingKey || unreadKey && unreadKey !== lastUnreadKey);
-        const e = lastUnreadCount !== null && t > lastUnreadCount || incomingChanged && Date.now() - lastNativeNotificationAt > 2500;
-        zeroUnreadScans = t === 0 && !e && !incomingChanged && Date.now() - lastNativeNotificationAt > 6000 ? zeroUnreadScans + 1 : 0;
-        ipcRenderer.sendToHost("caisheng:unread-count", {
-            noticeRoute:haituoNoticeRoute(e||incomingChanged),count: t,
-            increased: e,
-            incomingChanged,
-            authoritative: !0,
-            stableZero: !1,
-            archivedExcluded: isWhatsAppArchivedSurface()
-    }), lastUnreadCount = t, incomingKey && (lastIncomingKey = incomingKey), unreadKey && (lastUnreadKey = unreadKey), incomingReady = !0, refreshSettings();
-}, 1500);
+}, !0), refreshSettings();
+// Keep the immediate config push. Reconcile occasionally if the push was missed.
+let haituoRefreshInFlight=false;
+async function haituoReconcileSettings(){
+    if(haituoRefreshInFlight || haituoPendingSettings.size)return;
+    haituoRefreshInFlight=true;
+    try{await refreshSettings(true)}finally{haituoRefreshInFlight=false}
+}
+setInterval(haituoReconcileSettings,30000);
+setInterval(()=>{
+    if(Date.now()-haituoLastUnreadCheck>=6000 && !unreadObserverTimer)haituoCheckUnread();
+},1500);
+window.addEventListener('online',()=>{reportWhatsAppUnreadRealtime();haituoReconcileSettings()});
+window.addEventListener('focus',reportWhatsAppUnreadRealtime);
 
 // Own only the message text subtree: expanded text and translation share normal flow.
 function haituoWhatsAppTranslationMount(message, roots) {
@@ -1808,10 +1837,10 @@ function haituoRetryDelay(error,failures){
 function haituoInstallMessageScanner() {
     if (window.__haituoMessageScannerInstalled) return;
     window.__haituoMessageScannerInstalled = true;
-    let e,scrolling=false;
+    let e,scrolling=false,telegramScan=0;
     // Session-only renderer memo; no chat-ID parser or disk cache is involved.
     const sessionTranslations=new Map,accountScope=new URL(window.location.href).searchParams.get('haituoWorkspace')||'isolated-webview';
-    const memo=haituoBoundedMemo(sessionTranslations);
+    const memo=haituoBoundedMemo(sessionTranslations,2000,1024*1024);
     const messageContainer=()=>document.querySelector('#main [data-testid="conversation-panel-messages"]')||document.querySelector('#main');
     const conversationScope=()=>{const root=document.querySelector('#main'),header=root?.querySelector('header,[data-testid="conversation-header"]');return String(header?.querySelector('[title]')?.getAttribute('title')||header?.innerText||header?.textContent||'current-conversation').trim()};
     const sessionKey=(text,target,messageId)=>JSON.stringify([accountScope,conversationScope(),messageId,target,String(text).trim()]);
@@ -2031,7 +2060,7 @@ function haituoInstallMessageScanner() {
         const worker = async () => {
             while (queueIndex < queue.length) {
                 const item = queue[queueIndex++];
-                if(scrolling){if(item.policyEpoch===haituoTranslationPolicyEpoch&&haituoCurrentWebMessage(item))delete item.t.dataset.haituoTranslationPending;continue}
+                if(scrolling || globalThis.navigator?.onLine===false){if(item.policyEpoch===haituoTranslationPolicyEpoch&&haituoCurrentWebMessage(item))delete item.t.dataset.haituoTranslationPending;continue}
                 if(!haituoCurrentWebMessage(item)||item.policyEpoch!==haituoTranslationPolicyEpoch)continue;
                 if(item.conversation!==conversationScope()||!haituoMessageTranslationOn(item.e)){delete item.t.dataset.haituoTranslationPending;continue}
                 try {
@@ -2052,7 +2081,7 @@ function haituoInstallMessageScanner() {
                         const deadline=String(delay?Date.now()+delay:Infinity);
                         data.haituoTranslationRetryAt=deadline;
                         if(delay)setTimeout(()=>{
-                            if(data.haituoTranslationRetryAt===deadline && item.policyEpoch===haituoTranslationPolicyEpoch &&
+                            if(globalThis.navigator?.onLine!==false && data.haituoTranslationRetryAt===deadline && item.policyEpoch===haituoTranslationPolicyEpoch &&
                                 item.conversation===conversationScope() && haituoCurrentWebMessage(item))scan([item.e]);
                         },delay+10);
                     }
@@ -2072,7 +2101,8 @@ function haituoInstallMessageScanner() {
     window.addEventListener('haituo-translation-policy-change',()=>queueMicrotask(()=>scan()));
     // No animation-frame loop and no periodic WhatsApp full scan. Scroll only
     // schedules one trailing full pass; DOM mutations scan affected rows.
-    if(isTelegram())setInterval(scan,2000);
+    if(isTelegram())setInterval(scan,10000);
+    window.addEventListener('online',()=>scan());
     const settle=()=>{clearTimeout(e);e=setTimeout(()=>{scrolling=false;scan()},120)};
     document.addEventListener('scroll',()=>{if(isTelegram()){clearTimeout(e);e=setTimeout(scan,120);return}scrolling=true;settle()},true);
     document.addEventListener('wheel',()=>{if(isTelegram())return;scrolling=true;settle()}, {capture:true,passive:true});
@@ -2080,7 +2110,7 @@ function haituoInstallMessageScanner() {
     const reconcileComposer=()=>{const composer=findComposer();if(backTranslationComposer){if(backTranslationWasSent()||!composer||normalized(read(composer))!==normalized(backTranslationExpectedText))hideBackTranslation();else if(composer!==backTranslationComposer){backTranslationComposer=composer;activeComposer=composer;const text=backTranslationPreview?.textContent||'正在回译确认…';showBackTranslationText(text,text.startsWith('回译失败'))}}composer?syncPanel(composer):hidePanels()};
     new MutationObserver(records=>{
         if(records.every(record=>record.target instanceof Element&&record.target.closest('.haituo-wa-message-translation,.haituo-wa-translation-error,.haituo-voice-result,#haituo-whatsapp-translator,#haituo-backtranslation-preview')))return;
-        if(isTelegram()){clearTimeout(e);e=setTimeout(()=>{reconcileComposer();scan()},60);return}
+        if(isTelegram()){if(!telegramScan)telegramScan=setTimeout(()=>{telegramScan=0;reconcileComposer();scan()},60);return}
         if(records.some(r=>r.target.closest?.('#main header')))queueMicrotask(()=>scan());
         const nodes=new Set,container=messageContainer();
         for(const record of records){const target=record.target.nodeType===1?record.target:record.target.parentElement;const row=target?.closest('[data-id]');if(row&&container?.contains(row))nodes.add(row);for(const added of record.addedNodes||[]){if(added.nodeType!==1)continue;if(added.matches('[data-id]')&&container?.contains(added))nodes.add(added);for(const child of added.querySelectorAll('[data-id]'))if(container?.contains(child))nodes.add(child)}}

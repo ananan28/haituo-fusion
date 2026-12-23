@@ -208,6 +208,30 @@ def module():
             anchor=b'if ($u !== `signal-main`) return;'
             if bit.count(anchor)!=1:raise ValueError('unexpected settings publication')
             bit=bit.replace(anchor,anchor+b' latestSettings=config;')
+        if name=='HaituoWhatsAppSessionCache':
+            bit=b'''function htGuestCache(){
+ const sizes=new Map();let total=0;
+ // The host has three write paths (message, shared translation, chunk).
+ // Account-local O(1) eviction applies to all three without enumerating history.
+ return new Proxy(Object.create(null),{set(target,key,value){
+   total-=sizes.get(key)||0;sizes.delete(key);
+   const cost=String(key).length+String(value?.text||'').length+64;
+   if(cost>1048576){delete target[key];return true}
+   sizes.set(key,cost);total+=cost;target[key]=value;
+   while(sizes.size>2000||total>1048576){
+    const first=sizes.keys().next().value;
+    total-=sizes.get(first);sizes.delete(first);delete target[first];
+   }
+   return true;
+ }});
+}
+class HTAccountCache extends Map {
+ get(id){const hit=super.get(id);if(hit){super.delete(id);super.set(id,hit)}return hit}
+ set(id,cache){super.set(id,cache);if(this.size>32)super.delete(this.keys().next().value);return this}
+}
+'''+replace_one(bit,b'new Map',b'new HTAccountCache')
+        bit=bit.replace(b'const cache={};HaituoWhatsAppSessionCache.set(',b'const cache=htGuestCache();HaituoWhatsAppSessionCache.set(')
+        bit=bit.replace(b'else{const keys=Object.keys(r);for(const key of keys.slice(0,Math.max(0,keys.length-2000)))delete r[key]}',b'')
         pieces.append(bit)
     return b'\n'.join([b"""(function(deps){
 'use strict';

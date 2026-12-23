@@ -108,7 +108,7 @@ test('all four target language selectors include the same 20 codes',()=>{
 
 test('WhatsApp settings refresh preserves every selectable target language',async()=>{
   const web=fs.readFileSync(__dirname+'/../src/app/js/caisheng-webview-preload.js','utf8');
-  const start=web.indexOf('async function refreshSettings()'),end=web.indexOf('\nasync function saveSettings',start);
+  const start=web.indexOf('async function refreshSettings('),end=web.indexOf('\nasync function saveSettings',start);
   for(const target of ['zh-CN','en','ja','ko','es','fr','de','it','pt','ru','ar','th','vi','id','ms','hi','tr','nl','pl','uk']){
     const ctx={settings:{targetLanguage:'en'},ipcRenderer:{invoke:async()=>({targetLanguage:target})},haituoPendingValues:()=>({}),applyChatColor(){},applyTranslatorTheme(){},haituoSyncOutgoingControls(){}};
     vm.createContext(ctx);vm.runInContext(web.slice(start,end),ctx);await ctx.refreshSettings();assert.equal(ctx.settings.targetLanguage,target);

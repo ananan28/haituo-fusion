@@ -44,8 +44,7 @@ function historyEntries(pools){
  for(const item of entries)item.weight=item.model===entries[0].model?2:1;
  return entries;
 }
-async function reserveHistory(entries){
- for(;;){
+function claimHistory(entries){
   let best;
   if(historyCount<12)for(const item of entries){
    if((historyCooldown.get(item.id)||0)>Date.now())continue;
@@ -64,15 +63,27 @@ async function reserveHistory(entries){
    return item;
   }
   if(![...entries].some(item=>(historyCooldown.get(item.id)||0)<=Date.now()))return null;
-  await new Promise(resolve=>historyWaiters.add(resolve));
- }
+  return undefined;
+}
+function reserveHistory(entries){
+ const slot=claimHistory(entries);
+ if(slot!==undefined)return Promise.resolve(slot);
+ return new Promise(resolve=>historyWaiters.add({entries,resolve}));
 }
 function releaseHistory(id){
  const left=historyBusy.get(id)-1;
  if(left)historyBusy.set(id,left);else historyBusy.delete(id);
  historyCount--;
- for(const wake of historyWaiters)wake();
- historyWaiters.clear();
+ // Assign available slots before resolving waiters. Waking the entire queue
+ // for each completion causes quadratic work across many accounts.
+ for(const waiter of historyWaiters){
+  if(historyCount>=12)break;
+  const slot=claimHistory(waiter.entries);
+  if(slot===undefined)continue;
+  historyWaiters.delete(waiter);
+  waiter.resolve(slot);
+  if(slot)break;
+ }
 }
 async function runHistory(entries,request,translate){
  const remaining=new Set(entries),errors=[];
@@ -88,9 +99,11 @@ async function runHistory(entries,request,translate){
    return {...result,provider:entry.provider,pool:group};
   }catch(error){
    if(error?.code==='TRANSLATION_BAD_JSON'||/TRANSLATION_BAD_JSON/.test(String(error)))throw error;
-   if(error?.status===429||[401,402,403].includes(error?.status)){
-    const delay=error.status===429?Math.max(1000,Number(error.retryAfterMs)||5000):30000;
-    historyCooldown.delete(id);historyCooldown.set(id,Date.now()+delay);
+   const offline=['TRANSLATION_TIMEOUT','TRANSLATION_NETWORK'].includes(error?.code)||[408,502,503,504].includes(error?.status);
+   if(offline||error?.status===429||[401,402,403].includes(error?.status)){
+    const delay=error.status===429?Math.max(1000,Number(error.retryAfterMs)||5000):offline?2500:30000;
+    const until=Math.max(Date.now()+delay,historyCooldown.get(id)||0);
+    historyCooldown.delete(id);historyCooldown.set(id,until);
     if(historyCooldown.size>128)historyCooldown.delete(historyCooldown.keys().next().value);
    }
    errors.push(error?.message||String(error));

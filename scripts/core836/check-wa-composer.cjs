@@ -8,7 +8,7 @@ app.whenReady().then(async()=>{
  const test=await win.webContents.executeJavaScript('(async()=>{'+
  'let settings={hideTranslationBox:true,spaceTranslationEnabled:false,backTranslationEnabled:false},panel,translatorFooter,localPanelPreference,panelPreferencePendingUntil,activeComposer,changes=[],n=0,sent=0,busy=new Set(),haituoTranslationPolicyEpoch=1;'+
  'const composer=document.querySelector("footer textarea"),findComposer=()=>composer,saveSettings=async x=>changes.push(x.hideTranslationBox),usableComposer=()=>true,webTranslationActive=()=>true,toggleApiSettings=()=>{},read=x=>x.value,toast=()=>{},recentMessageNodes=()=>[],translate=async()=>{n++;return "Original"},sendOnce=()=>{sent++},haituoWithoutQuickComposerSync=fn=>fn(),clearComposer=x=>x.value="",write=(x,v)=>x.value=v,settleComposer=async()=>{},haituoPairQuickComposer=()=>{};'+
- slice('const haituoEditVersions','async function settleComposer')+slice('function haituoSyncOutgoingControls()', 'async function refreshSettings()')+slice('function positionTranslator(', 'window.addEventListener("resize", () => positionTranslator')+
+ slice('const haituoEditVersions','async function settleComposer')+slice('function haituoSyncOutgoingControls()', 'async function refreshSettings(')+slice('function positionTranslator(', 'window.addEventListener("resize", () => positionTranslator')+
  `syncPanel(composer);
  const rect=panel.getBoundingClientRect(),svg=panel.querySelector('svg').getBoundingClientRect();
  const centered=Math.abs((rect.x+rect.width/2)-(svg.x+svg.width/2))<1;

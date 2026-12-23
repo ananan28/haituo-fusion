@@ -47,6 +47,30 @@ with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
         global transformed
         assert transformed.count(key)==1,key
         transformed=transformed.replace(key,replacement)
+    hook=b'async function HMt({job:e,isLastAttempt:n,'
+    patch_notice(hook,'''function htDownloadHint(job,message,error,last){
+ try{
+  if(!job.isManualDownload||document.hidden||!message.attributes.conversationId||
+     jb(window.reduxStore.getState())!==message.attributes.conversationId)return;
+  const status=Number(error?.status||error?.code);
+  const reason=error instanceof jA?'附件过大':error?.code==='ENOSPC'?'存储空间不足':
+      status===429?'附件下载限流':navigator.onLine===false?'网络已断开':
+      status>=500&&status<600?'附件服务暂不可用':'附件下载失败';
+  const node=document.createElement('div');
+  node.id='haituo-download-status';
+  node.setAttribute('role','status');
+  node.style.cssText='position:fixed;bottom:80px;left:50%;transform:translateX(-50%);pointer-events:none;background:#333;color:white;padding:10px 14px;border-radius:10px;z-index:2147483646';
+  node.textContent=reason+(error instanceof jA?'':last?'，请稍后点击下载箭头重试':'，稍后自动重试');
+  document.getElementById(node.id)?.remove();
+  document.body.appendChild(node);
+  setTimeout(()=>node.remove(),3600);
+ }catch{}
+}
+'''.encode()+hook)
+    hook=b'if(l instanceof jA)return HP.info('
+    patch_notice(hook,b'if(l instanceof jA)return !r.abortSignal.aborted&&htDownloadHint(e,c,l,true),HP.info(')
+    hook=b'let u=`${s}: Failed to fetch attachment, attempt'
+    patch_notice(hook,b'if(!r.abortSignal.aborted)htDownloadHint(e,c,l,n);'+hook)
     # Both Signal's picker and drop feed the same native attachment action.
     photo=guest[guest.index(b'function haituoTransferFiles('):guest.index(b'function haituoInstallPhotoTransfer(')]
     hook=b'function aon({conversationId:e,files:n,flags:r}){return async(a,o)=>{if(!n.length||jb(o())!==e)return;'
@@ -97,6 +121,41 @@ with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
     # the official read URL, without changing the actual account file path.
     patch_notice(b'n.pathname=t,n.searchParams.set(`disposition`,e);let r=await fetch(n,{method:`DELETE`})',
                  br'n.pathname=t.replace(/\\/g,"/"),n.searchParams.set(`disposition`,e);let r=await fetch(n,{method:`DELETE`})')
+    patch_notice(b'        if (!window.__haituoIncomingColorTimer) window.__haituoIncomingColorTimer = setInterval(() => window.__haituoApplyBubbleColors?.(), 800);',
+                 b'''        if (!window.__haituoBubbleObserver && typeof MutationObserver==="function" && document.documentElement) {
+            // New bubbles get the stylesheet immediately. Resolve inline overrides only
+            // for changed subtrees, including React reusing the same node on scroll.
+            const selector=".module-message__container--incoming,.module-message__container--outgoing,.module-message__container";
+            const paint=bubble=>{
+                const incoming=bubble.matches(".module-message__container--incoming,.module-message--incoming .module-message__container");
+                const outgoing=bubble.matches(".module-message__container--outgoing,.module-message--outgoing .module-message__container");
+                const selected=incoming?window.__haituoIncomingColor:outgoing?window.__haituoOutgoingColor:null;
+                if(selected){
+                    bubble.style.setProperty("background",selected,"important");
+                    bubble.style.setProperty("background-image","none","important");
+                    bubble.dataset.haituoIncomingCustom="1";
+                }else if(bubble.dataset.haituoIncomingCustom){
+                    bubble.style.removeProperty("background");
+                    bubble.style.removeProperty("background-image");
+                    delete bubble.dataset.haituoIncomingCustom;
+                }
+            };
+            window.__haituoBubbleObserver=new MutationObserver(records=>{
+                const pending=new Set();
+                for(const record of records){
+                    const nodes=record.type==="attributes"?[record.target]:record.addedNodes;
+                    for(const node of nodes){
+                        if(node.nodeType!==1||!node.isConnected)continue;
+                        if(node.matches(selector))pending.add(node);
+                        if(record.type==="childList"||node.matches(".module-message--incoming,.module-message--outgoing"))
+                            for(const child of node.querySelectorAll(selector))pending.add(child);
+                    }
+                }
+                for(const bubble of pending)paint(bubble);
+            });
+            window.__haituoBubbleObserver.observe(document.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:["class"]});
+        }
+''')
     # A 204 means the phone hasn't finished uploading. Upstream 8.37 tests
     # remaining != null even after Math.max returns zero, creating a tight loop.
     start=transformed.index(b'async function Fkn({timeout:e=t.Xn,abortSignal:n})')
