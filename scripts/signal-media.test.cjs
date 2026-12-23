@@ -73,6 +73,8 @@ test('Signal incoming download cleans the partial file before updating the bubbl
   const dependencies={downloadAttachment:async()=>({path:'image',pending:false}),processNewAttachment:async a=>a,deleteDownloadFile:remove('download')};
   await run({job:{messageId:'one',attachmentType:'attachment',attachment:{downloadPath:file,size:476*1024}},dependencies,abortSignal:new AbortController().signal});
   assert.deepEqual(removed,['attachment://v2/'+file+'?disposition=download']);
+  await remove('draft')('ee'+String.fromCharCode(92)+file);
+  assert.equal(removed[1],'attachment://v2/ee/'+file+'?disposition=draft');
   assert.equal(updates.length,2);assert.equal(updates[0].pending,true);
   assert.equal(updates[1].path,'image');assert.equal(updates[1].downloadPath,undefined);
  }finally{x.close()}
@@ -88,6 +90,11 @@ test('cleanup is scoped to the current backend and generated media names',async(
    await assert.rejects(clean(path));
   }
   assert.equal((await clean('aa/'+name+'?disposition=attachment')).status,204);
-  assert.equal(removed.length,1);
+  for(const kind of ['draft','temporary','avatarData','sticker']){
+   assert.equal((await clean('aa/'+name+'?disposition='+kind)).status,204);
+   await assert.rejects(clean('ff/'+name+'?disposition='+kind));
+   await assert.rejects(clean('aa/'+name+'?disposition='+kind+'&extra=1'));
+  }
+  assert.equal(removed.length,5);
  }finally{one.close();two.close()}
 });

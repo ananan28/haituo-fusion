@@ -41,9 +41,9 @@ app.whenReady().then(async()=>{
  const bridge=media.install(w.session,child);
  const page=path.join(dir,'test.html');fs.writeFileSync(page,'<body style="margin:0"><div id="main" style="height:250px"></div><input type=file multiple></body>');await win.loadFile(page);
  await w.executeJavaScript(`
- window.results=[];window.dropTypes=[];
+ window.results=[];window.dropTypes=[];window.trustedDrops=[];
  const read=async f=>{const bitmap=await createImageBitmap(f);bitmap.close();return [f.name,f.type,f.size]};
- const capture=e=>{e.preventDefault();if(e.type==='drop')dropTypes.push([...e.dataTransfer.types]);results.push(Promise.all(Array.from((e.dataTransfer||e.target).files,read)))};
+ const capture=e=>{e.preventDefault();if(e.type==='drop'){dropTypes.push([...e.dataTransfer.types]);trustedDrops.push(e.isTrusted)}results.push(Promise.all(Array.from((e.dataTransfer||e.target).files,read)))};
  document.addEventListener("drop",capture);document.addEventListener("change",capture);
  document.addEventListener("dragover",e=>e.preventDefault());
  `);
@@ -55,9 +55,11 @@ app.whenReady().then(async()=>{
  await cmd('DOM.setFileInputFiles',{nodeId,files});
  for(const type of ['dragEnter','dragOver','drop'])await cmd('Input.dispatchDragEvent',{type,x:64,y:95,data:{items:[{mimeType:'text/plain',data:'fixture'}],files,dragOperationsMask:1}});
  await new Promise(resolve=>setTimeout(resolve,350));
+ for(const type of ['dragEnter','dragOver','drop'])await cmd('Input.dispatchDragEvent',{type,x:64,y:95,data:{items:[],files,dragOperationsMask:1}});
  const expected=files.map((file,i)=>[path.basename(file),i?'image/png':'image/jpeg',fs.statSync(file).size]);
- assert.deepEqual(await w.executeJavaScript('Promise.all(results)'),[expected,expected]);
- assert.deepEqual(await w.executeJavaScript('dropTypes'),[['Files']]);
+ assert.deepEqual(await w.executeJavaScript('Promise.all(results)'),[expected,expected,expected]);
+ assert.deepEqual(await w.executeJavaScript('dropTypes'),[['Files'],['Files']]);
+ assert.equal(await w.executeJavaScript('trustedDrops.at(-1)'),true);
  const other=await w.executeJavaScript(`(async()=>{
  ${helpers}
  const e='fixture',out=[],o=x=>out.push(x),run=t=>{${body}};

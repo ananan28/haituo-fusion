@@ -26,6 +26,11 @@ function haituoInstallPhotoTransfer(scope) {
             !(target instanceof HTMLInputElement && target.type === 'file' && !target.webkitdirectory)) return;
         const files = haituoTransferFiles(drop ? event.dataTransfer : target);
         if (!files.length || files.some(file => normalized.has(file))) return;
+        // Keep the original trusted drag event for ordinary photo-only drops.
+        // Chromium already gave the platform readable files with the right type.
+        if(drop && event.dataTransfer.files?.length===files.length &&
+            event.dataTransfer.types?.length===1 && event.dataTransfer.types[0]==='Files' &&
+            files.every(file=>file.type && file.type!=='application/octet-stream' && file.type!=='image/jpg')) return;
         const converted = files.map(haituoPhotoFile);
         if (converted.every((file,i) => file === files[i])) return;
         const data = new DataTransfer();
@@ -344,7 +349,7 @@ function haituoSyncTranslationPolicy() {
         delete row.dataset.haituoTranslationPending;
         if(haituoMessageTranslationOn(row))continue;
         row.querySelectorAll('.haituo-wa-message-translation,.haituo-wa-translation-error').forEach(node=>node.remove());
-        for(const key of ['haituoTranslationDone','haituoTranslationPending','haituoTranslationRetryAt','haituoAttachmentMiss'])delete row.dataset[key];
+        for(const key of ['haituoTranslationDone','haituoTranslationPending','haituoTranslationRetryAt','haituoTranslationRetryCount','haituoAttachmentMiss'])delete row.dataset[key];
     }
     window.dispatchEvent(new Event('haituo-translation-policy-change'));
 }
@@ -709,6 +714,7 @@ function hideBackTranslation() {
 function haituoPairQuickComposer(quick, composer, translation) {
     quick && (quick.__haituoPairedComposer = composer ? {
         composer,
+        source:quick.value,
         translation: normalized(translation || "")
     } : null);
 }
@@ -733,7 +739,7 @@ function haituoQuickEmptied(quick) {
 function haituoComposerEmptied(composer) {
     if (quickComposerSyncLock || !composer?.isConnected || normalized(read(composer))) return !1;
     const quick = document.getElementById("haituo-whatsapp-quick-input");
-    if (!quick || quick.__haituoPairedComposer?.composer !== composer || !String(quick.value || "").trim()) return !1;
+    if (!quick || quick.__haituoPairedComposer?.composer !== composer || quick.__haituoPairedComposer.source!==quick.value || !String(quick.value || "").trim()) return !1;
     quick.__haituoPairedComposer = null, hideBackTranslation(), quick.value = "";
     return !0;
 }
@@ -752,7 +758,7 @@ function scheduleComposerEmptyCheck(composer) {
     const deadline = Date.now() + 280;
     clearTimeout(haituoComposerEmptyCheckTimer);
     const tick = () => {
-        const current = composer?.isConnected ? composer : findComposer() || activeComposer;
+        const current = composer?.isConnected ? composer : null;
         if (!current || haituoComposerEmptied(current)) return;
         Date.now() < deadline && (haituoComposerEmptyCheckTimer = setTimeout(tick, 40));
     };
@@ -850,14 +856,34 @@ function sendButtonFor(e) {
     return null;
 }
 
-async function settleComposer(e, t, allowChinese = !1) {
+// Never resolve a pending edit against a different input or conversation.
+const haituoEditVersions = new WeakMap();
+function haituoMarkEdit(node) {
+    if (node && !quickComposerSyncLock) haituoEditVersions.set(node,(haituoEditVersions.get(node)||0)+1);
+}
+function haituoChatStamp() {
+    const root=document.querySelector('#main') || document.querySelector('.bubbles');
+    const envelope=root?.querySelector('[data-id^="true_"],[data-id^="false_"]')?.getAttribute('data-id');
+    const jid=envelope?.match(/^(?:true|false)_([^_]+@[^_]+)_/)?.[1];
+    const header=root?.querySelector('header [title]')?.getAttribute('title');
+    return [root,location.href,jid||root?.closest('[data-peer-id]')?.getAttribute('data-peer-id')||header||''];
+}
+function haituoCaptureEdit(composer,quick) {
+    const stamp=haituoChatStamp(),before=haituoEditVersions.get(composer);
+    const version=quick && haituoEditVersions.get(quick),value=quick?.value;
+    const sameChat=()=>composer.isConnected && findComposer()===composer &&
+        haituoChatStamp().every((v,i)=>v===stamp[i]);
+    const sameQuick=()=>!quick || (quick.isConnected && document.getElementById('haituo-whatsapp-quick-input')===quick &&
+        version===haituoEditVersions.get(quick) && quick.value===value);
+    return {sameChat,sameQuick,valid:()=>sameChat()&&sameQuick()&&before===haituoEditVersions.get(composer)};
+}
+async function settleComposer(e, t, allowChinese, guard) {
     for (let n = 0; n < 40; n += 1) {
         await new Promise(e => setTimeout(e, 25));
-        const o = findComposer() || e, a = read(o).trim();
+        if (!guard.valid()) throw Error("会话或草稿已变化，操作已停止");
+        const o = e, a = read(o).trim();
         if ((allowChinese || !HAN.test(a)) && normalized(a) === normalized(t)) return o;
-        8 !== n && 20 !== n || haituoWithoutQuickComposerSync(() => {
-            clearComposer(o), write(o, t);
-        });
+        // Only observe acknowledgement. Replaying the write could replace a new draft.
     }
     throw new Error("输入状态同步失败，未发送");
 }
@@ -888,6 +914,7 @@ async function run(e, t = null, shortcut = false) {
     t = t || findComposer() || activeComposer;
     if (!t) return;
     if (busy.has(t)) return void toast("正在翻译，请稍候…");
+    const guard=haituoCaptureEdit(t);
     const n = read(t).trim(), direct = e;
     if(direct&&haituoBlockedChinese(n))return;
     if (!n) return;
@@ -901,10 +928,11 @@ async function run(e, t = null, shortcut = false) {
             const o = direct ? n : await translate(n);
             if (shortcut && (epoch !== haituoTranslationPolicyEpoch || (shortcut==="space"?settings.spaceTranslationEnabled:settings.backTranslationEnabled) === false)) return;
             if (!o) throw new Error("翻译结果为空");
-            if (!t.isConnected || findComposer() !== t || read(t).trim() !== n) throw new Error("消息框已变化，未覆盖或发送；请重试");
+            if (!guard.valid() || read(t).trim() !== n) throw new Error("消息框已变化，未覆盖或发送；请重试");
             haituoWithoutQuickComposerSync(() => {
                 clearComposer(t), write(t, o);
-            }), await new Promise(e => setTimeout(e, 40)), t = await settleComposer(t, o, true);
+            }), await new Promise(e => setTimeout(e, 40)), await settleComposer(t, o, true, guard);
+            if(!guard.valid())return;
             e || void (settings.backTranslationEnabled !== !1 && updateBackTranslation(o, t));
             if (e && !await sendOnce(t, o)) return;
             if (e && (await new Promise(e => setTimeout(e, 350)), read(t).trim() === o.trim())) throw new Error("未确认发送，请点击发送按钮");
@@ -1201,7 +1229,11 @@ function showPanel(e) {
     const quickRow = document.createElement("div"), quick = document.createElement("textarea"), quickTranslate = document.createElement("button"), quickRetranslate = document.createElement("button");
     quick.id = "haituo-whatsapp-quick-input";
     Object.assign(quickRow.style, { display: "grid", gridTemplateColumns: "minmax(220px,1fr) auto auto", gap: "7px", width: "100%" }), Object.assign(quick.style, { minHeight: "42px", maxHeight: "92px", resize: "vertical", borderRadius: "8px", padding: "8px 10px", boxSizing: "border-box" }), quick.setAttribute("aria-label", "翻译输入框");
-    quick.addEventListener("input", () => haituoQuickEmptied(quick), !0);
+    quick.addEventListener("input", () => {
+        haituoMarkEdit(quick);
+        if(quick.value.trim())quick.__haituoPairedComposer=null;
+        else haituoQuickEmptied(quick);
+    }, !0);
     let quickSpaceCount = 0, quickSpaceAt = 0;
     let quickActionPending = !1;
     const runQuick = async (forceAi, sendAfter = !1, shortcut = false) => {
@@ -1210,23 +1242,27 @@ function showPanel(e) {
         const source = quick.value.trim(), composer = findComposer() || activeComposer, direct = sendAfter && !forceAi;
         if(direct&&haituoBlockedChinese(source))return;
         if (!source || !composer || quickActionPending || busy.has(composer)) return;
-        const nativeBefore = read(composer);
+        const nativeBefore = read(composer), guard=haituoCaptureEdit(composer,quick);
         quickActionPending = !0; busy.add(composer);
         quickTranslate.disabled = quickRetranslate.disabled = a.disabled = s.disabled = !0, toast(direct ? "正在发送原文…" : forceAi ? "正在结合上下文重新翻译…" : "正在翻译…");
         try {
             const context = recentMessageNodes().slice(-10).map(node => String(node.innerText || node.textContent || "").trim()).filter(Boolean).join("\n").slice(-6000), result = direct ? { text: source } : forceAi ? await haituoInvokeModel("caisheng:translate", { text: source, targetLanguage: settings.targetLanguage || "en", provider: "smart-retranslate", purpose: "input", apiKey: settings.apiKey, groqApiKey: settings.groqApiKey, deepLApiKey: settings.deepLApiKey, context, forceRefresh: !0 }) : { text: await translate(source) }, translated = String(result?.text || "").trim();
             if (shortcut && (epoch !== haituoTranslationPolicyEpoch || (shortcut==="space"?settings.spaceTranslationEnabled:settings.backTranslationEnabled) === false)) return;
             if (!translated) throw new Error("翻译结果为空");
-            if (!composer.isConnected || findComposer() !== composer || read(composer) !== nativeBefore) throw new Error("消息框已变化，未覆盖或发送；请重试");
+            if (!guard.valid() || read(composer) !== nativeBefore) throw new Error("消息框已变化，未覆盖或发送；请重试");
             haituoWithoutQuickComposerSync(() => {
                 clearComposer(composer), write(composer, translated);
-            }), await settleComposer(composer, translated, true), haituoPairQuickComposer(quick, composer, translated);
+            }), await settleComposer(composer, translated, true, guard);
+            if(!guard.valid())return;
+            if(!sendAfter)haituoPairQuickComposer(quick, composer, translated);
+            else quick.__haituoPairedComposer=null;
             if (sendAfter) {
                 if (!await sendOnce(composer, translated)) throw new Error("发送操作过快，请稍候再试");
                 let sent = !1;
                 for (let attempt = 0; attempt < 14; attempt += 1) {
                     await new Promise(resolve => setTimeout(resolve, 90));
-                    const currentComposer = findComposer() || composer;
+                    if(!guard.sameChat() || !guard.sameQuick())return;
+                    const currentComposer = composer;
                     if (!read(currentComposer).trim()) {
                         sent = !0;
                         break;
@@ -1234,7 +1270,7 @@ function showPanel(e) {
                 }
                 if (!sent) throw new Error("未确认发送，请点击发送按钮重试");
                 const currentQuick = document.getElementById("haituo-whatsapp-quick-input");
-                currentQuick && (currentQuick.__haituoPairedComposer = null, currentQuick.value = "", currentQuick.dispatchEvent(new Event("input", {
+                currentQuick===quick && guard.sameQuick() && (currentQuick.__haituoPairedComposer = null, currentQuick.value = "", currentQuick.dispatchEvent(new Event("input", {
                     bubbles: !0,
                     composed: !0
                 }))), hideBackTranslation(), toast(direct ? "已发送原文" : "已翻译并发送");
@@ -1244,6 +1280,7 @@ function showPanel(e) {
         } finally {
             quickActionPending = !1; busy.delete(composer);
             quickTranslate.disabled = quickRetranslate.disabled = a.disabled = s.disabled = !1, sendAfter && setTimeout(() => {
+                if(!guard.sameChat() || !quick.isConnected || quick.value || document.activeElement!==quick && document.activeElement!==composer)return;
                 quick.focus({
                     preventScroll: !0
                 }), quick.setSelectionRange(quick.value.length, quick.value.length);
@@ -1292,7 +1329,7 @@ function clearQuickTranslatorAfterSend() {
     })), quick.dispatchEvent(new Event("change", {
         bubbles: !0
     })), requestAnimationFrame(() => {
-        quick.isConnected && (quick.focus({
+        quick.isConnected && !quick.value && document.activeElement===quick && (quick.focus({
             preventScroll: !0
         }), quick.setSelectionRange(0, 0));
     });
@@ -1301,11 +1338,16 @@ function clearQuickTranslatorAfterSend() {
 function watchNativeSendAndClearQuick(composerHint) {
     const composer = composerHint?.isConnected ? composerHint : findComposer() || activeComposer;
     if (!composer || !read(composer).trim()) return;
+    const quick=document.getElementById("haituo-whatsapp-quick-input");
+    const guard=haituoCaptureEdit(composer,quick);
+    if(!quick?.__haituoPairedComposer || quick.__haituoPairedComposer.composer!==composer ||
+       quick.__haituoPairedComposer.translation!==normalized(read(composer)))return;
     clearInterval(quickClearTimer);
     let attempts = 0;
     quickClearTimer = setInterval(() => {
         attempts += 1;
-        const current = findComposer() || (composer.isConnected ? composer : null);
+        if(!guard.sameChat() || !guard.sameQuick()){ clearInterval(quickClearTimer);return }
+        const current = composer;
         if (!current || !read(current).trim()) {
             clearInterval(quickClearTimer), quickClearTimer = void 0, clearQuickTranslatorAfterSend();
             return;
@@ -1322,6 +1364,7 @@ document.addEventListener("beforeinput", e => {
     t && syncPanel(t);
 }, !0), document.addEventListener("input", e => {
     const t = composerFrom(e.target);
+    if(t && e.isTrusted)haituoMarkEdit(t);
     t && (syncPanel(t), haituoComposerEmptied(t), scheduleComposerEmptyCheck(t), backTranslationExpectedText && normalized(read(t)) !== normalized(backTranslationExpectedText) ? hideBackTranslation() : read(t).trim() || hideBackTranslation());
 }, !0), document.addEventListener("keyup", e => {
     if ("Backspace" === e.key || "Delete" === e.key) {
@@ -1383,21 +1426,28 @@ function haituoNoticeRows(){
     }
     return rows;
 }
-function haituoNoticeRoute(notify){
+function haituoNoticeRoute(notify,chatId){
     const rows=haituoNoticeRows(),next=new Map(),now=Date.now();
     for(const {key,count} of rows)next.set(key,next.has(key)?null:count);
     const changed=[...next].filter(([key,n])=>n>0&&haituoUnreadSnapshot.get(key)!==null&&n>(haituoUnreadSnapshot.get(key)||0));
     haituoUnreadSnapshot=next;
     for(const [key,value] of haituoNotices)if(value.until<now)haituoNotices.delete(key);
-    if(changed.length===1){
-        haituoRecentNotice={key:changed[0][0],at:now};
-        for(const value of haituoNotices.values())if(!value.key&&value.pendingUntil>=now)value.key=changed[0][0];
+    const pending=[...haituoNotices.values()].filter(v=>!v.key&&v.pendingUntil>=now);
+    const direct=typeof chatId==='string' && chatId.length<=256 && chatId ? 'id:'+chatId : null;
+    if(changed.length>1 || pending.length>1 || (notify && pending.length && !direct)){
+        // Concurrent updates cannot be paired reliably by order alone.
+        for(const value of pending)value.pendingUntil=0;
+        haituoRecentNotice=null;
+        if(!direct)return;
+    }else if(changed.length===1){
+        const key=changed[0][0];
+        if(pending.length && !notify){pending[0].key=key;haituoRecentNotice=null}
+        else haituoRecentNotice={key,at:now};
     }
-    else if(changed.length>1)haituoRecentNotice=null;
-    if(!notify||changed.length>1)return;
+    if(!notify)return;
     const token=crypto.randomUUID();
     if(haituoNotices.size>=100)haituoNotices.delete(haituoNotices.keys().next().value);
-    const key=haituoRecentNotice&&now-haituoRecentNotice.at<1200?haituoRecentNotice.key:null;
+    const key=direct||(haituoRecentNotice&&now-haituoRecentNotice.at<1200?haituoRecentNotice.key:null);
     haituoRecentNotice=null;
     haituoNotices.set(token,{key,pendingUntil:now+1500,until:now+3600000});
     return token;
@@ -1419,16 +1469,16 @@ function haituoOpenNotice(token){
 }
 ipcRenderer.on("haituo:open-notified-chat",(_,token)=>haituoOpenNotice(token));
 window.addEventListener("haituo-notification-click",()=>ipcRenderer.send("haituo:web-notification-click"));
-window.addEventListener("haituo-wa-native-notification", () => {
+window.addEventListener("haituo-wa-native-notification", event => {
     lastNativeNotificationAt = Date.now();
     const count = isTelegram() ? getTelegramUnreadCount() : getWhatsAppUnreadCount(), workspaceId = process.argv.find(e => e.startsWith("--caisheng-web-workspace="))?.slice("--caisheng-web-workspace=".length);
-    ipcRenderer.sendToHost("caisheng:unread-count", { noticeRoute:haituoNoticeRoute(true), count, increased: !0, incomingChanged: !0, authoritative: count > 0, stableZero: !1, archivedExcluded: !1 });
+    ipcRenderer.sendToHost("caisheng:unread-count", { noticeRoute:haituoNoticeRoute(true,event.detail), count, increased: !0, incomingChanged: !0, authoritative: count > 0, stableZero: !1, archivedExcluded: !1 });
     workspaceId && ipcRenderer.send("caisheng:web-unread-direct", { id: workspaceId, count, increased: !0, incomingChanged: !0, authoritative: count > 0, stableZero: !1, archivedExcluded: !1 });
     reportWhatsAppUnreadRealtime();
 });
 
 function installWhatsAppNotificationBridge() {
-    webFrame.executeJavaScript(`(()=>{try{if(window.__haituoNotificationBridge)return;window.__haituoNotificationBridge=true;const notify=()=>window.dispatchEvent(new Event("haituo-wa-native-notification"));if(typeof Notification==="function"){const NativeNotification=Notification;window.Notification=new Proxy(NativeNotification,{construct(target,args,newTarget){const result=Reflect.construct(target,args,newTarget);result.addEventListener("click",()=>window.dispatchEvent(new Event("haituo-notification-click")),{once:true});notify();return result},apply(target,thisArg,args){notify();return Reflect.apply(target,thisArg,args)}})}const proto=window.ServiceWorkerRegistration&&ServiceWorkerRegistration.prototype;if(proto&&typeof proto.showNotification==="function"&&!proto.__haituoWrapped){const nativeShow=proto.showNotification;Object.defineProperty(proto,"__haituoWrapped",{value:true});proto.showNotification=function(...args){notify();return nativeShow.apply(this,args)}}}catch(e){}})()`).catch(() => {});
+    webFrame.executeJavaScript(`(()=>{try{if(window.__haituoNotificationBridge)return;window.__haituoNotificationBridge=true;const notify=args=>{const id=args[1]?.data?.chatId;window.dispatchEvent(new CustomEvent("haituo-wa-native-notification",{detail:typeof id==="string"?id:null}))};if(typeof Notification==="function"){const NativeNotification=Notification;window.Notification=new Proxy(NativeNotification,{construct(target,args,newTarget){const result=Reflect.construct(target,args,newTarget);result.addEventListener("click",()=>window.dispatchEvent(new Event("haituo-notification-click")),{once:true});notify(args);return result},apply(target,thisArg,args){notify(args);return Reflect.apply(target,thisArg,args)}})}const proto=window.ServiceWorkerRegistration&&ServiceWorkerRegistration.prototype;if(proto&&typeof proto.showNotification==="function"&&!proto.__haituoWrapped){const nativeShow=proto.showNotification;Object.defineProperty(proto,"__haituoWrapped",{value:true});proto.showNotification=function(...args){notify(args);return nativeShow.apply(this,args)}}}catch(e){}})()`).catch(() => {});
 }
 
 function getWhatsAppIncomingKey() {
@@ -1728,12 +1778,40 @@ function haituoMessageTarget(text) {
     const value=String(text).replace(/https?:\/\/\S+|www\.\S+/giu,` `);
     return (value.match(/\p{Script=Han}/gu)||[]).length > (value.match(/[a-z]+(?:['’][a-z]+)?/giu)||[]).length ? settings.targetLanguage || `en` : `zh-CN`;
 }
+function haituoBoundedMemo(cache,limit=2000,budget=2*1024*1024) {
+    // Approximate the string payload in UTF-16 units. Never persist chat text.
+    let used=0;
+    const remove=key=>{
+        if(!cache.has(key))return;
+        used-=key.length+cache.get(key).length;
+        cache.delete(key);
+    };
+    return {
+        get(key){
+            const value=cache.get(key);
+            if(value!==undefined){cache.delete(key);cache.set(key,value)}
+            return value;
+        },
+        set(key,value){
+            remove(key);
+            if(typeof value!=='string'||key.length+value.length>budget)return;
+            used+=key.length+value.length;
+            cache.set(key,value);
+            while(cache.size>limit||used>budget)remove(cache.keys().next().value);
+        }
+    };
+}
+function haituoRetryDelay(error,failures){
+    if(failures>3 || /余额不足|额度|无访问权限|密钥|未配置|API\s*Key|模型不存在|401\b|402\b|403\b|insufficient.balance/i.test(error))return 0;
+    return /限流|429\b|rate.limit/i.test(error)?[0,15000,30000,60000][failures]:[0,1000,3000,10000][failures];
+}
 function haituoInstallMessageScanner() {
     if (window.__haituoMessageScannerInstalled) return;
     window.__haituoMessageScannerInstalled = true;
     let e,scrolling=false;
     // Session-only renderer memo; no chat-ID parser or disk cache is involved.
     const sessionTranslations=new Map,accountScope=new URL(window.location.href).searchParams.get('haituoWorkspace')||'isolated-webview';
+    const memo=haituoBoundedMemo(sessionTranslations);
     const messageContainer=()=>document.querySelector('#main [data-testid="conversation-panel-messages"]')||document.querySelector('#main');
     const conversationScope=()=>{const root=document.querySelector('#main'),header=root?.querySelector('header,[data-testid="conversation-header"]');return String(header?.querySelector('[title]')?.getAttribute('title')||header?.innerText||header?.textContent||'current-conversation').trim()};
     const sessionKey=(text,target,messageId)=>JSON.stringify([accountScope,conversationScope(),messageId,target,String(text).trim()]);
@@ -1757,8 +1835,7 @@ function haituoInstallMessageScanner() {
             return e.isConnected && (isTelegram()||messageContainer()?.contains(e)) && t.width > 0 && t.height > 0 && t.bottom > 72 && t.top < innerHeight - 86;
         });
         // WhatsApp must repair every visible row, including virtual-list replicas.
-        // Keep the pre-existing Telegram bound unchanged.
-        if(isTelegram())visibleMessages.splice(0,Math.max(0,visibleMessages.length-24));
+        // Limit workers below, not rows. Short bubbles can put more than 24 in view.
         for (const e of visibleMessages) {
             const voiceTrigger = e.querySelector('audio,button[aria-label*="voice" i],button[aria-label*="audio" i],button[aria-label*="语音"],button[aria-label*="播放"],[data-icon*="audio-play" i],[data-icon*="ptt" i],[data-testid*="audio" i],[data-testid*="voice" i],[class*="icon-voice" i],.bubble.is-voice');
             if (voiceTrigger && webTranslationActive() && !voiceProcessed.has(voiceTrigger) && !e.querySelector(".haituo-voice-transcribe,.haituo-voice-result")) {
@@ -1816,7 +1893,7 @@ function haituoInstallMessageScanner() {
         for (const e of visibleMessages) {
             if(!haituoMessageTranslationOn(e)){
                 e.querySelectorAll('.haituo-wa-message-translation,.haituo-wa-translation-error').forEach(node=>node.remove());
-                for(const key of ['haituoTranslationDone','haituoTranslationPending','haituoTranslationRetryAt','haituoAttachmentMiss'])delete e.dataset[key];
+                for(const key of ['haituoTranslationDone','haituoTranslationPending','haituoTranslationRetryAt','haituoTranslationRetryCount','haituoAttachmentMiss'])delete e.dataset[key];
                 continue;
             }
             // One chat bubble is one translation job. Nested selectable spans and
@@ -1848,6 +1925,7 @@ function haituoInstallMessageScanner() {
                 e.dataset.haituoTranslationConversation = conversationScope();
                 delete e.dataset.haituoTranslationPending;
                 delete e.dataset.haituoTranslationRetryAt;
+                delete e.dataset.haituoTranslationRetryCount;
                 delete e.dataset.haituoAttachmentMiss;
                 delete e.dataset.haituoTranslationDone;
             }
@@ -1880,10 +1958,10 @@ function haituoInstallMessageScanner() {
                         status = document.createElement('button'); status.type = 'button';
                         status.className = 'haituo-wa-translation-error';
                         Object.assign(status.style,{display:'block',color:'inherit',background:'transparent',border:'0',padding:'5px 0',cursor:'pointer',fontSize:'12px'});
-                        status.onclick = event => { event.preventDefault(); event.stopPropagation(); delete e.dataset.haituoTranslationRetryAt; scan(); };
+                        status.onclick = event => { event.preventDefault(); event.stopPropagation(); delete e.dataset.haituoTranslationRetryAt; delete e.dataset.haituoTranslationRetryCount; scan([e]); };
                         mount.append(status);
                     }
-                    status.textContent = '翻译失败，自动重试中 · 点击重试'; status.title = item.error;
+                    status.textContent = item.error+' · '+(e.dataset.haituoTranslationRetryAt==='Infinity'?'点击重试':'稍后自动重试'); status.title = item.error;
                 } else status?.remove();
             }
             if (!t || !r || !e.isConnected || !t.isConnected || !mount?.isConnected || !e.contains(mount) || e.dataset.haituoTranslationSource !== n || e.querySelector(".haituo-wa-message-translation")) return;
@@ -1935,7 +2013,7 @@ function haituoInstallMessageScanner() {
                     const a = t.currentTarget;
                     a.disabled = !0, a.textContent = "…";
                     try {
-                        const result=await translateMessage(n,!0,item.messageId);if(!haituoCurrentWebMessage(item)||item.conversation!==conversationScope()||item.policyEpoch!==haituoTranslationPolicyEpoch)return;if(isWhatsApp())sessionTranslations.set(item.memoKey,result);translationText.textContent=formatMessageParagraphs(n,result);a.textContent="✨";
+                        const result=await translateMessage(n,!0,item.messageId);if(!haituoCurrentWebMessage(item)||item.conversation!==conversationScope()||item.policyEpoch!==haituoTranslationPolicyEpoch)return;if(isWhatsApp())memo.set(item.memoKey,result);translationText.textContent=formatMessageParagraphs(n,result);a.textContent="✨";
                     } catch (e) {
                         toast(e instanceof Error ? e.message : "智能重新翻译失败", !0), a.textContent = "✨";
                     } finally {
@@ -1947,8 +2025,8 @@ function haituoInstallMessageScanner() {
         };
         // Memory hits are attached in this scan, before any await/provider IPC.
         const missing=[];
-        for(const item of translationTargets){const saved=isWhatsApp()?sessionTranslations.get(item.memoKey):undefined;if(saved){item.r=saved;delete item.e.dataset.haituoTranslationPending;item.e.dataset.haituoTranslationDone='1';applyTranslation(item)}else if(!cacheOnly&&!scrolling)missing.push(item);else delete item.e.dataset.haituoTranslationPending}
-        const translated = [], queue = isWhatsApp()?missing:missing.slice(0,24);
+        for(const item of translationTargets){const saved=isWhatsApp()?memo.get(item.memoKey):undefined;if(saved){item.r=saved;delete item.e.dataset.haituoTranslationPending;item.e.dataset.haituoTranslationDone='1';applyTranslation(item)}else if(!cacheOnly&&!scrolling)missing.push(item);else delete item.e.dataset.haituoTranslationPending}
+        const queue = missing;
         let queueIndex = 0;
         const worker = async () => {
             while (queueIndex < queue.length) {
@@ -1958,7 +2036,7 @@ function haituoInstallMessageScanner() {
                 if(item.conversation!==conversationScope()||!haituoMessageTranslationOn(item.e)){delete item.t.dataset.haituoTranslationPending;continue}
                 try {
                     item.r = await translateMessage(item.n, !1, item.messageId, item.attachmentOnly);
-                    if(isWhatsApp()&&item.r&&item.policyEpoch===haituoTranslationPolicyEpoch&&haituoCurrentWebMessage(item))sessionTranslations.set(item.memoKey,item.r);
+                    if(isWhatsApp()&&item.r&&item.policyEpoch===haituoTranslationPolicyEpoch&&haituoCurrentWebMessage(item))memo.set(item.memoKey,item.r);
                     if (item.policyEpoch===haituoTranslationPolicyEpoch && haituoCurrentWebMessage(item)) {
                         item.t.dataset.haituoTranslationDone = "1";
                         if (!item.r && item.attachmentOnly) item.t.dataset.haituoAttachmentMiss = "1";
@@ -1967,8 +2045,17 @@ function haituoInstallMessageScanner() {
                     }
                 } catch (error) {
                     item.error = error instanceof Error ? error.message : String(error);
-                    const retry = Math.min(3, Number(item.t.dataset.haituoTranslationRetryCount || 0) + 1);
-                    if (item.policyEpoch===haituoTranslationPolicyEpoch && haituoCurrentWebMessage(item)) item.t.dataset.haituoTranslationRetryCount = String(retry), item.t.dataset.haituoTranslationRetryAt = String(Date.now() + [ 0, 600, 1500, 3500 ][retry]);
+                    if(item.policyEpoch===haituoTranslationPolicyEpoch && haituoCurrentWebMessage(item)){
+                        const data=item.t.dataset, failures=Number(data.haituoTranslationRetryCount||0)+1;
+                        const delay=haituoRetryDelay(item.error,failures);
+                        data.haituoTranslationRetryCount=String(failures);
+                        const deadline=String(delay?Date.now()+delay:Infinity);
+                        data.haituoTranslationRetryAt=deadline;
+                        if(delay)setTimeout(()=>{
+                            if(data.haituoTranslationRetryAt===deadline && item.policyEpoch===haituoTranslationPolicyEpoch &&
+                                item.conversation===conversationScope() && haituoCurrentWebMessage(item))scan([item.e]);
+                        },delay+10);
+                    }
                 } finally {
                     if (item.policyEpoch===haituoTranslationPolicyEpoch && haituoCurrentWebMessage(item)) delete item.t.dataset.haituoTranslationPending;
                 }

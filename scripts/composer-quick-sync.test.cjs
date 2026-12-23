@@ -186,23 +186,25 @@ test('a disconnected composer is never touched', () => {
 
 test('quick listeners call the sync for every edit and the composer listener calls it on input', () => {
   assert.ok(slice.includes('function haituoPairQuickComposer'), 'pairing helper must ship');
-  assert.ok(source.includes('quick.addEventListener("input", () => haituoQuickEmptied(quick), !0);'), 'quick box input is wired');
+  assert.ok(source.includes('else haituoQuickEmptied(quick);'), 'quick box input is wired');
   assert.ok(source.includes('t && (syncPanel(t), haituoComposerEmptied(t), scheduleComposerEmptyCheck(t)'), 'composer input is wired');
-  const settleIndex = source.indexOf('await settleComposer(composer, translated, direct)');
+  const settleIndex = source.indexOf('await settleComposer(composer, translated, true, guard)');
   assert.ok(settleIndex > 0, 'runQuick settles the composer');
   const pairIndex = source.indexOf('haituoPairQuickComposer(quick, composer, translated)', settleIndex);
   assert.ok(pairIndex > settleIndex, 'the pair is created only after the translation is confirmed in the composer');
 });
 
 test('every composer clear/write goes through the sync lock', () => {
+  const settle=source.slice(source.indexOf('async function settleComposer'),source.indexOf('function haituoBlockedChinese'));
+  assert.doesNotMatch(settle,/clearComposer\(|\bwrite\(/u, 'settling never replays a stale write');
   const clears = [...source.matchAll(/(?<!function )clearComposer\([a-z]+\)/gu)];
-  assert.ok(clears.length >= 3, 'composer clears exist in settleComposer, run and runQuick');
+  assert.ok(clears.length >= 2, 'run and runQuick clear only inside the sync lock');
   for (const match of clears) {
     const before = source.slice(Math.max(0, match.index - 180), match.index);
     assert.match(before, /haituoWithoutQuickComposerSync/u, `clearComposer at ${match.index} must be locked`);
   }
   const writes = [...source.matchAll(/(?<!function )\bwrite\([a-z]+, [a-zA-Z.]+\)/gu)];
-  assert.ok(writes.length >= 3, 'composer writes exist in settleComposer, run and runQuick');
+  assert.ok(writes.length >= 2, 'run and runQuick write inside the sync lock');
   for (const match of writes) {
     const before = source.slice(Math.max(0, match.index - 180), match.index);
     assert.match(before, /haituoWithoutQuickComposerSync/u, `write at ${match.index} must be locked`);

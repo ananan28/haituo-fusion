@@ -93,6 +93,10 @@ with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
         if transformed.count(old)!=1:raise ValueError('Unexpected Signal font setting')
         transformed=transformed.replace(old,new)
     # Preserve Signal's request schema, response handling and native installer.
+    # Stored relative paths can contain Windows separators. Serialize like
+    # the official read URL, without changing the actual account file path.
+    patch_notice(b'n.pathname=t,n.searchParams.set(`disposition`,e);let r=await fetch(n,{method:`DELETE`})',
+                 br'n.pathname=t.replace(/\\/g,"/"),n.searchParams.set(`disposition`,e);let r=await fetch(n,{method:`DELETE`})')
     # A 204 means the phone hasn't finished uploading. Upstream 8.37 tests
     # remaining != null even after Math.max returns zero, creating a tight loop.
     start=transformed.index(b'async function Fkn({timeout:e=t.Xn,abortSignal:n})')

@@ -87,7 +87,7 @@ function boot(metas) {
       groupBackTranslationEnabled: true,
       autoTranslateIncoming: true
     },
-    document: {querySelectorAll() {
+    document: {querySelector(){return null}, querySelectorAll() {
       return metas;
     }}
   };

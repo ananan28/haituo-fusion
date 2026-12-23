@@ -16,7 +16,9 @@ function canClean(url,method){
  if(url.search!=='?disposition='+kind)return false;
  const match=/^\/(?:([0-9a-f]{2})\/)?([0-9a-f]{64})$/.exec(url.pathname);
  if(!match||match[1]&&!match[2].startsWith(match[1]))return false;
- return kind==='download'||(kind==='attachment'&&!!match[1]);
+ if(kind==='download')return true;
+ // Each of these official stores uses a two-character shard and a 32-byte hex name.
+ return !!match[1] && ['attachment','draft','temporary','avatarData','sticker'].includes(kind);
 }
 function createRegistry(){
  const handlers=new Map();
